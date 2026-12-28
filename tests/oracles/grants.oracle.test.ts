@@ -1017,3 +1017,107 @@ oracleProperty<AtOnce, Result>({
     },
   ],
 });
+
+// "long history". The page of an agent has a limit, and what counts must not fall behind it.
+
+type Early = "active" | "pending" | "over";
+interface History {
+  /** The oldest rows, from the first one on. */
+  readonly early: ReadonlyArray<Early>;
+  /** Revoked grants after them. */
+  readonly later: number;
+}
+const NEWEST = 500;
+
+oracleProperty<History, ReadonlyArray<string>>({
+  id: "grants/long-history",
+  owns: ["src/services/grants.ts"],
+  law: {
+    statement:
+      "For every length of the history, the list has all grants that count and all open requests, and the newest 500 of everything, from the newest to the oldest.",
+    authority: 'README.md, "Access": what the page of an agent shows.',
+    limits:
+      "The rows come from the test and not from changes, because hundreds of changes are slow.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      early: fc.array(fc.constantFrom<Early>("active", "pending", "over"), { maxLength: 4 }),
+      later: fc.oneof(fc.nat({ max: 3 }), fc.integer({ min: 495, max: 502 })),
+    }),
+    runs: 6,
+    fixedSeeds: [1],
+    states: ["counts behind the newest", "over behind the newest", "just in the list"],
+    constructed: [
+      {
+        name: "500 grants came after three others",
+        enters: ["counts behind the newest", "over behind the newest"],
+        build: () => ({ early: ["active", "pending", "over"], later: 500 }),
+      },
+      {
+        name: "499 grants came after one that is over",
+        enters: ["just in the list"],
+        build: () => ({ early: ["over"], later: 499 }),
+      },
+    ],
+  },
+  reached: ({ early, later }) => {
+    const behind = early.slice(0, Math.max(0, early.length + later - NEWEST));
+    return [
+      ...(behind.some((each) => each !== "over") ? ["counts behind the newest"] : []),
+      ...(behind.includes("over") ? ["over behind the newest"] : []),
+      ...(early.length + later === NEWEST && early[0] === "over" ? ["just in the list"] : []),
+    ];
+  },
+  model: ({ early, later }) =>
+    [...early, ...Array.from({ length: later }, () => "later")]
+      .map((each, index, all) => ({ each, index, isNew: index >= all.length - NEWEST }))
+      .filter(({ each, isNew }) => isNew || each === "active" || each === "pending")
+      .map(({ each, index }) => `${each} ${index}`)
+      .toReversed(),
+  driver: ({ early, later }, observe) =>
+    attemptAsync(observe, async () => {
+      const { run, query, createAgent, Grants } = await services.get();
+      const agentId = await createAgent();
+      const now = await run(Clock.currentTimeMillis);
+      const rows = [...early, ...Array.from({ length: later }, () => "later")].map(
+        (each, index) => ({
+          id: `${agentId} ${index}`,
+          name: `${each} ${index}`,
+          status: each === "pending" ? "pending" : each === "later" ? "revoked" : "active",
+          created: new Date(now - 10_000_000 + index * 1000),
+          expires: each === "over" ? new Date(now - 1000) : null,
+        }),
+      );
+      await query(
+        `insert into "agentCapabilityGrant"
+          (id, "agentId", capability, approval, status, reason, "expiresAt", "createdAt", "updatedAt")
+         select id, $1, 'tools.a.x', 'auto', status, name, expires, created, created
+         from json_to_recordset($2) as r(id text, name text, status text, created timestamptz, expires timestamptz)`,
+        [agentId, JSON.stringify(rows)],
+      );
+      const listed = await run(Effect.flatMap(Grants, (grants) => grants.list({ agentId })));
+      observe(
+        "listed",
+        listed.map(({ reason }) => reason),
+      );
+    }),
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "long history", seen.get("error"), undefined) ??
+      differs("listed", "long history", seen.get("listed"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a list without the oldest grant that counts",
+      law: "long history",
+      history: { constructed: "500 grants came after three others" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          Array.isArray(entry.value) ? { ...entry, value: entry.value.slice(0, -1) } : entry,
+        ),
+    },
+  ],
+});

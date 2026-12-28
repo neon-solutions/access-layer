@@ -29,6 +29,8 @@ interface Reading {
   readonly startOf: (index: number) => number;
 }
 
+const decoded = (character: string) => String.fromCharCode(Number.parseInt(character.slice(1), 16));
+
 /** Reads every `%` with a number as the character that it stands for, and `+` as `plus`. */
 const readUrl = (printed: string, plus: string): Reading => {
   // The next characters decide what an unfinished number is.
@@ -38,11 +40,7 @@ const readUrl = (printed: string, plus: string): Reading => {
   return {
     text: characters
       .map(([written]) =>
-        written.length === 3
-          ? String.fromCharCode(Number.parseInt(written.slice(1), 16))
-          : written === "+"
-            ? plus
-            : written,
+        written.length === 3 ? decoded(written) : written === "+" ? plus : written,
       )
       .join(""),
     startOf: (index) => characters[index]?.index ?? known.length,
@@ -73,7 +71,9 @@ export const makeMasker = (values: ReadonlyArray<string>): Masker => {
     values
       .flatMap(forms)
       .filter((form) => form.length >= SHORTEST_SECRET)
-      .map(toBytes),
+      .map(toBytes)
+      // A password in a URL keeps a `%` as it is, so its `%23` reads as `#` like all others.
+      .flatMap((form) => [form, form.replaceAll(/%[\da-f]{2}/giu, decoded)]),
   );
   let rest = "";
   /** How many characters of `rest` belong to a value that `***` stands for already. */

@@ -498,7 +498,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
       "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows, and a call with nothing when the shape allows `{}`. A result with the same schema has the same type. Only a choice has parentheses, and `Record<string, unknown>` never stands next to another type.",
     authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
     limits:
-      "Extra arguments are judged only when the schema mentions them, and arguments of a choice that is not used can go either way. `not`, `if`, `patternProperties`, `$anchor` and references to other documents are not generated.",
+      "Extra arguments are judged only when the schema mentions them, and arguments of a choice that is not used can go either way. `not`, `if`, `patternProperties`, `$anchor` and references to other documents are not generated. Types cannot say that exactly one of several choices fits, so `oneOf` is as wide as `anyOf`. `items` without a `type` is read as a list.",
   },
   histories: {
     arbitrary: argumentsArbitrary,
@@ -1645,6 +1645,8 @@ type Rule =
   | "the whole schema"
   /** The same rule, so many levels further down. */
   | { readonly deep: Rule; readonly by: number }
+  /** A definition that asks for itself again, next to the rule. */
+  | { readonly loop: Rule; readonly itself: "first" | "last" }
   | { readonly all: ReadonlyArray<Rule> }
   | { readonly any: ReadonlyArray<Rule>; readonly as: "anyOf" | "oneOf" };
 
@@ -1690,6 +1692,13 @@ const { rule: ruleArbitrary } = fc.letrec<{ rule: Rule; parts: ReadonlyArray<Rul
     {
       weight: 1,
       arbitrary: fc.record({
+        loop: tie("rule"),
+        itself: fc.constantFrom("first" as const, "last" as const),
+      }),
+    },
+    {
+      weight: 1,
+      arbitrary: fc.record({
         any: tie("parts"),
         as: fc.constantFrom("anyOf" as const, "oneOf" as const),
       }),
@@ -1710,8 +1719,15 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
     definitions.set(key, schema);
     return { $ref: `#/$defs/${nameAt([...definitions.keys()].indexOf(key))}` };
   };
+  const loops: Array<JsonObject> = [];
   const spell = (part: Rule): JsonObject | boolean => {
     if (typeof part !== "string") {
+      if ("loop" in part) {
+        const inner = spell(part.loop);
+        const reference = { $ref: `#/$defs/loop${loops.length}` };
+        loops.push({ allOf: part.itself === "first" ? [reference, inner] : [inner, reference] });
+        return reference;
+      }
       if ("deep" in part) {
         return Array.from({ length: part.by }).reduce<JsonObject | boolean>(
           (inner) => ({ allOf: [inner] }),
@@ -1761,7 +1777,10 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
   const all = [...definitions.values()];
   return {
     ...root,
-    $defs: Object.fromEntries(all.map((schema, index) => [nameAt(index), schema])),
+    $defs: Object.fromEntries([
+      ...all.map((schema, index) => [nameAt(index), schema]),
+      ...loops.map((schema, index) => [`loop${index}`, schema]),
+    ]),
   };
 };
 
@@ -1780,6 +1799,7 @@ const allowsNothing = (rule: Rule): boolean => {
     ].includes(rule);
   }
   if ("deep" in rule) return allowsNothing(rule.deep);
+  if ("loop" in rule) return allowsNothing(rule.loop);
   if ("all" in rule) return rule.all.every(allowsNothing);
   const fitting = rule.any.filter(allowsNothing).length;
   return rule.as === "oneOf" ? fitting === 1 : fitting > 0;
@@ -1795,7 +1815,7 @@ oracleProperty<Rules, boolean>({
       "For every schema, a call can leave out the arguments exactly when `{}` fits, also when parts of the schema repeat, contain the schema itself, or are thousands of levels deep.",
     authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
     limits:
-      "Only the schema itself is contained in a part of it. `not`, `if`, `dependentRequired` and references to other documents are not generated.",
+      "A part that contains itself does so directly, and two parts that contain each other are not generated. `not`, `if`, `dependentRequired` and references to other documents are not generated.",
   },
   histories: {
     arbitrary: fc.oneof(
@@ -1820,7 +1840,7 @@ oracleProperty<Rules, boolean>({
     ),
     runs: 100,
     fixedSeeds: [1],
-    states: ["needed", "not needed", "repeats", "contains itself", "deep", "on two levels"],
+    states: ["needed", "not needed", "repeats", "contains itself", "loop", "deep", "on two levels"],
     constructed: [
       {
         name: "all of two parts, and one needs an argument",
@@ -1902,6 +1922,31 @@ oracleProperty<Rules, boolean>({
         };
       }),
       {
+        name: "a choice of a needed argument, and of the same one some levels down",
+        enters: ["on two levels", "needed"],
+        build: (): Rules => {
+          const needed: Rule = { all: ["a needed argument"] };
+          return {
+            ...single({ any: [needed, { deep: needed, by: 3 }], as: "anyOf" }),
+            shared: true,
+          };
+        },
+      },
+      ...(["first", "last"] as const).map((itself) => ({
+        name: `a definition asks for itself ${itself}, and for an argument`,
+        enters: ["loop", "needed"],
+        build: (): Rules => single({ loop: "a needed argument", itself }),
+      })),
+      {
+        name: "exactly one of two parts, and the one that needs an argument contains itself",
+        enters: ["loop", "not needed"],
+        build: () =>
+          single({
+            any: [{ loop: "a needed argument", itself: "first" }, "an optional argument"],
+            as: "oneOf",
+          }),
+      },
+      {
         name: "a part that contains the whole schema needs an argument",
         enters: ["contains itself", "needed"],
         build: () =>
@@ -1927,6 +1972,7 @@ oracleProperty<Rules, boolean>({
       ? ["repeats"]
       : []),
     ...(JSON.stringify(rule).includes("the whole schema") ? ["contains itself"] : []),
+    ...(JSON.stringify(rule).includes('"loop":') ? ["loop"] : []),
   ],
   model: ({ rule }) => allowsNothing(rule),
   driver: (rules, observe) => {
@@ -1994,7 +2040,12 @@ const PIECE_NAMES = Object.keys(PIECES).filter((name): name is Piece => name in 
 interface Repeated {
   readonly piece: Piece;
   readonly times: number;
-  readonly place: "allOf" | "arguments" | "names in an argument" | "choices in an argument";
+  readonly place:
+    | "allOf"
+    | "arguments"
+    | "names in an argument"
+    | "choices in an argument"
+    | "fields of the result";
 }
 
 const spellRepeated = ({ piece, times, place }: Repeated): JsonObject => {
@@ -2011,6 +2062,7 @@ const spellRepeated = ({ piece, times, place }: Repeated): JsonObject => {
     case "allOf":
       return { allOf: named.map(([, schema]) => schema) };
     case "arguments":
+    case "fields of the result":
       return members;
     case "names in an argument":
       return argument(members);
@@ -2043,6 +2095,7 @@ oracleProperty<
         "arguments" as const,
         "names in an argument" as const,
         "choices in an argument" as const,
+        "fields of the result" as const,
       ),
     }),
     runs: 100,
@@ -2060,6 +2113,11 @@ oracleProperty<
         build: (): Repeated => ({ piece, times: 600, place: "names in an argument" }),
       },
       {
+        name: `2,000 times ${piece} in the result`,
+        enters: [piece],
+        build: (): Repeated => ({ piece, times: 2000, place: "fields of the result" }),
+      },
+      {
         name: `40 times ${piece}`,
         enters: ["fits"],
         build: (): Repeated => ({ piece, times: 40, place: "arguments" }),
@@ -2074,7 +2132,17 @@ oracleProperty<
   }),
   driver: (plan, observe) => {
     attempt(observe, () => {
-      const declaration = declare(spellRepeated(plan));
+      const schema = spellRepeated(plan);
+      const declaration =
+        plan.place === "fields of the result"
+          ? declareTool({
+              server: "s",
+              name: "t",
+              inputSchema: {},
+              outputSchema: schema,
+              needsApproval: false,
+            })
+          : declare(schema);
       observe("characters", declaration.length);
       observe(
         "types",

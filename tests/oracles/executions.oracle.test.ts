@@ -261,7 +261,11 @@ oracleProperty<Plan, Expected>({
       ["equal calls", equal.length > 0],
       [
         "answers in another order than the calls",
-        branches.some((each, index) => branches.slice(index).some((later) => later.ms < each.ms)),
+        branches.some(
+          (each, index) =>
+            !isWrong(each) &&
+            branches.slice(index).some((later) => !isWrong(later) && later.ms < each.ms),
+        ),
       ],
       ["new tool while it waits", newTool && rounds > 0],
       ["random", branches.some(({ text }) => text === "random")],
@@ -290,19 +294,24 @@ oracleProperty<Plan, Expected>({
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
-      /** What each run of the program got, where the position says when. */
-      const runs: Array<Array<{ readonly position: number; readonly answer: string }>> = [];
+      /** What each run of the program got. The index says for which call, and the position when. */
+      const runs: Array<
+        Array<{ readonly position: number; readonly index: number; readonly answer: string }>
+      > = [];
       const recorded: CodeRuntime = {
         run: (one) => {
+          let calls = 0;
           const got: (typeof runs)[number] = [];
           runs.push(got);
           return all.quickJs.run({
             ...one,
             callTool: async (call) => {
+              // The program makes its calls in the same order each time.
+              const index = (calls += 1);
               const outcome = await one.callTool(call);
               if (outcome.type !== "suspend") {
                 const answer = outcome.type === "error" ? outcome.message : outcome.json;
-                got.push({ position: outcome.position ?? -1, answer });
+                got.push({ position: outcome.position ?? -1, index, answer });
               }
               return outcome;
             },
@@ -392,12 +401,16 @@ oracleProperty<Plan, Expected>({
             observe("again", JSON.stringify(again) === JSON.stringify(result));
           }
           const orders = runs.map((got) =>
-            got.toSorted((one, two) => one.position - two.position).map(({ answer }) => answer),
+            got
+              .toSorted((one, two) => one.position - two.position)
+              .map(({ index, answer }) => ({ index, answer })),
           );
           const last = orders.at(-1) ?? [];
           observe(
             "runs agree",
-            orders.every((order) => order.every((answer, index) => answer === last[index])),
+            orders.every(
+              (order) => JSON.stringify(order) === JSON.stringify(last.slice(0, order.length)),
+            ),
           );
           observe(
             "result has the order of the last run",
@@ -407,7 +420,7 @@ oracleProperty<Plan, Expected>({
                   ? []
                   : [String(answer).startsWith("#") ? JSON.stringify(answer) : answer],
               ),
-            ) === JSON.stringify(last),
+            ) === JSON.stringify(last.map(({ answer }) => answer)),
           );
         }),
         recorded,

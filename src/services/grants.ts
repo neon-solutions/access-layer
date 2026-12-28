@@ -199,7 +199,10 @@ export class Grants extends Context.Service<
         const rows = yield* sql<GrantRow & { granted_by_name: string | null }>`
           select g.*, u.name as granted_by_name from "agentCapabilityGrant" g
           left join "user" u on u.id = g."grantedBy"
-          where g."agentId" = ${agentId} order by g."createdAt" desc limit 500`;
+          where g."agentId" = ${agentId} and (status = 'pending' or ${counts(new Date(now))}
+            or g.id in (select id from "agentCapabilityGrant" where "agentId" = ${agentId}
+              order by "createdAt" desc limit 500))
+          order by g."createdAt" desc`;
         return rows.map((row) => toGrant(row, now));
       }, orUnavailable("Reading the grants")),
       add: Effect.fn("grants.add")(function* (input) {

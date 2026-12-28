@@ -6,7 +6,7 @@ decide([auto("tools.github.*"), required("tools.github.issue_write")], "tools.gi
 // → { allowed: true, grant: required("tools.github.issue_write") }
 decide([{ ...auto("tools.github.issue_write"), constraints: { repo: { in: ["api"] } } }], "tools.github.issue_write", { repo: "web" })
 // → { allowed: false, violated: [["repo", { in: ["api"] }]] }
-listedApproval([auto("tools.github.issue_write", { repo: "api" }), required("tools.github.issue_write")], "tools.github.issue_write")
+listedApprovals([auto("tools.github.issue_write", { repo: "api" }), required("tools.github.issue_write")])("tools.github.issue_write")
 // → "auto", because a person does not approve every call
 ```
 
@@ -35,7 +35,7 @@ import fc from "fast-check";
 import {
   decide,
   describeConstraint,
-  listedApproval,
+  listedApprovals,
   secretCapability,
   toolCapability,
 } from "../../src/core/capability.ts";
@@ -459,15 +459,21 @@ const allowedBy = ({ constraints: limits }: PlannedGrant) => {
 const isWithin = <A>(inner: ReadonlySet<A>, outer: ReadonlySet<A>) =>
   [...inner].every((each) => outer.has(each));
 
-oracleProperty<Plan, "auto" | "required" | "either" | null>({
+/** What the list says about each of these targets. */
+type Listed = ReadonlyArray<PlannedGrant["approval"] | null>;
+const askedFor = ({ call: { kind, group, name } }: Plan): ReadonlyArray<Target> => [
+  { kind, group, name },
+  ...GROUPS.flatMap((other) => NAMES.map((one) => ({ kind, group: other, name: one }))),
+];
+
+oracleProperty<Plan, Listed>({
   id: "access/listed-approval",
   owns: ["src/core/capability.ts"],
   law: {
     statement:
-      "For every set of grants, a tool is in the list exactly when a grant includes it. The list says that a person approves it only when a person would approve every call that is allowed, and always when no automatic grant is left after the ones that a single newer grant replaces.",
+      "For every set of grants, a tool is in the list exactly when a grant includes it, and the list says that a person approves it exactly when a person would approve every call that is allowed.",
     authority: 'The answer of `search`: "(A person approves every call.)".',
-    limits:
-      "When only several newer grants together replace an automatic one, the list does not promise an approval. It can go either way when no argument satisfies the limits of an automatic grant.",
+    limits: "At most five grants. The property `access/many-grants` has more of them.",
   },
   histories: {
     arbitrary: planArbitrary,
@@ -586,32 +592,32 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
     ];
   },
   model: (plan) => {
-    const candidates = deciding(plan).map((each) => ({ ...each, calls: allowedBy(each) }));
-    if (candidates.length === 0) return null;
-    const automatic = candidates.filter(
-      ({ approval, calls }, index) =>
-        approval === "auto" &&
-        !candidates.slice(0, index).some((newer) => isWithin(calls, newer.calls)),
-    );
-    if (automatic.length > 0) return "auto";
-    const isUnclear = candidates.some(
-      ({ approval, calls }) => approval === "auto" && calls.size === 0,
-    );
-    return isUnclear ? "either" : "required";
+    const calls = new Map(plan.grants.map((each) => [each.constraints, allowedBy(each)]));
+    return askedFor(plan).map((one) => {
+      const candidates = deciding({ ...plan, call: one });
+      if (candidates.length === 0) return null;
+      const left = new Set(EVERY_CALL);
+      const deciders = candidates.filter(({ constraints: limits }) => {
+        const own = [...(calls.get(limits) ?? [])].filter((each) => left.delete(each));
+        return own.length > 0;
+      });
+      return deciders.some(({ approval }) => approval === "auto") ? "auto" : "required";
+    });
   },
   driver: (plan, observe) => {
     attempt(observe, () => {
-      observe("listed", listedApproval(stored(plan), capabilityOf(plan.call)));
+      const listed = listedApprovals(stored(plan));
+      observe(
+        "listed",
+        askedFor(plan).map((one) => listed(capabilityOf(one))),
+      );
     });
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "listed approval", seen.get("error"), undefined) ??
-      (expected === "either"
-        ? undefined
-        : differs("listed", "listed approval", seen.get("listed"), expected)) ??
-      differs("in the list", "listed approval", seen.get("listed") !== null, expected !== null) ??
+      differs("listed", "listed approval", seen.get("listed"), expected) ??
       pass
     );
   },
@@ -620,7 +626,106 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
       name: "a tool that looks as if a person approves every call",
       law: "listed approval",
       history: { constructed: "calls without the limited argument are automatic" },
-      corrupt: () => [{ checkpoint: "listed", value: "required" }],
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          Array.isArray(entry.value)
+            ? { ...entry, value: ["required", ...entry.value.slice(1)] }
+            : entry,
+        ),
+    },
+  ],
+});
+
+interface Many {
+  /** Newer grants that need approval, each for another value of two arguments. */
+  readonly narrow: number;
+  /** What needs approval for every other call: one grant without limits, or several together. */
+  readonly rest: "one grant" | "several grants" | "nothing";
+}
+
+oracleProperty<Many, "auto" | "required">({
+  id: "access/many-grants",
+  owns: ["src/core/capability.ts"],
+  law: {
+    statement:
+      "For every number of grants, the list says that a person approves every call when one newer grant without limits needs approval. When only many grants together do that, and the comparison would take too long, it does not say so. The tools of one server take one comparison.",
+    authority: 'The answer of `search`: "(A person approves every call.)".',
+    limits: "Whether the list still says so for 7 to 11 grants with several arguments is open.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      narrow: fc.oneof(fc.nat({ max: 6 }), fc.integer({ min: 12, max: 40 })),
+      rest: fc.constantFrom("one grant" as const, "several grants" as const, "nothing" as const),
+    }),
+    runs: 40,
+    fixedSeeds: [1],
+    states: ["few", "one after many", "many together", "some calls are automatic"],
+    constructed: [
+      {
+        name: "three grants, and several for the rest",
+        enters: ["few"],
+        build: (): Many => ({ narrow: 3, rest: "several grants" }),
+      },
+      {
+        name: "40 grants after one without limits",
+        enters: ["one after many"],
+        build: (): Many => ({ narrow: 40, rest: "one grant" }),
+      },
+      {
+        name: "40 grants, and several for the rest",
+        enters: ["many together"],
+        build: (): Many => ({ narrow: 40, rest: "several grants" }),
+      },
+      {
+        name: "40 grants, and other calls are automatic",
+        enters: ["some calls are automatic"],
+        build: (): Many => ({ narrow: 40, rest: "nothing" }),
+      },
+    ],
+  },
+  reached: ({ narrow, rest }) => {
+    if (rest === "nothing") return ["some calls are automatic"];
+    if (narrow <= 6) return ["few"];
+    return [rest === "one grant" ? "one after many" : "many together"];
+  },
+  model: ({ narrow, rest }) =>
+    rest === "one grant" || (rest === "several grants" && narrow <= 6) ? "required" : "auto",
+  driver: ({ narrow, rest }, observe) => {
+    const both = { in: [true, false] };
+    const grants: ReadonlyArray<PlannedGrant> = [
+      grant("group", "auto", { repo: both, toString: both }),
+      ...(rest === "one grant" ? [grant("group", "required")] : []),
+      ...(rest === "several grants"
+        ? both.in.map((value) => grant("group", "required", { repo: value, toString: both }))
+        : []),
+      ...Array.from({ length: narrow }, (_, index) =>
+        grant("group", "required", { count: index, size: index }),
+      ),
+    ];
+    attempt(observe, () => {
+      const plan: Plan = { grants, reversed: false, call, args: {} };
+      const listed = listedApprovals(stored(plan));
+      const tools = Array.from({ length: 10 }, (_, index) =>
+        toolCapability(call.group, `t${index}`),
+      );
+      observe("listed", [...new Set(tools.map(listed))]);
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "many grants", seen.get("error"), undefined) ??
+      differs("listed", "many grants", seen.get("listed"), [expected]) ??
+      pass
+    );
+  },
+  work: { ratio: 2 },
+  calibrations: [
+    {
+      name: "calls that look as if a person approves them",
+      law: "many grants",
+      history: { constructed: "40 grants, and other calls are automatic" },
+      corrupt: () => [{ checkpoint: "listed", value: ["required"] }],
     },
   ],
 });

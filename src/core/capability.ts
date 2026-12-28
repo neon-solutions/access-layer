@@ -20,19 +20,19 @@ export const covers = (granted: string, requested: string) =>
 
 type ConstraintValue = Constraints[string];
 
-const isOneOf = (values: ReadonlyArray<unknown>, actual: unknown) => values.includes(actual);
-
-const satisfies = (constraint: ConstraintValue, actual: unknown) => {
-  if (typeof constraint !== "object") return actual === constraint;
-  const { eq, min, max, in: among, not_in: except } = constraint;
-  return (
+/** Whether a constraint allows a value. It is built once for many values. */
+const checkOf = (constraint: ConstraintValue): ((actual: unknown) => boolean) => {
+  if (typeof constraint !== "object") return (actual) => actual === constraint;
+  const { eq, min, max } = constraint;
+  const among = constraint.in && new Set<unknown>(constraint.in);
+  const except = constraint.not_in && new Set<unknown>(constraint.not_in);
+  return (actual) =>
     (eq === undefined || actual === eq) &&
     (min === undefined || (typeof actual === "number" && actual >= min)) &&
     (max === undefined || (typeof actual === "number" && actual <= max)) &&
-    (among === undefined || isOneOf(among, actual)) &&
+    (among === undefined || among.has(actual)) &&
     // An absent argument can make the server use a default that `not_in` excludes.
-    (except === undefined || (actual !== undefined && !isOneOf(except, actual)))
-  );
+    (except === undefined || (actual !== undefined && !except.has(actual)));
 };
 
 /** Such as `repo: one of "acme/api", "acme/web"`, for the message to the agent. */
@@ -56,7 +56,7 @@ export const violations = (
   args: Readonly<Record<string, unknown>>,
 ) =>
   Object.entries(constraints ?? {}).filter(
-    ([key, constraint]) => !satisfies(constraint, Object.hasOwn(args, key) ? args[key] : undefined),
+    ([key, constraint]) => !checkOf(constraint)(Object.hasOwn(args, key) ? args[key] : undefined),
   );
 
 export interface GrantRule {
@@ -127,33 +127,64 @@ const examplesFor = (constraints: ReadonlyArray<ConstraintValue>): ReadonlyArray
   return [...new Set([...named, ...numbers, ...between, {}, undefined])];
 };
 
-/** Whether the newer grant allows every call that the older one allows. */
-const includes = (newer: GrantRule, older: GrantRule) => {
-  const limits = Object.entries(older.constraints ?? {});
-  return Object.entries(newer.constraints ?? {}).every(([key, constraint]) => {
-    const own = limits.filter(([name]) => name === key).map(([, limit]) => limit);
-    return examplesFor([constraint, ...own])
-      .filter((example) => own.every((limit) => satisfies(limit, example)))
-      .every((example) => satisfies(constraint, example));
-  });
+/** The time grows with every combination of limits, so a longer comparison ends early. */
+const MAX_STEPS = 1000;
+
+/**
+ * Whether there is a call that this grant allows and none of the newer ones. `true` when it would
+ * take too long to find out.
+ */
+const decidesCalls = (grant: GrantRule, newer: ReadonlyArray<GrantRule>) => {
+  const limitsOf = ({ constraints }: GrantRule) => Object.entries(constraints ?? {});
+  const all = Map.groupBy([grant, ...newer].flatMap(limitsOf), ([name]) => name);
+  /** For each argument, the values that are left. */
+  const allowed = new Map<string, ReadonlyArray<unknown>>();
+  for (const [name, limits] of all) {
+    const own = limitsOf(grant).flatMap(([key, limit]) => (key === name ? [checkOf(limit)] : []));
+    allowed.set(
+      name,
+      examplesFor(limits.map(([, limit]) => limit)).filter((value) =>
+        own.every((check) => check(value)),
+      ),
+    );
+  }
+  let steps = MAX_STEPS;
+  type Checks = ReadonlyArray<readonly [string, (value: unknown) => boolean]>;
+  /** A call gets past a grant when one of its arguments is outside of the limits. */
+  const getsPast = (left: typeof allowed, [next, ...others]: ReadonlyArray<Checks>): boolean => {
+    if (!next || steps === 0) return true;
+    steps -= 1;
+    return next.some(([name, check]) => {
+      const outside = (left.get(name) ?? []).filter((value) => !check(value));
+      return outside.length > 0 && getsPast(new Map(left).set(name, outside), others);
+    });
+  };
+  const grants = newer
+    .map((each) => limitsOf(each).map(([name, limit]) => [name, checkOf(limit)] as const))
+    // A grant with fewer limits allows more, so it ends more of the combinations.
+    .toSorted((a, b) => a.length - b.length);
+  return [...allowed.values()].every((values) => values.length > 0) && getsPast(allowed, grants);
 };
 
 /**
- * What the lists of tools and secrets say: `required` when a person approves every call that is
- * allowed, and `null` when no grant covers the capability.
+ * What the lists of tools and secrets say about a capability: `required` when a person approves
+ * every call that is allowed, and `null` when no grant covers it.
  */
-export const listedApproval = (
-  grants: ReadonlyArray<GrantRule>,
-  capability: string,
-): ApprovalMode | null => {
-  const candidates = deciding(grants, capability);
-  if (candidates.length === 0) return null;
-  // A grant never decides when a newer one allows all of its calls. Several newer ones can do that
-  // together too, but then the lists only leave out that a person approves every call.
-  const isAutomatic = candidates.some(
-    (grant, index) =>
-      grant.approval === "auto" &&
-      !candidates.slice(0, index).some((newer) => includes(newer, grant)),
-  );
-  return isAutomatic ? "auto" : "required";
+export const listedApprovals = (grants: ReadonlyArray<GrantRule>) => {
+  // Most tools of a server have the same grants.
+  const known = new Map<string, ApprovalMode>();
+  return (capability: string): ApprovalMode | null => {
+    const candidates = deciding(grants, capability);
+    if (candidates.length === 0) return null;
+    const key = candidates.map(({ id }) => id).join(" ");
+    const before = known.get(key);
+    if (before) return before;
+    const isAutomatic = candidates.some(
+      (grant, index) =>
+        grant.approval === "auto" && decidesCalls(grant, candidates.slice(0, index)),
+    );
+    const mode = isAutomatic ? "auto" : "required";
+    known.set(key, mode);
+    return mode;
+  };
 };

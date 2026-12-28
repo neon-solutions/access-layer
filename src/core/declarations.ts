@@ -26,6 +26,8 @@ const isObject = Predicate.isReadonlyObject;
 type Printed = ReadonlyArray<string>;
 
 interface Place {
+  /** Whether this is the schema for the arguments, and not for the result. */
+  readonly isInput: boolean;
   readonly root: unknown;
   /** The characters that are left for all types of the tool. */
   readonly budget: { left: number };
@@ -159,7 +161,7 @@ const printObject = (schema: Readonly<Record<string, unknown>>, place: Place): P
   // Every name has a type, so the object pays for a short one with each name.
   const bare = lengthOf([...starts, end]) + names.length * SHORT_TYPE;
   // The arguments of a tool are always listed. Everything inside them has to fit.
-  const isTool = place.depth === 1;
+  const isTool = place.isInput && place.depth === 1;
   const described = isTool || fits(place, bare + lengthOf(comments));
   if (!described && !fits(place, bare)) return UNKNOWN;
   const lines = names.map((name, index) => {
@@ -256,7 +258,7 @@ const partsOf = (schema: unknown, root: unknown): ReadonlyArray<unknown> => {
  */
 const acceptsNothing = (root: unknown) => {
   const answers = new Map<unknown, boolean>();
-  // A schema that contains itself has no answer yet, and asks for nothing more the second time.
+  // A schema that contains itself asks for nothing more the second time.
   const fitsNothing = (part: unknown) => answers.get(part) ?? true;
   const judge = (schema: unknown) => {
     if (!isObject(schema)) return schema !== false;
@@ -293,27 +295,32 @@ const acceptsNothing = (root: unknown) => {
   // These loops also visit what they add.
   for (const node of nodes.values()) {
     for (const part of partsOf(node.schema, root)) {
-      if (part === root) continue;
       node.waitsFor.add(part);
       nodeOf(part).users.push(node);
     }
   }
-  const ready = new Set([...nodes.values()].filter(({ waitsFor }) => waitsFor.size === 0));
-  for (const { schema, users } of ready) {
-    answers.set(schema, judge(schema));
-    for (const user of users) {
-      user.waitsFor.delete(schema);
-      if (user.waitsFor.size === 0) ready.add(user);
+  const answer = (ready: Set<Node>) => {
+    for (const { schema, users } of ready) {
+      answers.set(schema, judge(schema));
+      // Each user hears about it once.
+      for (const user of users.splice(0)) {
+        user.waitsFor.delete(schema);
+        if (user.waitsFor.size === 0) ready.add(user);
+      }
     }
-  }
-  return judge(root);
+  };
+  const fromTheLast = [...nodes.values()].toReversed();
+  answer(new Set(fromTheLast.filter(({ waitsFor }) => waitsFor.size === 0)));
+  // Others wait for themselves. The last one of them is where a schema comes up again.
+  for (const node of fromTheLast) answer(new Set([node]));
+  return fitsNothing(root);
 };
 
 /** TypeScript types for JSON Schemas. What they can't express becomes `unknown`. */
 const typePrinter = () => {
   const budget = { left: MAX_CHARACTERS };
-  return (schema: unknown) =>
-    print(schema, { root: schema, budget, depth: 0, indent: "", inside: [schema] });
+  return (schema: unknown, isInput: boolean) =>
+    print(schema, { isInput, root: schema, budget, depth: 0, indent: "", inside: [schema] });
 };
 
 export interface DeclaredTool {
@@ -332,8 +339,10 @@ export const declareTool = (tool: DeclaredTool) => {
     tool.needsApproval ? "(A person approves every call.)" : "",
   ]);
   const typeOf = typePrinter();
-  const input = typeOf(tool.inputSchema);
-  const output = textOf(tool.outputSchema === undefined ? UNKNOWN : typeOf(tool.outputSchema));
+  const input = typeOf(tool.inputSchema, true);
+  const output = textOf(
+    tool.outputSchema === undefined ? UNKNOWN : typeOf(tool.outputSchema, false),
+  );
   const call = memberAccess(memberAccess("tools", tool.server), tool.name);
   return `${comment}${call}(args${acceptsNothing(tool.inputSchema) ? "?" : ""}: ${textOf(input)}): Promise<${output}>`;
 };

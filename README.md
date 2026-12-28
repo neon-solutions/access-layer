@@ -141,7 +141,7 @@ The operators are `eq`, `in`, `not_in`, `min` and `max`. A call that breaks a li
 
 The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person. Among equally specific grants, the newest one that allows the arguments decides.
 
-A grant without an expiry replaces the earlier ones for the same capability, also when it answers a request of the agent. A grant with an expiry counts on top of them until it ends, and an agent gets the time that it asked for from the moment of the approval. The page of an agent keeps every grant and request with its reason and what became of it.
+A grant without an expiry replaces the earlier ones for the same capability, also when it answers a request of the agent. A grant with an expiry counts on top of them until it ends, and an agent gets the time that it asked for from the moment of the approval. The page of an agent shows the active grants, the open requests and the newest 500 of all grants and requests, with the reason and what became of each one.
 
 People have one of three roles. Members connect their own agents and ask for access. Administrators also manage secrets, servers, grants and the team, and they answer requests and approvals. Owners can appoint other owners.
 

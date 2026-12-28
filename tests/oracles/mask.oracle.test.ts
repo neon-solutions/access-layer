@@ -265,6 +265,7 @@ const SECRETS = [
   "plain-token-1",
   "two words (and more)",
   "a/b*c~d'e!(f) g=%é",
+  "abc%23@def%C3g",
 ] as const;
 const SPELLINGS = [
   "as it is",
@@ -375,7 +376,12 @@ oracleProperty<Print, string>({
       {
         name: `a value with many signs ${spelling}`,
         enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: SECRETS.length - 1, spelling }),
+        build: (base: Print) => ({ ...base, secret: 6, spelling }),
+      },
+      {
+        name: `a value with \`%23\` ${spelling}`,
+        enters: [spelling],
+        build: (base: Print) => ({ ...base, secret: 7, spelling }),
       },
     ]),
   },
@@ -420,19 +426,22 @@ interface Numbers {
   readonly secret: number;
   /** Which bytes are numbers. It starts again after the last one. */
   readonly numbers: ReadonlyArray<boolean>;
+  /** A password in a URL keeps each `%`, and then letters and digits stay too. */
+  readonly keepsPercent: boolean;
   readonly small: boolean;
   readonly space: " " | "+";
   readonly cuts: ReadonlyArray<number>;
 }
 
-const written = ({ secret, numbers, small, space }: Numbers) =>
+const written = ({ secret, numbers, keepsPercent, small, space }: Numbers) =>
   [...new TextEncoder().encode(SECRETS[secret] ?? "")]
     .map((byte, index) => {
       const character = String.fromCodePoint(byte);
       if (character === " " && space === "+") return "+";
+      if (keepsPercent && /[%a-z\d]/iu.test(character)) return character;
       // The bytes after these are a part of one character. And a form that has `+` for spaces
       // writes every other `+` as a number.
-      const needed = byte > 127 || (character === "+" && space === "+");
+      const needed = character === "%" || byte > 127 || (character === "+" && space === "+");
       if (!needed && !numbers[index % numbers.length]) return character;
       const number = byte.toString(16).padStart(2, "0");
       return `%${small ? number : number.toUpperCase()}`;
@@ -454,37 +463,72 @@ oracleProperty<Numbers, string>({
     arbitrary: fc.record({
       secret: fc.nat({ max: SECRETS.length - 1 }),
       numbers: fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }),
+      keepsPercent: fc.boolean(),
       small: fc.boolean(),
       space: fc.constantFrom(" " as const, "+" as const),
       cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
     }),
     runs: 300,
     fixedSeeds: [1],
-    states: ["every byte", "small letters", "spaces as `+`", "a number in two chunks"],
+    states: ["every byte", "keeps `%`", "small letters", "spaces as `+`", "a number in two chunks"],
     constructed: [
       {
         name: "every byte is a number, in small letters",
         enters: ["every byte", "small letters"],
-        build: () => ({ secret: 4, numbers: [true], small: true, space: " ", cuts: [] }),
+        build: () => ({
+          secret: 4,
+          numbers: [true],
+          keepsPercent: false,
+          small: true,
+          space: " ",
+          cuts: [],
+        }),
+      },
+      {
+        name: "a password with `%23` in a URL",
+        enters: ["keeps `%`"],
+        build: () => ({
+          secret: 7,
+          numbers: [true],
+          keepsPercent: true,
+          small: false,
+          space: " ",
+          cuts: [],
+        }),
       },
       {
         name: "a form with spaces",
         enters: ["spaces as `+`"],
-        build: () => ({ secret: 5, numbers: [false], small: false, space: "+", cuts: [] }),
+        build: () => ({
+          secret: 5,
+          numbers: [false],
+          keepsPercent: false,
+          small: false,
+          space: "+",
+          cuts: [],
+        }),
       },
       {
         name: "chunks end after `%` and after the first digit",
         enters: ["a number in two chunks"],
         // `key=` has four characters.
-        build: () => ({ secret: 4, numbers: [true], small: false, space: " ", cuts: [5, 4, 3] }),
+        build: () => ({
+          secret: 4,
+          numbers: [true],
+          keepsPercent: false,
+          small: false,
+          space: " ",
+          cuts: [5, 4, 3],
+        }),
       },
     ],
   },
   reached: (plan) => {
-    const { secret, numbers, small, space, cuts } = plan;
+    const { secret, numbers, keepsPercent, small, space, cuts } = plan;
     const text = written(plan);
     return [
-      ...(numbers.every(Boolean) ? ["every byte"] : []),
+      ...(numbers.every(Boolean) && !keepsPercent ? ["every byte"] : []),
+      ...(keepsPercent && (SECRETS[secret] ?? "").includes("%") ? ["keeps `%`"] : []),
       ...(small && /%\d?[a-f]/u.test(text) ? ["small letters"] : []),
       ...(space === "+" && (SECRETS[secret] ?? "").includes(" ") ? ["spaces as `+`"] : []),
       ...(chunksOf({ values: [], text: `key=${text}`, cuts })
