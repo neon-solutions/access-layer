@@ -1,0 +1,157 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { startApp, type TestApp } from "./support/app.ts";
+import { startTracker } from "./support/downstream.ts";
+import { mcpClient } from "./support/mcp.ts";
+
+let app: TestApp;
+let tracker: Awaited<ReturnType<typeof startTracker>>;
+
+beforeAll(async () => {
+  app = await startApp();
+  tracker = await startTracker("v2026_07_28");
+  tracker.state.apiKey = "";
+  await app.owner("POST", "/api/v1/servers", {
+    slug: "tracker",
+    name: "Tracker",
+    url: tracker.url,
+    auth: "none",
+  });
+  await app.owner("POST", "/api/v1/projects", { slug: "billing", name: "Billing" });
+  for (const [project, name, value] of [
+    ["default", "OPENAI_KEY", "sk-openai"],
+    ["billing", "STRIPE_KEY", "sk_test_123"],
+    ["billing", "STRIPE_WEBHOOK", "whsec_1"],
+  ]) {
+    await app.owner("POST", "/api/v1/secrets", {
+      project,
+      name,
+      value,
+      note: `Note about ${name}`,
+      tags: ["payments"],
+    });
+  }
+});
+afterAll(async () => {
+  await app.close();
+  await tracker.close();
+});
+
+describe("secrets for agents", () => {
+  it("lets an agent read exactly what was granted and nothing else", async () => {
+    const agent = await app.createAgent([{ capability: "secrets.read.billing.STRIPE_KEY" }]);
+    const read = await agent.call("GET", "/secrets/billing/STRIPE_KEY");
+    expect(read.body).toMatchObject({ value: "sk_test_123", note: "Note about STRIPE_KEY" });
+    expect((await agent.call("GET", "/secrets/billing/STRIPE_WEBHOOK")).status).toBe(403);
+    const write = await agent.call("PUT", "/secrets/billing/STRIPE_KEY", { value: "x" });
+    expect(write.status).toBe(403);
+    // A name that does not exist looks the same as one that is not granted.
+    const unknown = await agent.call("GET", "/secrets/billing/NOTHING");
+    expect(unknown.status).toBe(403);
+  });
+
+  it("covers a project or the whole vault with a wildcard", async () => {
+    const billing = await app.createAgent([{ capability: "secrets.read.billing.*" }]);
+    expect((await billing.call("GET", "/secrets/billing/STRIPE_WEBHOOK")).status).toBe(200);
+    expect((await billing.call("GET", "/secrets/default/OPENAI_KEY")).status).toBe(403);
+    const all = await app.createAgent([{ capability: "secrets.read.*" }]);
+    expect((await all.call("GET", "/secrets/default/OPENAI_KEY")).status).toBe(200);
+  });
+
+  it("lets an agent add a secret with its details when it may write", async () => {
+    const agent = await app.createAgent([{ capability: "secrets.write.billing.*" }]);
+    const written = await agent.call("PUT", "/secrets/billing/PADDLE_KEY", {
+      value: "pdl_1",
+      note: "Created by the agent",
+      expiresAt: "2099-01-01T00:00:00Z",
+    });
+    expect(written.body).toMatchObject({ name: "PADDLE_KEY", note: "Created by the agent" });
+    expect((await agent.call("GET", "/secrets/billing/PADDLE_KEY")).status).toBe(403);
+  });
+
+  it("stops handing out an expired secret and says so", async () => {
+    await app.owner("POST", "/api/v1/secrets", {
+      name: "OLD_KEY",
+      value: "old",
+      expiresAt: "2020-01-01T00:00:00Z",
+    });
+    const agent = await app.createAgent([{ capability: "secrets.read.default.OLD_KEY" }]);
+    const read = await agent.call("GET", "/secrets/default/OLD_KEY");
+    expect(read.status).toBe(410);
+    const listed = await mcpClient(app, agent.token).tool("list_secrets", {});
+    expect(listed.text).toContain("default/OLD_KEY [read]");
+    expect(listed.text).toContain("expired 2020-01-01");
+  });
+
+  it("describes secrets over MCP without their values", async () => {
+    const agent = await app.createAgent([{ capability: "secrets.read.*" }]);
+    const listed = await mcpClient(app, agent.token).tool("list_secrets", { project: "billing" });
+    expect(listed.text).toContain("billing/STRIPE_KEY [read]");
+    expect(listed.text).toContain("Note about STRIPE_KEY");
+    expect(listed.text).toContain("tags: payments");
+    expect(listed.text).toContain("access-layer run --secret billing/");
+    expect(listed.text).not.toContain("sk_test_123");
+    expect(listed.text).not.toContain("OPENAI_KEY");
+  });
+});
+
+describe("grants", () => {
+  it("applies constraints to the arguments", async () => {
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.create_issue", constraints: { repo: "acme/web" } },
+    ]);
+    const args = (repo: string) => ({ arguments: { repo, title: "Hi" } });
+    expect((await agent.call("POST", "/tools/tracker/create_issue", args("acme/web"))).status).toBe(
+      200,
+    );
+    const refused = await agent.call("POST", "/tools/tracker/create_issue", args("acme/api"));
+    expect(refused.status).toBe(403);
+    expect(refused.body.message).toContain("repo");
+  });
+
+  it("stops working when it is revoked", async () => {
+    const agent = await app.createAgent([{ capability: "tools.tracker.add" }]);
+    const detail = await app.owner("GET", `/api/v1/agents/${agent.id}`);
+    const [grant] = detail.body.grants;
+    await app.owner("DELETE", `/api/v1/agents/${agent.id}/grants/${grant.id}`);
+    const call = await agent.call("POST", "/tools/tracker/add", { arguments: { a: 1, b: 2 } });
+    expect(call.status).toBe(403);
+  });
+
+  it("turns a request into a temporary grant", async () => {
+    const agent = await app.createAgent([]);
+    const asked = await mcpClient(app, agent.token).tool("request_access", {
+      capabilities: ["tools.tracker.add"],
+      reason: "I need to add numbers",
+    });
+    expect(asked.text).toContain("Asked for tools.tracker.add");
+    const requests = await app.owner("GET", "/api/v1/requests");
+    const request = requests.body.find((entry: { agentId: string }) => entry.agentId === agent.id);
+    expect(request).toMatchObject({ reason: "I need to add numbers" });
+    await app.owner("POST", `/api/v1/requests/${request.id}`, {
+      decision: "approve",
+      expiresInMinutes: 30,
+    });
+    const access = await agent.call("GET", "/access");
+    expect(access.body.tools).toHaveLength(1);
+    const detail = await app.owner("GET", `/api/v1/agents/${agent.id}`);
+    expect(Date.parse(detail.body.grants[0].expiresAt)).toBeGreaterThan(Date.now() + 25 * 60_000);
+  });
+});
+
+describe("the audit log", () => {
+  it("has every access, chained and without values", async () => {
+    const agent = await app.createAgent([{ capability: "secrets.read.billing.STRIPE_KEY" }]);
+    await agent.call("GET", "/secrets/billing/STRIPE_KEY");
+    await agent.call("GET", "/secrets/default/OPENAI_KEY");
+    const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+    expect(log.body.map((entry: Record<string, unknown>) => [entry["action"], entry["outcome"]])).toEqual([
+      ["secret.access", "denied"],
+      ["secret.read", "ok"],
+    ]);
+    const all = await app.owner("GET", "/api/v1/audit?limit=1000");
+    expect(JSON.stringify(all.body)).not.toMatch(/sk_test_123|sk-openai|whsec_1/u);
+    const verified = await app.owner("GET", "/api/v1/audit/verify");
+    expect(verified.body).toMatchObject({ valid: true, brokenAt: null });
+  });
+});

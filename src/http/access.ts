@@ -1,0 +1,76 @@
+import { Effect } from "effect";
+import { HttpApiBuilder } from "effect/http-api";
+
+import { AccessLayerApi } from "../api/api.ts";
+import { Approvals } from "../services/approvals.ts";
+import { Grants } from "../services/grants.ts";
+import { admin } from "./session.ts";
+
+export const accessHandlers = HttpApiBuilder.group(
+  AccessLayerApi,
+  "access",
+  Effect.fn(function* (handlers) {
+    const grants = yield* Grants;
+    const approvals = yield* Approvals;
+    return handlers.handleAll({
+      requests: () => Effect.flatMap(admin, grants.requests),
+      decideRequest: ({ params, payload }) =>
+        Effect.flatMap(admin, ({ organizationId, userId, actor }) => {
+          const { decision, ...options } = payload;
+          return grants.decide({
+            organizationId,
+            requestId: params.id,
+            decision,
+            options,
+            userId,
+            actor,
+          });
+        }),
+      approvals: ({ query }) =>
+        Effect.flatMap(admin, ({ organizationId }) =>
+          approvals.list({ organizationId, pending: query.status !== "all" }),
+        ),
+      approval: Effect.fn("http.get_approval")(function* ({ params }) {
+        const { organizationId } = yield* admin;
+        const { grantId: _, ...approval } = yield* approvals.get({
+          organizationId,
+          approvalId: params.id,
+        });
+        return approval;
+      }),
+      decideApproval: Effect.fn("http.decide_approval")(function* ({ params, payload }) {
+        const { organizationId, userId, actor } = yield* admin;
+        const target = { organizationId, approvalId: params.id };
+        const { agentId, agentName, capability, grantId } = yield* approvals.get(target);
+        const decided = yield* approvals.decide({
+          ...target,
+          decision: payload.decision,
+          reason: payload.reason,
+          userId,
+          actor,
+        });
+        if (payload.decision === "approve" && payload.allowForMinutes !== undefined) {
+          // The temporary grant must not allow more than the grant that asked.
+          const asked = (yield* grants.list({ agentId })).find(({ id }) => id === grantId);
+          if (asked?.status === "active") {
+            yield* grants.add({
+              organizationId,
+              agentId,
+              agentName,
+              grant: {
+                capability,
+                approval: "auto",
+                expiresInMinutes: payload.allowForMinutes,
+                reason: "Allowed for a while with an approval",
+                ...(asked.constraints ? { constraints: asked.constraints } : {}),
+              },
+              userId,
+              actor,
+            });
+          }
+        }
+        return decided;
+      }),
+    });
+  }),
+);

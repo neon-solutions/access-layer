@@ -1,0 +1,23 @@
+import { Effect } from "effect";
+import type { SqlClient } from "effect/sql";
+
+import { Unavailable } from "../api/errors.ts";
+import { randomToken } from "../core/keyring.ts";
+
+export const newId = (prefix: string) => `${prefix}_${randomToken(12).replaceAll(/[-_]/gu, "x")}`;
+
+/** A JSON parameter. The text cast keeps drivers from encoding the value a second time. */
+export const jsonb = (sql: SqlClient.SqlClient, value: unknown) =>
+  sql`${JSON.stringify(value)}::text::jsonb`;
+
+export const isoDate = (date: Date) => date.toISOString();
+export const isoDateOrNull = (date: Date | null) => date?.toISOString() ?? null;
+
+/** Logs an infrastructure failure with its cause and hides the details from the caller. */
+export const orUnavailable =
+  (what: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Unavailable, R> =>
+    effect.pipe(
+      Effect.tapCause((cause) => Effect.logError(`${what} failed`, cause)),
+      Effect.mapError(() => new Unavailable({ message: `${what} failed. The server log has the cause.` })),
+    );

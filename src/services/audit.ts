@@ -1,0 +1,184 @@
+import { Clock, Context, Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql";
+
+import type { AuditEntry } from "../api/schema.ts";
+import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
+import { canonicalJson } from "../core/json.ts";
+import { hash } from "../core/keyring.ts";
+import { jsonb, orUnavailable } from "../db/helpers.ts";
+import type { Unavailable } from "../api/errors.ts";
+
+export interface Actor {
+  readonly type: "user" | "agent" | "system";
+  readonly id: string | null;
+  readonly name: string;
+}
+
+export const systemActor: Actor = { type: "system", id: null, name: "access-layer" };
+
+export interface AuditInput {
+  readonly organizationId: string;
+  readonly actor: Actor;
+  /** Such as `secret.read` or `tool.call`. */
+  readonly action: string;
+  readonly target: string;
+  readonly outcome?: AuditEvent["outcome"];
+  /** Never put a secret value here. */
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+interface AuditRow {
+  readonly org_id: string;
+  readonly seq: number;
+  readonly at: Date;
+  readonly actor_type: AuditEvent["actorType"];
+  readonly actor_id: string | null;
+  readonly actor_name: string;
+  readonly action: string;
+  readonly target: string;
+  readonly outcome: AuditEvent["outcome"];
+  readonly detail: Record<string, unknown>;
+  readonly hash: string;
+}
+
+const toEntry = (row: AuditRow) => ({
+  seq: Number(row.seq),
+  at: row.at.toISOString(),
+  actorType: row.actor_type,
+  actorId: row.actor_id,
+  actorName: row.actor_name,
+  action: row.action,
+  target: row.target,
+  outcome: row.outcome,
+  detail: row.detail,
+  hash: row.hash,
+});
+
+/** Each hash covers the entry and the hash before it, so a changed or removed row shows. */
+const chainHash = (previous: string, event: Omit<AuditEvent, "hash">) =>
+  hash(`${previous}\n${canonicalJson(event)}`);
+
+export interface AuditFilter {
+  readonly organizationId: string;
+  readonly before?: number | undefined;
+  readonly limit: number;
+  readonly action?: string | undefined;
+  readonly actorId?: string | undefined;
+  readonly outcome?: string | undefined;
+}
+
+export interface AuditVerification {
+  readonly valid: boolean;
+  readonly entries: number;
+  readonly brokenAt: number | null;
+}
+
+const VERIFY_PAGE = 1000;
+
+/** The append-only log. A failed write fails the operation it describes. */
+export class Audit extends Context.Service<
+  Audit,
+  {
+    readonly record: (input: AuditInput) => Effect.Effect<void, Unavailable>;
+    readonly list: (filter: AuditFilter) => Effect.Effect<ReadonlyArray<AuditEntry>, Unavailable>;
+    readonly verify: (input: {
+      readonly organizationId: string;
+    }) => Effect.Effect<AuditVerification, Unavailable>;
+  }
+>()("access-layer/Audit") {
+  static readonly make = (options: { readonly sinks: ReadonlyArray<AuditSink> }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const append = Effect.fn("audit.append")(function* (input: AuditInput) {
+        const org = input.organizationId;
+        yield* sql`insert into al_audit_head (org_id, seq, hash) values (${org}, 0, '')
+          on conflict (org_id) do nothing`;
+        const [head] = yield* sql<{ seq: number; hash: string }>`
+          select seq, hash from al_audit_head where org_id = ${org} for update`;
+        const at = new Date(yield* Clock.currentTimeMillis);
+        // A round trip through JSON gives the exact value that the database returns later.
+        const detail: Record<string, unknown> = JSON.parse(JSON.stringify(input.detail ?? {}));
+        const event = {
+          organizationId: org,
+          seq: Number(head?.seq ?? 0) + 1,
+          at: at.toISOString(),
+          actorType: input.actor.type,
+          actorId: input.actor.id,
+          actorName: input.actor.name,
+          action: input.action,
+          target: input.target,
+          outcome: input.outcome ?? "ok",
+          detail,
+        };
+        const entryHash = yield* chainHash(head?.hash ?? "", event);
+        yield* sql`insert into al_audit
+          (org_id, seq, at, actor_type, actor_id, actor_name, action, target, outcome, detail, hash)
+          values (${org}, ${event.seq}, ${at}, ${event.actorType}, ${event.actorId},
+            ${event.actorName}, ${event.action}, ${event.target}, ${event.outcome},
+            ${jsonb(sql, event.detail)}, ${entryHash})`;
+        yield* sql`update al_audit_head set seq = ${event.seq}, hash = ${entryHash}
+          where org_id = ${org}`;
+        return { ...event, hash: entryHash } satisfies AuditEvent;
+      }, sql.withTransaction);
+
+      return Audit.of({
+        record: Effect.fn("audit.record")(function* (input) {
+          const event = yield* append(input).pipe(orUnavailable("Writing the audit log"));
+          // The database has the entry already, so a sink that is down only logs an error.
+          yield* Effect.forEach(
+            options.sinks,
+            (sink) =>
+              Effect.tryPromise(() => sink.write(event)).pipe(
+                Effect.timeout("5 seconds"),
+                Effect.tapCause((cause) =>
+                  Effect.logError(`An audit sink did not take entry ${event.seq}`, cause),
+                ),
+                Effect.ignore,
+              ),
+            { concurrency: "unbounded", discard: true },
+          );
+        }),
+        list: Effect.fn("audit.list")(function* (filter) {
+          const rows = yield* sql<AuditRow>`select * from al_audit where ${sql.and([
+            sql`org_id = ${filter.organizationId}`,
+            ...(filter.before === undefined ? [] : [sql`seq < ${filter.before}`]),
+            ...(filter.action === undefined ? [] : [sql`action = ${filter.action}`]),
+            ...(filter.actorId === undefined ? [] : [sql`actor_id = ${filter.actorId}`]),
+            ...(filter.outcome === undefined ? [] : [sql`outcome = ${filter.outcome}`]),
+          ])} order by seq desc limit ${filter.limit}`;
+          return rows.map((row) => {
+            const entry = toEntry(row);
+            return { ...entry, detail: JSON.parse(JSON.stringify(entry.detail)) };
+          });
+        }, orUnavailable("Reading the audit log")),
+        verify: Effect.fn("audit.verify")(function* ({ organizationId }) {
+          const [head] = yield* sql<{ seq: number; hash: string }>`
+            select seq, hash from al_audit_head where org_id = ${organizationId}`;
+          const last = Number(head?.seq ?? 0);
+          let previous = "";
+          let entries = 0;
+          while (entries < last) {
+            const rows = yield* sql<AuditRow>`select * from al_audit
+              where org_id = ${organizationId} and seq > ${entries} and seq <= ${last}
+              order by seq limit ${VERIFY_PAGE}`;
+            for (const row of rows) {
+              const { hash: stored, ...entry } = toEntry(row);
+              const expected = yield* chainHash(previous, { organizationId, ...entry });
+              if (entry.seq !== entries + 1 || stored !== expected) {
+                return { valid: false, entries, brokenAt: entries + 1 };
+              }
+              previous = stored;
+              entries += 1;
+            }
+            if (rows.length === 0) return { valid: false, entries, brokenAt: entries + 1 };
+          }
+          const valid = previous === (head?.hash ?? "");
+          return { valid, entries, brokenAt: valid ? null : entries };
+        }, orUnavailable("Checking the audit log")),
+      });
+    });
+
+  static readonly layer = (options: { readonly sinks: ReadonlyArray<AuditSink> }) =>
+    Layer.effect(this, this.make(options));
+}

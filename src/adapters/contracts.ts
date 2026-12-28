@@ -1,0 +1,104 @@
+/**
+ * The parts of access-layer that you can replace. They are plain TypeScript, so an adapter needs
+ * no knowledge of Effect.
+ */
+
+export interface SecretStoreKey {
+  readonly organizationId: string;
+  /** Unique within the organization. */
+  readonly key: string;
+}
+
+/**
+ * Holds secret values and the tokens of downstream servers. The default encrypts them into the
+ * database. Implement this to keep them in AWS Secrets Manager, HashiCorp Vault or similar.
+ */
+export interface SecretStore {
+  readonly get: (key: SecretStoreKey) => Promise<string | undefined>;
+  readonly put: (entry: SecretStoreKey & { readonly value: string }) => Promise<void>;
+  readonly remove: (key: SecretStoreKey) => Promise<void>;
+}
+
+export interface CodeTool {
+  readonly server: string;
+  readonly name: string;
+}
+
+export type ToolOutcome =
+  | { readonly type: "result"; readonly value: unknown }
+  /** Thrown inside the program as an `Error`. */
+  | { readonly type: "error"; readonly message: string }
+  /** The call waits for a person. The program stops here and runs again later. */
+  | { readonly type: "suspend" };
+
+export interface CodeRun {
+  /** The body of an async JavaScript function. */
+  readonly code: string;
+  readonly tools: ReadonlyArray<CodeTool>;
+  readonly callTool: (call: {
+    readonly server: string;
+    readonly name: string;
+    readonly arguments: unknown;
+  }) => Promise<ToolOutcome>;
+  /** `Date.now()` and `Math.random()` have to repeat for the same seed. */
+  readonly seed: { readonly now: number; readonly random: number };
+  readonly limits: {
+    readonly timeoutMs: number;
+    readonly memoryBytes: number;
+    readonly outputBytes: number;
+  };
+  readonly signal: AbortSignal;
+}
+
+export type CodeResult = {
+  readonly logs: ReadonlyArray<string>;
+} & (
+  | { readonly type: "completed"; readonly value: unknown }
+  | { readonly type: "failed"; readonly error: string }
+  | { readonly type: "suspended" }
+);
+
+/**
+ * Runs the program that an agent writes. It must be a sandbox: no network, no file system, no
+ * access to the host process. The default is QuickJS in WebAssembly.
+ */
+export interface CodeRuntime {
+  readonly run: (run: CodeRun) => Promise<CodeResult>;
+}
+
+export interface Email {
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+}
+
+export interface EmailSender {
+  readonly send: (email: Email) => Promise<void>;
+}
+
+export interface AuditEvent {
+  readonly organizationId: string;
+  readonly seq: number;
+  readonly at: string;
+  readonly actorType: "user" | "agent" | "system";
+  readonly actorId: string | null;
+  readonly actorName: string;
+  readonly action: string;
+  readonly target: string;
+  readonly outcome: "ok" | "denied" | "error" | "pending";
+  readonly detail: Readonly<Record<string, unknown>>;
+  readonly hash: string;
+}
+
+/** Receives a copy of every audit entry after it is in the database. */
+export interface AuditSink {
+  readonly write: (event: AuditEvent) => Promise<void>;
+}
+
+/** The web app as static files. `access-layer/ui` exports the built one. */
+export interface Ui {
+  readonly serve: (request: {
+    readonly pathname: string;
+    readonly acceptEncoding: string;
+  }) => Response;
+}

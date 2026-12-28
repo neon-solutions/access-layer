@@ -1,0 +1,364 @@
+import { Schema } from "effect";
+
+/** Names used in capabilities, so no dots, slashes or wildcards. */
+export const SecretName = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, {
+    message: "Use letters, digits and underscores, starting with a letter or underscore",
+  }),
+);
+
+export const ServerSlug = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9_-]{0,47}$/u, {
+    message: "Use lowercase letters, digits, dashes and underscores, starting with a letter",
+  }),
+);
+
+export const ProjectSlug = ServerSlug;
+
+/** A secret in a project, such as `billing/STRIPE_KEY`. */
+export const SecretPath = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9_-]{0,47}\/[A-Za-z_][A-Za-z0-9_]{0,127}$/u, {
+    message: "Expected project/NAME",
+  }),
+);
+
+/**
+ * `secrets.read.<project>.<NAME>`, `secrets.write.<project>.<NAME>` or `tools.<server>.<tool>`.
+ * The last segment may be `*`, and `secrets.read.*` covers every project.
+ */
+export const Capability = Schema.String.check(
+  Schema.isPattern(
+    /^(?:secrets\.(?:read|write)\.(?:\*|[a-z][a-z0-9_-]*\.(?:\*|[A-Za-z_][A-Za-z0-9_]*))|tools\.[a-z][a-z0-9_-]*\.(?:\*|[^\s*]+))$/u,
+    {
+      message:
+        "Expected secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
+    },
+  ),
+);
+
+const Primitive = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);
+
+/** Agent Auth constraint operators, applied to top-level arguments. */
+export const Constraints = Schema.Record(
+  Schema.String,
+  Schema.Union([
+    Primitive,
+    Schema.Struct({
+      eq: Schema.optionalKey(Primitive),
+      min: Schema.optionalKey(Schema.Number),
+      max: Schema.optionalKey(Schema.Number),
+      in: Schema.optionalKey(Schema.Array(Primitive)),
+      not_in: Schema.optionalKey(Schema.Array(Primitive)),
+    }),
+  ]),
+);
+export type Constraints = typeof Constraints.Type;
+
+export const Role = Schema.Literals(["owner", "admin", "member"]);
+export type Role = typeof Role.Type;
+
+export const ApprovalMode = Schema.Literals(["auto", "required"]);
+export type ApprovalMode = typeof ApprovalMode.Type;
+
+const Timestamp = Schema.String;
+const NullableTimestamp = Schema.NullOr(Timestamp);
+
+export const SetupStatus = Schema.Struct({
+  needsSetup: Schema.Boolean,
+  setupTokenRequired: Schema.Boolean,
+  signups: Schema.Literals(["open", "invited"]),
+  emailDelivery: Schema.Boolean,
+  socialProviders: Schema.Array(Schema.String),
+  baseUrl: Schema.String,
+});
+export type SetupStatus = typeof SetupStatus.Type;
+
+export const Project = Schema.Struct({
+  slug: Schema.String,
+  name: Schema.String,
+  note: Schema.String,
+  secrets: Schema.Number,
+  createdAt: Timestamp,
+});
+export type Project = typeof Project.Type;
+
+export const CreateProject = Schema.Struct({
+  slug: ProjectSlug,
+  name: Schema.NonEmptyString,
+  note: Schema.optionalKey(Schema.String),
+});
+export type CreateProject = typeof CreateProject.Type;
+
+export const Tag = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,39}$/u, {
+    message: "Use up to 40 letters, digits, spaces, dots, colons, dashes and underscores",
+  }),
+);
+
+/** An ISO 8601 time with a time zone. */
+export const Instant = Schema.String.check(
+  Schema.makeFilter((value: string) =>
+    /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value) && !Number.isNaN(Date.parse(value))
+      ? undefined
+      : "Expected a time such as 2027-01-31T00:00:00Z",
+  ),
+);
+
+/** What people write down about a secret. Agents that may use the secret see all of it. */
+const secretContext = {
+  /** What it is for, where it comes from, how to renew it. */
+  note: Schema.String,
+  tags: Schema.Array(Schema.String),
+  /** When the credential stops working. access-layer stops handing it out at that time. */
+  expiresAt: NullableTimestamp,
+};
+
+export const Secret = Schema.Struct({
+  id: Schema.String,
+  project: Schema.String,
+  name: Schema.String,
+  ...secretContext,
+  version: Schema.Number,
+  usedBy: Schema.Array(Schema.String),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type Secret = typeof Secret.Type;
+
+const secretChanges = {
+  note: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4000))),
+  tags: Schema.optionalKey(Schema.Array(Tag).check(Schema.isMaxLength(20))),
+  /** `null` removes the expiry. */
+  expiresAt: Schema.optionalKey(Schema.NullOr(Instant)),
+};
+
+const SecretValue = Schema.NonEmptyString.check(Schema.isMaxLength(64 * 1024));
+
+export const CreateSecret = Schema.Struct({
+  project: Schema.optionalKey(ProjectSlug),
+  name: SecretName,
+  value: SecretValue,
+  ...secretChanges,
+});
+export type CreateSecret = typeof CreateSecret.Type;
+
+/** Without a value, only the details change. */
+export const UpdateSecret = Schema.Struct({
+  value: Schema.optionalKey(SecretValue),
+  ...secretChanges,
+});
+export type UpdateSecret = typeof UpdateSecret.Type;
+
+export const ServerAuth = Schema.Literals(["none", "headers", "oauth"]);
+export type ServerAuth = typeof ServerAuth.Type;
+
+export const ServerStatus = Schema.Literals(["unknown", "connected", "needs_auth", "error"]);
+export type ServerStatus = typeof ServerStatus.Type;
+
+export const ServerTool = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  inputSchema: Schema.Json,
+  outputSchema: Schema.optionalKey(Schema.Json),
+  readOnly: Schema.optionalKey(Schema.Boolean),
+});
+export type ServerTool = typeof ServerTool.Type;
+
+export const OAuthClientConfig = Schema.Struct({
+  /** A pre-registered client. Without one, access-layer registers itself dynamically. */
+  clientId: Schema.optionalKey(Schema.String),
+  /** The vault secret that holds the client secret. */
+  clientSecret: Schema.optionalKey(SecretPath),
+  scope: Schema.optionalKey(Schema.String),
+});
+export type OAuthClientConfig = typeof OAuthClientConfig.Type;
+
+export const McpServer = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  name: Schema.String,
+  url: Schema.String,
+  auth: ServerAuth,
+  headers: Schema.Record(Schema.String, Schema.String),
+  oauth: OAuthClientConfig,
+  enabled: Schema.Boolean,
+  status: ServerStatus,
+  statusMessage: Schema.NullOr(Schema.String),
+  checkedAt: NullableTimestamp,
+  credentialExpiresAt: NullableTimestamp,
+  tools: Schema.Array(ServerTool),
+  createdAt: Timestamp,
+});
+export type McpServer = typeof McpServer.Type;
+
+const HttpUrl = Schema.String.check(
+  Schema.isPattern(/^https?:\/\/\S+$/u, { message: "Enter an http(s) URL" }),
+);
+
+export const CreateServer = Schema.Struct({
+  slug: ServerSlug,
+  name: Schema.NonEmptyString,
+  url: HttpUrl,
+  auth: ServerAuth,
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  oauth: Schema.optionalKey(OAuthClientConfig),
+});
+export type CreateServer = typeof CreateServer.Type;
+
+export const UpdateServer = Schema.Struct({
+  name: Schema.optionalKey(Schema.NonEmptyString),
+  url: Schema.optionalKey(HttpUrl),
+  auth: Schema.optionalKey(ServerAuth),
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  oauth: Schema.optionalKey(OAuthClientConfig),
+  enabled: Schema.optionalKey(Schema.Boolean),
+});
+export type UpdateServer = typeof UpdateServer.Type;
+
+export const Grant = Schema.Struct({
+  id: Schema.String,
+  capability: Schema.String,
+  approval: ApprovalMode,
+  constraints: Schema.NullOr(Constraints),
+  status: Schema.Literals(["active", "expired", "pending", "denied", "revoked"]),
+  reason: Schema.NullOr(Schema.String),
+  grantedBy: Schema.NullOr(Schema.String),
+  expiresAt: NullableTimestamp,
+  createdAt: Timestamp,
+});
+export type Grant = typeof Grant.Type;
+
+export const AgentToken = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  prefix: Schema.String,
+  createdBy: Schema.String,
+  createdAt: Timestamp,
+  expiresAt: NullableTimestamp,
+  lastUsedAt: NullableTimestamp,
+});
+export type AgentToken = typeof AgentToken.Type;
+
+export const Agent = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  ownerId: Schema.NullOr(Schema.String),
+  ownerName: Schema.NullOr(Schema.String),
+  /** Whether the agent signs requests with its own key pair (Agent Auth). */
+  keypair: Schema.Boolean,
+  lastUsedAt: NullableTimestamp,
+  createdAt: Timestamp,
+  activeGrants: Schema.Number,
+});
+export type Agent = typeof Agent.Type;
+
+export const AgentDetail = Schema.Struct({
+  ...Agent.fields,
+  grants: Schema.Array(Grant),
+  tokens: Schema.Array(AgentToken),
+});
+export type AgentDetail = typeof AgentDetail.Type;
+
+export const NewGrant = Schema.Struct({
+  capability: Capability,
+  approval: Schema.optionalKey(ApprovalMode),
+  constraints: Schema.optionalKey(Constraints),
+  expiresInMinutes: Schema.optionalKey(
+    Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  ),
+  reason: Schema.optionalKey(Schema.String),
+});
+export type NewGrant = typeof NewGrant.Type;
+
+export const AccessRequest = Schema.Struct({
+  id: Schema.String,
+  agentId: Schema.String,
+  agentName: Schema.String,
+  capability: Schema.String,
+  constraints: Schema.NullOr(Constraints),
+  reason: Schema.NullOr(Schema.String),
+  createdAt: Timestamp,
+});
+export type AccessRequest = typeof AccessRequest.Type;
+
+export const ApprovalStatus = Schema.Literals(["pending", "approved", "denied", "used", "expired"]);
+export type ApprovalStatus = typeof ApprovalStatus.Type;
+
+export const Approval = Schema.Struct({
+  id: Schema.String,
+  agentId: Schema.String,
+  agentName: Schema.String,
+  capability: Schema.String,
+  arguments: Schema.Json,
+  status: ApprovalStatus,
+  decidedBy: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  createdAt: Timestamp,
+  decidedAt: NullableTimestamp,
+  expiresAt: Timestamp,
+});
+export type Approval = typeof Approval.Type;
+
+export const AuditEntry = Schema.Struct({
+  seq: Schema.Number,
+  at: Timestamp,
+  actorType: Schema.Literals(["user", "agent", "system"]),
+  actorId: Schema.NullOr(Schema.String),
+  actorName: Schema.String,
+  action: Schema.String,
+  target: Schema.String,
+  outcome: Schema.Literals(["ok", "denied", "error", "pending"]),
+  detail: Schema.Json,
+  hash: Schema.String,
+});
+export type AuditEntry = typeof AuditEntry.Type;
+
+export const Overview = Schema.Struct({
+  secrets: Schema.Number,
+  /** Secrets that expired or expire within 14 days. */
+  secretsExpiring: Schema.Number,
+  servers: Schema.Number,
+  serversNeedingAttention: Schema.Number,
+  agents: Schema.Number,
+  members: Schema.Number,
+  pendingApprovals: Schema.Number,
+  pendingRequests: Schema.Number,
+  callsLastDay: Schema.Number,
+  agentHasConnected: Schema.Boolean,
+});
+export type Overview = typeof Overview.Type;
+
+export const AgentClaim = Schema.Struct({
+  agentId: Schema.String,
+  name: Schema.String,
+  hostName: Schema.NullOr(Schema.String),
+  capabilities: Schema.Array(Schema.String),
+  expiresAt: Timestamp,
+});
+export type AgentClaim = typeof AgentClaim.Type;
+
+/** What an agent sees of its own access. */
+export const AgentAccess = Schema.Struct({
+  agent: Schema.Struct({ id: Schema.String, name: Schema.String, organization: Schema.String }),
+  secrets: Schema.Array(
+    Schema.Struct({
+      project: Schema.String,
+      name: Schema.String,
+      ...secretContext,
+      expired: Schema.Boolean,
+      read: Schema.NullOr(ApprovalMode),
+      write: Schema.NullOr(ApprovalMode),
+    }),
+  ),
+  tools: Schema.Array(
+    Schema.Struct({
+      server: Schema.String,
+      name: Schema.String,
+      description: Schema.String,
+      approval: ApprovalMode,
+      inputSchema: Schema.Json,
+    }),
+  ),
+});
+export type AgentAccess = typeof AgentAccess.Type;

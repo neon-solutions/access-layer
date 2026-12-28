@@ -1,0 +1,85 @@
+{
+  "name": "access-layer",
+  "version": "0.1.0",
+  "description": "Self-hosted secret vault and MCP gateway that gives each agent scoped, temporary, audited access",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neon-solutions/access-layer.git"
+  },
+  "homepage": "https://github.com/neon-solutions/access-layer#readme",
+  "bugs": {
+    "url": "https://github.com/neon-solutions/access-layer/issues"
+  },
+  "bin": {
+    "access-layer": "./dist/cli/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./api": {
+      "types": "./dist/api/api.d.ts",
+      "import": "./dist/api/api.js"
+    },
+    "./client": {
+      "types": "./dist/api/client.d.ts",
+      "import": "./dist/api/client.js"
+    },
+    "./storage/pglite": {
+      "types": "./dist/adapters/pglite.d.ts",
+      "import": "./dist/adapters/pglite.js"
+    },
+    "./storage/postgres": {
+      "types": "./dist/adapters/postgres.d.ts",
+      "import": "./dist/adapters/postgres.js"
+    },
+    "./ui": {
+      "types": "./dist/ui.d.ts",
+      "import": "./dist/ui.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "node --watch src/cli/main.ts serve",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && pnpm run build:ui",
+    "build:ui": "pnpm --filter access-layer-web run build && node scripts/embed-ui.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "effect-tsgo oxlint --type-aware --deny-warnings src tests",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm run build"
+  },
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@better-auth/agent-auth": "0.6.2",
+    "@better-auth/oauth-provider": "1.7.32",
+    "@effect/platform-node": "4.2.2",
+    "@effect/sql-pg": "4.2.2",
+    "@effect/sql-pglite": "4.2.2",
+    "@electric-sql/pglite": "0.5.17",
+    "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
+    "better-auth": "1.7.32",
+    "effect": "4.2.2",
+    "jose": "6.3.1",
+    "kysely": "0.29.10",
+    "quickjs-emscripten-core": "0.32.0",
+    "undici": "8.14.1"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.74.4",
+    "@effect/vitest": "4.2.2",
+    "@oxlint/plugins": "1.96.0",
+    "@types/node": "^24.19.5",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "~5.9.3",
+    "vitest": "5.1.2"
+  }
+}

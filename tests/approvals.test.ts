@@ -1,0 +1,100 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { startApp, type TestApp } from "./support/app.ts";
+import { startTracker } from "./support/downstream.ts";
+import { mcpClient } from "./support/mcp.ts";
+
+let app: TestApp;
+let tracker: Awaited<ReturnType<typeof startTracker>>;
+
+beforeAll(async () => {
+  app = await startApp();
+  tracker = await startTracker("v2026_07_28");
+  tracker.state.apiKey = "";
+  await app.owner("POST", "/api/v1/servers", {
+    slug: "tracker",
+    name: "Tracker",
+    url: tracker.url,
+    auth: "none",
+  });
+});
+afterAll(async () => {
+  await app.close();
+  await tracker.close();
+});
+
+describe("approvals", () => {
+  const askThenResume = async (decision: "approve" | "deny") => {
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.create_issue" },
+      { capability: "tools.tracker.delete_repo", approval: "required" },
+    ]);
+    const client = mcpClient(app, agent.token);
+    const before = tracker.state.issues.length;
+    const execution = client.tool("execute", {
+      code: `const issue = await tools.tracker.create_issue({ repo: "a/b", title: "Before" });
+        const deleted = await tools.tracker.delete_repo({ repo: "a/b" });
+        return { issue, deleted };`,
+    });
+    let pending: { id: string; agentId: string; arguments: unknown } | undefined;
+    while (!pending) {
+      const list = await app.owner("GET", "/api/v1/approvals?status=pending");
+      pending = list.body.find((entry: { agentId: string }) => entry.agentId === agent.id);
+    }
+    return { agent, client, before, execution, pending, decision };
+  };
+
+  it("waits for a person and goes on after the approval", async () => {
+    const { before, execution, pending } = await askThenResume("approve");
+    expect(pending.arguments).toEqual({ repo: "a/b" });
+    await app.owner("POST", `/api/v1/approvals/${pending.id}`, { decision: "approve" });
+    const result = await execution;
+    expect(JSON.parse(result.text)).toMatchObject({ deleted: "Deleted a/b" });
+    expect(tracker.state.issues).toHaveLength(before + 1);
+  });
+
+  it("throws in the program when the person says no", async () => {
+    const { execution, pending } = await askThenResume("deny");
+    await app.owner("POST", `/api/v1/approvals/${pending.id}`, {
+      decision: "deny",
+      reason: "Keep it",
+    });
+    const result = await execution;
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("Keep it");
+  });
+
+  it("resumes a put-aside execution without repeating finished calls", async () => {
+    const { client, before, execution, pending } = await askThenResume("approve");
+    const waiting = await execution;
+    expect(waiting.text).toContain("status: awaiting_approval");
+    expect(waiting.text).toContain(`/approvals/${pending.id}`);
+    const executionId = /executionId: (\S+)/u.exec(waiting.text)?.[1];
+    await app.owner("POST", `/api/v1/approvals/${pending.id}`, { decision: "approve" });
+    const resumed = await client.tool("resume", { executionId });
+    expect(JSON.parse(resumed.text)).toMatchObject({ deleted: "Deleted a/b" });
+    expect(tracker.state.issues).toHaveLength(before + 1);
+    const again = await client.tool("resume", { executionId });
+    expect(again.text).toBe(resumed.text);
+  });
+
+  it("allows one call per approval, or every call for a while", async () => {
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.delete_repo", approval: "required" },
+    ]);
+    const remove = () =>
+      agent.call("POST", "/tools/tracker/delete_repo", { arguments: { repo: "a/b" } });
+    const first = await remove();
+    expect(first.body._tag).toBe("ApprovalPending");
+    await app.owner("POST", `/api/v1/approvals/${first.body.approvalId}`, { decision: "approve" });
+    expect((await remove()).status).toBe(200);
+    const second = await remove();
+    expect(second.status).toBe(409);
+    await app.owner("POST", `/api/v1/approvals/${second.body.approvalId}`, {
+      decision: "approve",
+      allowForMinutes: 60,
+    });
+    expect((await remove()).status).toBe(200);
+    expect((await remove()).status).toBe(200);
+  });
+});

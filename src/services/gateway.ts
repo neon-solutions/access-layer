@@ -1,0 +1,330 @@
+import { Clock, Context, Effect, Layer } from "effect";
+
+import {
+  ApprovalPending,
+  Conflict,
+  Forbidden,
+  type InvalidRequest,
+  NotFound,
+  type SecretExpired,
+  type Unavailable,
+  UpstreamError,
+} from "../api/errors.ts";
+import type { AgentAccess, ApprovalMode, Secret, UpdateSecret } from "../api/schema.ts";
+import { Settings } from "../config.ts";
+import {
+  covers,
+  decide,
+  type GrantRule,
+  secretCapability,
+  toolCapability,
+} from "../core/capability.ts";
+import { canonicalJson, truncate } from "../core/json.ts";
+import { secretPath } from "../core/references.ts";
+import { Connections, type ToolFailed } from "../downstream/connections.ts";
+import type { ServerRow, StoredTool } from "../downstream/server-row.ts";
+import { agentActor, type AgentIdentity } from "./agents.ts";
+import { Approvals } from "./approvals.ts";
+import { Audit } from "./audit.ts";
+import { Grants } from "./grants.ts";
+import { Secrets } from "./secrets.ts";
+import { Servers } from "./servers.ts";
+
+const LOGGED_ARGUMENTS = 4000;
+
+export interface ToolAccess {
+  readonly server: ServerRow;
+  readonly tool: StoredTool;
+  readonly approval: ApprovalMode;
+}
+
+type Args = Readonly<Record<string, unknown>>;
+
+interface CallOptions {
+  /** See `CallToApprove.callRef`. */
+  readonly callRef?: string | undefined;
+  /** How long to wait for an approval before failing with `ApprovalPending`. */
+  readonly waitMs?: number | undefined;
+}
+
+interface SecretTarget {
+  readonly agent: AgentIdentity;
+  readonly project: string;
+  readonly name: string;
+}
+
+type Refusal = Forbidden | ApprovalPending | Unavailable;
+
+/**
+ * The only way from an agent to a secret or a downstream tool. Every call is checked against the
+ * grants, approved when the grant asks for it, and logged before it happens.
+ */
+export class Gateway extends Context.Service<
+  Gateway,
+  {
+    readonly tools: (input: {
+      readonly agent: AgentIdentity;
+    }) => Effect.Effect<ReadonlyArray<ToolAccess>, Unavailable>;
+    readonly access: (input: {
+      readonly agent: AgentIdentity;
+    }) => Effect.Effect<AgentAccess, Unavailable>;
+    readonly callTool: (
+      input: CallOptions & {
+        readonly agent: AgentIdentity;
+        readonly server: string;
+        readonly tool: string;
+        readonly arguments: Args;
+        /** Runs when the call is allowed, right before it goes out. */
+        readonly onStart?: Effect.Effect<void, Unavailable> | undefined;
+      },
+    ) => Effect.Effect<unknown, Refusal | ToolFailed | UpstreamError>;
+    readonly readSecret: (
+      input: SecretTarget & CallOptions,
+    ) => Effect.Effect<
+      { readonly secret: Secret; readonly value: string },
+      Refusal | NotFound | SecretExpired
+    >;
+    readonly writeSecret: (
+      input: SecretTarget & CallOptions & { readonly changes: UpdateSecret },
+    ) => Effect.Effect<Secret, Refusal | NotFound | InvalidRequest | Conflict>;
+  }
+>()("access-layer/Gateway") {
+  static readonly make = Effect.gen(function* () {
+    const settings = yield* Settings;
+    const audit = yield* Audit;
+    const grants = yield* Grants;
+    const approvals = yield* Approvals;
+    const secrets = yield* Secrets;
+    const servers = yield* Servers;
+    const connections = yield* Connections;
+
+    const rulesFor = Effect.fn("gateway.rules")(function* (agent: AgentIdentity) {
+      const rules = yield* grants.active({ agentId: agent.agentId });
+      const { only } = agent;
+      const permitted = (capability: string) =>
+        only === undefined || only.some((limit) => covers(limit, capability));
+      return (capability: string, args?: Args) =>
+        permitted(capability)
+          ? decide(rules, capability, args)
+          : ({ allowed: false, violated: [] } as const);
+    });
+
+    const approvalFor = (rules: ReadonlyArray<GrantRule>, capability: string, only?: ReadonlyArray<string>) => {
+      if (only !== undefined && !only.some((limit) => covers(limit, capability))) return null;
+      const matching = decide(
+        rules.map((rule) => ({ ...rule, constraints: null })),
+        capability,
+      );
+      return matching.allowed ? matching.grant.approval : null;
+    };
+
+    const authorize = Effect.fn("gateway.authorize")(function* (
+      input: CallOptions & {
+        readonly agent: AgentIdentity;
+        readonly capability: string;
+        readonly arguments: Args;
+      },
+    ) {
+      const { agent, capability } = input;
+      const check = yield* rulesFor(agent);
+      const decision = check(capability, input.arguments);
+      if (!decision.allowed) {
+        yield* audit.record({
+          organizationId: agent.organizationId,
+          actor: agentActor(agent),
+          action: capability.startsWith("tools.") ? "tool.call" : "secret.access",
+          target: capability,
+          outcome: "denied",
+          detail: decision.violated.length > 0 ? { violated: decision.violated } : {},
+        });
+        // The same words for a tool that does not exist, so nobody can probe for names.
+        return yield* new Forbidden({
+          message:
+            decision.violated.length > 0
+              ? `The grant for ${capability} does not allow this value of ${decision.violated.join(", ")}`
+              : `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`,
+        });
+      }
+      const { grant } = decision;
+      if (grant.approval === "auto") return grant;
+      const call = {
+        agent,
+        grantId: grant.id,
+        capability,
+        arguments: input.arguments,
+        callRef: input.callRef ?? "",
+      };
+      const first = yield* approvals.check(call);
+      if (first.approved) return grant;
+      const status = input.waitMs
+        ? yield* approvals.wait({ approvalId: first.approvalId, milliseconds: input.waitMs })
+        : "pending";
+      if (status !== "pending") {
+        const second = yield* approvals.check(call);
+        if (second.approved) return grant;
+      }
+      return yield* new ApprovalPending({
+        message: `${capability} needs approval. Somebody can answer at ${settings.baseUrl}/approvals/${first.approvalId}`,
+        approvalId: first.approvalId,
+        approvalUrl: `${settings.baseUrl}/approvals/${first.approvalId}`,
+      });
+    });
+
+    const tools: Gateway["Service"]["tools"] = Effect.fn("gateway.tools")(function* ({ agent }) {
+      const rules = yield* grants.active({ agentId: agent.agentId });
+      const rows = yield* servers.enabled({ organizationId: agent.organizationId });
+      return rows.flatMap((server) =>
+        server.tools.flatMap((tool) => {
+          const approval = approvalFor(rules, toolCapability(server.slug, tool.name), agent.only);
+          return approval === null ? [] : [{ server, tool, approval }];
+        }),
+      );
+    });
+
+    const isExpired = (expiresAt: string | null, now: number) =>
+      expiresAt !== null && Date.parse(expiresAt) <= now;
+
+    return Gateway.of({
+      tools,
+      access: Effect.fn("gateway.access")(function* ({ agent }) {
+        const rules = yield* grants.active({ agentId: agent.agentId });
+        const all = yield* secrets.list({ organizationId: agent.organizationId });
+        const now = yield* Clock.currentTimeMillis;
+        const visible = all.flatMap((secret) => {
+          const mode = (access: "read" | "write") =>
+            approvalFor(rules, secretCapability(access, secret.project, secret.name), agent.only);
+          const read = mode("read");
+          const write = mode("write");
+          if (read === null && write === null) return [];
+          return [
+            {
+              project: secret.project,
+              name: secret.name,
+              note: secret.note,
+              tags: secret.tags,
+              expiresAt: secret.expiresAt,
+              expired: isExpired(secret.expiresAt, now),
+              read,
+              write,
+            },
+          ];
+        });
+        const callable = yield* tools({ agent });
+        return {
+          agent: { id: agent.agentId, name: agent.name, organization: agent.organization },
+          secrets: visible,
+          tools: callable.map(({ server, tool, approval }) => ({
+            server: server.slug,
+            name: tool.name,
+            description: tool.description ?? "",
+            approval,
+            inputSchema: JSON.parse(JSON.stringify(tool.inputSchema ?? {})),
+          })),
+        };
+      }),
+      callTool: Effect.fn("gateway.call_tool")(function* (input) {
+        const { agent } = input;
+        const capability = toolCapability(input.server, input.tool);
+        const grant = yield* authorize({
+          agent,
+          capability,
+          arguments: input.arguments,
+          callRef: input.callRef,
+          waitMs: input.waitMs,
+        });
+        const rows = yield* servers.enabled({ organizationId: agent.organizationId });
+        const server = rows.find(({ slug }) => slug === input.server);
+        const tool = server?.tools.find(({ name }) => name === input.tool);
+        if (!server || !tool) {
+          // A wildcard grant covers names that do not exist.
+          return yield* new UpstreamError({ message: `There is no tool ${capability} right now` });
+        }
+        // The entry comes first, so that a crash can't hide a call that happened.
+        const entry = {
+          organizationId: agent.organizationId,
+          actor: agentActor(agent),
+          target: capability,
+        };
+        yield* audit.record({
+          ...entry,
+          action: "tool.call",
+          detail: {
+            grantId: grant.id,
+            ...(input.callRef ? { call: input.callRef } : {}),
+            ...(settings.logArguments
+              ? { arguments: truncate(canonicalJson(input.arguments), LOGGED_ARGUMENTS) }
+              : {}),
+          },
+        });
+        if (input.onStart) yield* input.onStart;
+        return yield* connections.callTool({ server, tool, arguments: input.arguments }).pipe(
+          Effect.tapError((error) =>
+            audit.record({
+              ...entry,
+              action: "tool.result",
+              outcome: "error",
+              detail: { error: truncate(error.message, 1000) },
+            }),
+          ),
+          Effect.catchTag("SignInRequired", (error) =>
+            servers.markNeedsAuth({ id: server.id, message: error.message }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new UpstreamError({
+                    message: `${error.message}. Somebody has to sign in at ${settings.baseUrl}/servers/${server.id}`,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+      readSecret: Effect.fn("gateway.read_secret")(function* ({ agent, project, name, ...options }) {
+        const capability = secretCapability("read", project, name);
+        const grant = yield* authorize({ agent, capability, arguments: {}, ...options });
+        const all = yield* secrets.list({ organizationId: agent.organizationId });
+        const secret = all.find((entry) => entry.project === project && entry.name === name);
+        if (!secret) {
+          return yield* new NotFound({ message: `There is no secret ${secretPath(project, name)}` });
+        }
+        const value = yield* secrets.value({ organizationId: agent.organizationId, project, name });
+        // Without this entry there is no value.
+        yield* audit.record({
+          organizationId: agent.organizationId,
+          actor: agentActor(agent),
+          action: "secret.read",
+          target: secretPath(project, name),
+          detail: { grantId: grant.id, version: secret.version },
+        });
+        return { secret, value };
+      }),
+      writeSecret: Effect.fn("gateway.write_secret")(function* (input) {
+        const { agent, project, name, changes, callRef, waitMs } = input;
+        yield* authorize({
+          agent,
+          capability: secretCapability("write", project, name),
+          // The person who approves sees what changes, and never the value.
+          arguments: { ...changes, ...(changes.value === undefined ? {} : { value: "(new value)" }) },
+          callRef,
+          waitMs,
+        });
+        const target = {
+          organizationId: agent.organizationId,
+          project,
+          name,
+          actor: agentActor(agent),
+        };
+        const { value } = changes;
+        return yield* secrets.update({ ...target, ...changes }).pipe(
+          Effect.catchTag("NotFound", (error) =>
+            value === undefined
+              ? Effect.fail(error)
+              : secrets.create({ ...target, ...changes, value }),
+          ),
+        );
+      }),
+    });
+  });
+
+  static readonly layer = Layer.effect(this, this.make);
+}

@@ -1,0 +1,220 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { browser, type Browser, OWNER } from "./support/app.ts";
+
+const MAIN = join(import.meta.dirname, "../src/cli/main.ts");
+
+let home: string;
+let port: number;
+let url: string;
+let owner: Browser;
+let stopServer: () => Promise<number | null>;
+let serverOutput = "";
+
+const environment = (extra: Record<string, string> = {}) => ({
+  PATH: process.env["PATH"] ?? "",
+  HOME: home,
+  ...extra,
+});
+
+const start = (args: ReadonlyArray<string>, options: { env?: Record<string, string> } = {}) => {
+  const child = spawn(process.execPath, [MAIN, ...args], {
+    env: environment(options.env),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  const waiting: Array<() => void> = [];
+  const add = () => {
+    for (const check of waiting) check();
+  };
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+    add();
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    add();
+  });
+  const done = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+  /** Resolves with the first match in the output. */
+  const seen = (pattern: RegExp) =>
+    new Promise<RegExpExecArray>((resolve, reject) => {
+      const check = () => {
+        const match = pattern.exec(`${stdout}\n${stderr}`);
+        if (match) resolve(match);
+      };
+      waiting.push(check);
+      child.on("close", () => reject(new Error(`Ended without ${pattern}: ${stdout}${stderr}`)));
+      check();
+    });
+  return { child, done, seen };
+};
+
+const cli = (
+  args: ReadonlyArray<string>,
+  options: { env?: Record<string, string>; input?: string } = {},
+) => {
+  const { child, done } = start(args, options);
+  child.stdin.end(options.input ?? "");
+  return done;
+};
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+
+beforeAll(async () => {
+  home = await mkdtemp(join(tmpdir(), "access-layer-cli-"));
+  port = await freePort();
+  url = `http://localhost:${port}`;
+  const server = start(["serve"], { env: { PORT: String(port) } });
+  await server.seen(/is ready: .*\n[^]*Set it up: .*\/setup/u);
+  stopServer = async () => {
+    server.child.kill("SIGTERM");
+    const result = await server.done;
+    serverOutput = result.stdout + result.stderr;
+    return result.code;
+  };
+  owner = browser(fetch, url);
+  expect((await owner("POST", "/api/v1/setup", OWNER)).status).toBe(204);
+});
+
+afterAll(async () => {
+  await stopServer();
+  expect(serverOutput).not.toMatch(/error/iu);
+  await rm(home, { recursive: true, force: true });
+});
+
+const approveRequests = async () => {
+  const { body } = await owner("GET", "/api/v1/requests");
+  for (const { id } of body) {
+    await owner("POST", `/api/v1/requests/${id}`, { decision: "approve" });
+  }
+};
+
+describe("access-layer serve", () => {
+  it("keeps its key and answers only on its own host name", async () => {
+    expect((await stat(join(home, ".access-layer/secret"))).mode & 0o777).toBe(0o600);
+    // `fetch` does not let anybody set the host.
+    const { get } = await import("node:http");
+    const status = await new Promise((resolve) => {
+      get({ host: "127.0.0.1", port, path: "/healthz", headers: { host: "evil.example" } }, (answer) => {
+        answer.resume();
+        resolve(answer.statusCode);
+      });
+    });
+    expect(status).toBe(421);
+  });
+});
+
+describe("an agent at the command line", () => {
+  it("signs in, asks for access and works with secrets", async () => {
+    const before = await cli(["whoami"]);
+    expect(before.code).toBe(1);
+    expect(before.stderr).toContain("access-layer login <url>");
+
+    const signIn = start(["login", url, "--name", "Codex", "--request", "secrets.write.default.*"]);
+    const [link] = await signIn.seen(/http\S+\/approve\S+/u);
+    const page = new URL(link);
+    const decided = await owner("POST", `/api/v1/claims/${page.searchParams.get("agent_id")}`, {
+      code: page.searchParams.get("code"),
+      decision: "approve",
+    });
+    expect(decided.status).toBe(204);
+    expect(await signIn.done).toMatchObject({ code: 0 });
+    expect((await stat(join(home, ".config/access-layer/config.json"))).mode & 0o777).toBe(0o600);
+    expect((await cli(["whoami"])).stdout).toContain("Codex in Acme");
+    await approveRequests();
+
+    const saved = await cli(
+      ["secrets", "set", "API_KEY", "--note", "From the console", "--tag", "ci", "--expires", "30d"],
+      { input: "sk-test-value-1\n" },
+    );
+    expect(saved).toMatchObject({ code: 0, stdout: "Saved default/API_KEY, version 1\n" });
+
+    // Writing does not allow reading.
+    expect(await cli(["secrets", "get", "API_KEY", "--reveal"])).toMatchObject({ code: 1, stdout: "" });
+    await cli(["request", "secrets.read.default.API_KEY", "--reason", "To test"]);
+    await approveRequests();
+
+    const listed = await cli(["secrets", "list"]);
+    expect(listed.stdout).toContain("default/API_KEY [read, write]");
+    expect(listed.stdout).toContain("in 30 days");
+    expect(listed.stdout).toContain("From the console");
+    expect(listed.stdout).not.toContain("sk-test");
+    expect(JSON.parse((await cli(["secrets", "list", "--tag", "other", "--json"])).stdout)).toEqual([]);
+
+    const file = join(home, "key");
+    expect(await cli(["secrets", "get", "API_KEY", "--output", file])).toMatchObject({
+      code: 0,
+      stdout: "",
+    });
+    expect(await readFile(file, "utf8")).toBe("sk-test-value-1");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect((await cli(["secrets", "get", "API_KEY", "--output", file])).stderr).toContain("exists");
+    expect((await cli(["secrets", "get", "API_KEY"])).code).toBe(1);
+
+    const changed = await cli(["secrets", "set", "API_KEY", "--details-only", "--expires", "never"]);
+    expect(changed.code).toBe(0);
+    expect((await cli(["secrets", "list"])).stdout).not.toContain("expires");
+  });
+
+  it("runs a program with secrets and hides them in its output", async () => {
+    const script = join(home, "program.mjs");
+    await writeFile(
+      script,
+      `console.log(process.env.OTHER, process.env.OTHER.length, process.argv.slice(2).join("|"));
+       console.error(Buffer.from(process.env.OTHER).toString("base64"));
+       console.log("token:", process.env.ACCESS_LAYER_TOKEN);
+       process.stdin.on("data", (chunk) => process.stdout.write(chunk));
+       process.stdin.on("end", () => process.exit(7));`,
+    );
+    const ran = await cli(
+      ["run", "--secret", "API_KEY=OTHER", "--", process.execPath, script, "--flag", "a b"],
+      { input: "typed" },
+    );
+    expect(ran).toEqual({
+      code: 7,
+      stdout: "*** 15 --flag|a b\ntoken: undefined\ntyped",
+      stderr: "***\n",
+    });
+    const project = await cli(
+      ["run", "--project", "default", "--no-mask", "--", "sh", "-c", 'echo "$API_KEY"; kill -TERM $$'],
+    );
+    expect(project).toMatchObject({ code: 143, stdout: "sk-test-value-1\n" });
+    const missing = await cli(["run", "--secret", "API_KEY", "--", "no-such-program"]);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain("no-such-program");
+    const denied = await cli(["run", "--secret", "NOPE", "--", "sh", "-c", "echo ran"]);
+    expect(denied).toMatchObject({ code: 1, stdout: "" });
+  });
+
+  it("waits until a person approves", async () => {
+    const agent = await owner("POST", "/api/v1/agents", { name: "Careful" });
+    await owner("POST", `/api/v1/agents/${agent.body.id}/grants`, {
+      capability: "secrets.read.default.API_KEY",
+      approval: "required",
+    });
+    const token = await owner("POST", `/api/v1/agents/${agent.body.id}/tokens`, { name: "t" });
+    const env = { ACCESS_LAYER_URL: url, ACCESS_LAYER_TOKEN: String(token.body.token) };
+    const asking = start(["secrets", "get", "API_KEY", "--reveal"], { env });
+    const [, id] = await asking.seen(/Waiting for approval: \S+\/approvals\/(\S+)/u);
+    await owner("POST", `/api/v1/approvals/${id}`, { decision: "approve" });
+    expect(await asking.done).toMatchObject({ code: 0, stdout: "sk-test-value-1\n" });
+    const impatient = await cli(["secrets", "get", "API_KEY", "--reveal", "--wait", "0"], { env });
+    expect(impatient).toMatchObject({ code: 1, stdout: "" });
+  });
+});

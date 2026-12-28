@@ -1,0 +1,7 @@
+packages:
+  - "."
+  - "web"
+  - "examples/*"
+onlyBuiltDependencies:
+  - esbuild
+ignoreWorkspaceRootCheck: true
