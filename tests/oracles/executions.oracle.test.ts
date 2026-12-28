@@ -268,6 +268,7 @@ oracleProperty<Plan, Expected>({
           const refuse = [...history.refuse];
           let result: ExecutionResult = yield* executions.run({ agent, code, waitMs: 0 });
           let executionId = "";
+          let named = true;
           for (let round = 0; result.status === "awaiting_approval" && round < 10; round += 1) {
             executionId = result.executionId;
             // Requests of the same moment have no order, and the person needs one.
@@ -276,12 +277,11 @@ oracleProperty<Plan, Expected>({
               .toSorted((one, two) =>
                 JSON.stringify(one.arguments) < JSON.stringify(two.arguments) ? -1 : 1,
               );
-            observe(
-              `round ${round}`,
-              JSON.stringify(
-                result.approvals.map(({ url }) => String(url.split("/").at(-1))).toSorted(),
-              ) === JSON.stringify(open.map(({ id }) => id).toSorted()) && open.length > 0,
-            );
+            const asked = result.approvals.map(({ url }) => String(url.split("/").at(-1)));
+            named &&=
+              open.length > 0 &&
+              JSON.stringify(asked.toSorted()) ===
+                JSON.stringify(open.map(({ id }) => id).toSorted());
             if (round === 0 && history.newTool) {
               yield* grants.add({
                 organizationId,
@@ -304,81 +304,61 @@ oracleProperty<Plan, Expected>({
             }
             result = yield* executions.resume({ agent, executionId, waitMs: 0 });
           }
-          observe("result", result);
-          if (executionId !== "") {
-            observe("again", yield* executions.resume({ agent, executionId, waitMs: 0 }));
-          }
+          // Which call arrives first depends on the speed of the computer, so these are relations.
+          const answers: ReadonlyArray<unknown> =
+            result.status === "completed" && Array.isArray(result.result) ? result.result : [];
+          const arrivals = notebook.arrivals.filter((each) => each.run === agent.agentId);
+          const count = (text: string) => answers.filter((answer) => answer === text).length;
+          observe("status", { ...result, result: null });
+          observe("approvals", named);
+          observe("arrivals", arrivals.length);
           observe(
-            "arrivals",
-            notebook.arrivals.flatMap((each) =>
-              // Random numbers differ between two programs, but not between two runs of one.
-              each.run === agent.agentId ? [each.text.replace(/^random .*/u, "random")] : [],
-            ),
+            "answers",
+            answers
+              .flatMap((answer) => (answer === DENIED || answer === WRONG ? [] : [String(answer)]))
+              .toSorted(),
           );
+          observe("refusals", [count(DENIED), count(WRONG)]);
+          // A call that sends what the program has seen: the start of what it returned.
+          observe(
+            "path",
+            arrivals.flatMap(({ text }) => {
+              const seen = /^after (.*)$/u.exec(text)?.[1];
+              if (seen === undefined) return [];
+              const starts = [...answers.keys(), answers.length].map(
+                (length) => `2${JSON.stringify(answers.slice(0, length))}`,
+              );
+              return starts.includes(seen) ? [] : [text];
+            }),
+          );
+          if (executionId !== "") {
+            const again = yield* executions.resume({ agent, executionId, waitMs: 0 });
+            observe("again", JSON.stringify(again) === JSON.stringify(result));
+          }
         }),
       );
     }),
   check: (_, observations, { calls, refused, wrong }) => {
     const seen = byCheckpoint(observations);
-    const result = seen.get("result");
-    const arrivals = seen.get("arrivals");
-    const error = differs("error", "once", seen.get("error"), undefined);
-    if (error) return error;
-    const answers: ReadonlyArray<unknown> =
-      typeof result === "object" &&
-      result !== null &&
-      "result" in result &&
-      Array.isArray(result.result)
-        ? result.result
-        : [];
-    const texts: ReadonlyArray<unknown> = Array.isArray(arrivals) ? arrivals : [];
-    const rounds = observations.flatMap(({ checkpoint, value }) =>
-      checkpoint.startsWith("round") ? [value] : [],
-    );
-    // Each call that sends what the program has seen: a prefix of what it returned.
-    const after = texts.flatMap((text) => {
-      const [, count, list] = /^after (\d)(.*)$/u.exec(String(text)) ?? [];
-      return list === undefined ? [] : [{ tools: count, seen: JSON.parse(list) }];
-    });
+    const arrived = calls - refused;
     return (
-      differs(
-        "status",
-        "answers",
-        { ...Object(result), result: null },
-        {
-          status: "completed",
-          result: null,
-          logs: ["done"],
-        },
-      ) ??
-      differs("arrivals", "once", texts.length, calls - refused) ??
+      differs("error", "once", seen.get("error"), undefined) ??
+      differs("status", "answers", seen.get("status"), {
+        status: "completed",
+        result: null,
+        logs: ["done"],
+      }) ??
+      differs("arrivals", "once", seen.get("arrivals"), arrived) ??
       differs(
         "answers",
         "once",
-        answers
-          .flatMap((answer) => (answer === DENIED || answer === WRONG ? [] : [String(answer)]))
-          .toSorted(),
-        texts.map((_text, index) => `#${index + 1}`).toSorted(),
+        seen.get("answers"),
+        Array.from({ length: arrived }, (_each, index) => `#${index + 1}`),
       ) ??
-      differs(
-        "refusals",
-        "answers",
-        [DENIED, WRONG].map((text) => answers.filter((answer) => answer === text).length),
-        [refused, wrong],
-      ) ??
-      differs(
-        "path",
-        "same path",
-        after,
-        after.map(({ seen: before }) => ({ tools: "2", seen: answers.slice(0, before.length) })),
-      ) ??
-      differs(
-        "approvals",
-        "answers",
-        rounds.every((each) => each === true),
-        true,
-      ) ??
-      (seen.has("again") ? differs("again", "answers", seen.get("again"), result) : undefined) ??
+      differs("refusals", "answers", seen.get("refusals"), [refused, wrong]) ??
+      differs("path", "same path", seen.get("path"), []) ??
+      differs("approvals", "answers", seen.get("approvals"), true) ??
+      (seen.has("again") ? differs("again", "answers", seen.get("again"), true) : undefined) ??
       pass
     );
   },
@@ -389,9 +369,7 @@ oracleProperty<Plan, Expected>({
       history: { constructed: "the path depends on the order of the answers" },
       corrupt: (trace) =>
         trace.map((entry) =>
-          entry.checkpoint === "arrivals" && Array.isArray(entry.value)
-            ? { ...entry, value: [...entry.value, "a"] }
-            : entry,
+          entry.checkpoint === "arrivals" ? { ...entry, value: Number(entry.value) + 1 } : entry,
         ),
     },
   ],
@@ -459,7 +437,8 @@ oracleProperty<Stopped, ReadonlyArray<string>>({
       const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId).length;
       const branches = [
         ...Array.from({ length: before }, () => ({ tool: "note", ms: 0 })),
-        { tool: "note", ms: 150 },
+        // Long enough for a slow computer to stop the server in the middle of it.
+        { tool: "note", ms: 1000 },
         ...Array.from({ length: after }, () => ({ tool: "note", ms: 0 })),
         ...(publish ? [{ tool: "publish", ms: 0 }] : []),
       ];
