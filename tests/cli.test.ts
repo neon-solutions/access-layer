@@ -123,6 +123,24 @@ describe("access-layer serve", () => {
   });
 });
 
+describe("messages", () => {
+  it("say what is wrong with a command", async () => {
+    const used = await cli(["serve", "--port", String(port)], {
+      env: { ACCESS_LAYER_DATA_DIR: join(home, "second") },
+    });
+    expect(used).toMatchObject({ code: 1 });
+    expect(used.stderr).toContain(`Port ${port} is in use`);
+    const folder = await cli(["serve"], { env: { PORT: String(await freePort()) } });
+    expect(folder.stderr).toContain("Stop it first");
+    const capability = await cli(["login", url, "--request", "billing"]);
+    expect(capability.stderr).toContain("secrets.read.<project>.<NAME>");
+    const env = { ACCESS_LAYER_URL: `${url}/`, ACCESS_LAYER_TOKEN: "alt_wrong" };
+    const name = await cli(["secrets", "get", "billing/", "--reveal"], { env });
+    expect(name.stderr).toContain("Use <project>/<NAME>");
+    expect((await cli(["whoami"], { env })).stderr).not.toContain("does not answer");
+  });
+});
+
 describe("an agent at the command line", () => {
   it("signs in, asks for access and works with secrets", async () => {
     const before = await cli(["whoami"]);

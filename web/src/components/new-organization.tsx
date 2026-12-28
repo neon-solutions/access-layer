@@ -1,13 +1,15 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 
 import { PlainForm, text, TextField } from "@/components/form.tsx";
 import { Centered } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callAuth } from "@/lib/api.ts";
 import { toSlug } from "@/lib/format.ts";
+import { setupQuery } from "@/lib/queries.ts";
 import { enter } from "@/lib/session.ts";
 
 export const NewOrganization = ({ email }: { readonly email: string }) => {
+  const { data: status } = useSuspenseQuery(setupQuery);
   const create = useMutation({
     mutationFn: async (data: FormData) => {
       const name = text(data, "name");
@@ -21,6 +23,21 @@ export const NewOrganization = ({ email }: { readonly email: string }) => {
     mutationFn: () => callAuth("/sign-out"),
     onSuccess: () => window.location.assign("/sign-in"),
   });
+  const leave = (
+    <Button variant="ghost" className="self-start" onClick={() => signOut.mutate()}>
+      Sign out
+    </Button>
+  );
+  if (status.signups !== "open") {
+    return (
+      <Centered
+        title="You are not a member of an organization"
+        description={`Ask an administrator to invite ${email}, and open the link in the invitation.`}
+      >
+        {leave}
+      </Centered>
+    );
+  }
   return (
     <Centered
       title="Create an organization"
@@ -34,9 +51,7 @@ export const NewOrganization = ({ email }: { readonly email: string }) => {
       >
         <TextField label="Name" name="name" required maxLength={80} autoFocus />
       </PlainForm>
-      <Button variant="ghost" className="self-start" onClick={() => signOut.mutate()}>
-        Sign out
-      </Button>
+      {leave}
     </Centered>
   );
 };

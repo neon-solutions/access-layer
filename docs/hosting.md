@@ -16,7 +16,7 @@ npx neon link
 npm run deploy
 ```
 
-The last line of the output is the link that creates the first owner:
+The deploy scripts need Node.js 24. The last line of the output is the link that creates the first owner:
 
 ```text
 https://<branch>-access.compute.<region>.aws.neon.tech/setup?token=…
@@ -52,10 +52,13 @@ import { createAccessLayer, optionsFromEnv } from "access-layer";
 import { postgres } from "access-layer/storage/postgres";
 import { ui } from "access-layer/ui";
 
+const { DATABASE_URL } = process.env;
+if (!DATABASE_URL) throw new Error("Set DATABASE_URL");
+
 const { fetch } = createAccessLayer({
   ...optionsFromEnv(process.env),
   baseUrl: "https://access.example.com",
-  storage: postgres({ url: process.env.DATABASE_URL }),
+  storage: postgres({ url: DATABASE_URL }),
   ui,
 });
 
@@ -63,6 +66,8 @@ export default { fetch };
 ```
 
 Run `access-layer migrate` before each deploy, and add a schedule for `POST /internal/maintain`. The host has to allow requests of 60 seconds, because `execute` waits for tools and for approvals.
+
+`fetch` reads the address of the client from `X-Forwarded-For` to limit sign-in attempts. Most hosts set this header. In your own server, overwrite it with the address of the connection.
 
 ## The web app on another host
 

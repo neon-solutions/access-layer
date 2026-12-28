@@ -4,7 +4,7 @@ Report a vulnerability through [GitHub](https://github.com/neon-solutions/access
 
 ## Encryption
 
-Secret values, downstream OAuth tokens and signing keys are encrypted with AES-256-GCM before they reach the database. The key comes from `ACCESS_LAYER_SECRET`, and each ciphertext is bound to its row. Tokens of agents are stored as hashes. Whoever has both the database and `ACCESS_LAYER_SECRET` can read every secret, so keep them apart, or put the values into a store of your own with `secretStore`.
+Secret values, downstream OAuth tokens and the arguments of calls that wait for approval are encrypted with AES-256-GCM before they reach the database. The key comes from `ACCESS_LAYER_SECRET`, and each ciphertext is bound to its row. Better Auth encrypts its signing keys with the same secret. Tokens of agents are stored as hashes. Whoever has both the database and `ACCESS_LAYER_SECRET` can read every secret, so keep them apart, or put the values into a store of your own with `secretStore`.
 
 Names, notes and tags of secrets are not encrypted. Don't write a password into a note.
 
@@ -18,6 +18,8 @@ Names, notes and tags of secrets are not encrypted. Don't write a password into 
 
 All three end at an agent, and its grants decide what it may do. access-layer reads the grants for every call, so a revoked grant ends access immediately.
 
+Agent Auth and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
+
 ## What agents see
 
 - MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
@@ -26,7 +28,7 @@ All three end at an agent, and its grants decide what it may do. access-layer re
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for two seconds, and waiting for tools does not count. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
 
 ## Requests to MCP servers
 
@@ -36,4 +38,4 @@ access-layer refuses private, loopback and link-local addresses, and it connects
 
 Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
 
-The log has the arguments of tool calls, without known secrets. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
+The log has the arguments of tool calls. access-layer replaces the values of secrets that the agent has read, and it cannot recognize a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.

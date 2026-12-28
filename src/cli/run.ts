@@ -4,17 +4,20 @@ import { Effect, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
-import { parseSecretName } from "../api/client.ts";
 import { Connection } from "./connection.ts";
 import { ExitWith } from "./exit.ts";
 import { CliFailure } from "./failure.ts";
 import { maskStream } from "./mask.ts";
+import { secretArgument } from "./names.ts";
 
 /** `billing/STRIPE_KEY=STRIPE_API_KEY` sets another variable than the name of the secret. */
 const parseSecretFlag = (flag: string) => {
   const [path = "", variable] = flag.split("=");
-  const { project, name } = parseSecretName(path);
-  return { project, name, variable: variable ?? name };
+  return Effect.map(secretArgument(path), ({ project, name }) => ({
+    project,
+    name,
+    variable: variable || name,
+  }));
 };
 
 const signalNumber = (name: string) => new Map(Object.entries(constants.signals)).get(name) ?? 0;
@@ -28,7 +31,9 @@ export const run = Command.make(
       Flag.atLeast(0),
     ),
     project: Flag.String("project").pipe(
-      Flag.withDescription("Every secret of this project that you may read"),
+      Flag.withDescription(
+        "Every secret of this project that you may read. Repeat it for several.",
+      ),
       Flag.atLeast(0),
     ),
     noMask: Flag.Boolean("no-mask").pipe(
@@ -39,11 +44,14 @@ export const run = Command.make(
       Flag.withDescription("Seconds to wait when a person has to approve"),
       Flag.withDefault(600),
     ),
-    command: Argument.String("command").pipe(Argument.atLeast(1)),
+    command: Argument.String("command").pipe(
+      Argument.withDescription("The program and its arguments, after --"),
+      Argument.atLeast(1),
+    ),
   },
   Effect.fn("cli.run")(function* (input) {
     const { call, callWithApproval } = yield* Connection;
-    const wanted = input.secret.map(parseSecretFlag);
+    const wanted = yield* Effect.forEach(input.secret, parseSecretFlag);
     if (input.project.length > 0) {
       const { secrets } = yield* call((api) => api.access());
       for (const project of input.project) {

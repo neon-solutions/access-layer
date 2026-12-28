@@ -2,8 +2,15 @@ import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
+import type { McpServer } from "../api/schema.ts";
 import { Servers } from "../services/servers.ts";
 import { admin, member } from "./session.ts";
+
+/** A header can contain a key instead of a reference, so members see only the names. */
+const forMember = (server: McpServer): McpServer => ({
+  ...server,
+  headers: Object.fromEntries(Object.keys(server.headers).map((name) => [name, "(hidden)"])),
+});
 
 export const serversHandlers = HttpApiBuilder.group(
   AccessLayerApi,
@@ -11,9 +18,16 @@ export const serversHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const servers = yield* Servers;
     return handlers.handleAll({
-      list: () => Effect.flatMap(member, servers.list),
-      get: ({ params }) =>
-        Effect.flatMap(member, ({ organizationId }) => servers.get({ ...params, organizationId })),
+      list: Effect.fn("http.list_servers")(function* () {
+        const { organizationId, isAdmin } = yield* member;
+        const all = yield* servers.list({ organizationId });
+        return isAdmin ? all : all.map(forMember);
+      }),
+      get: Effect.fn("http.get_server")(function* ({ params }) {
+        const { organizationId, isAdmin } = yield* member;
+        const server = yield* servers.get({ ...params, organizationId });
+        return isAdmin ? server : forMember(server);
+      }),
       create: ({ payload }) =>
         Effect.flatMap(admin, ({ organizationId, actor }) =>
           servers.create({ ...payload, organizationId, actor }),
@@ -27,8 +41,10 @@ export const serversHandlers = HttpApiBuilder.group(
           servers.remove({ ...params, organizationId, actor }),
         ),
       check: ({ params }) =>
-        Effect.flatMap(member, ({ organizationId }) =>
-          servers.check({ ...params, organizationId }),
+        Effect.flatMap(member, ({ organizationId, isAdmin }) =>
+          Effect.map(servers.check({ ...params, organizationId }), (server) =>
+            isAdmin ? server : forMember(server),
+          ),
         ),
       connect: ({ params }) =>
         Effect.flatMap(admin, ({ organizationId, userId }) =>

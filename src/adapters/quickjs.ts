@@ -157,6 +157,11 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
     context.setProp(context.global, "__log", logHandle);
     context.unwrapResult(context.evalCode(prelude(run), "prelude.js")).dispose();
 
+    // Taken before the program can replace it.
+    const json = context.getProp(context.global, "JSON");
+    const stringify = context.getProp(json, "stringify");
+    handles.push(json, stringify);
+
     const started = slice(() =>
       context.evalCode(`(async () => {\n${run.code}\n})()`, "program.js"),
     );
@@ -168,32 +173,46 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
     const promise = started.value;
     handles.push(promise);
 
+    const tooSlow = `The program computed for more than ${run.limits.timeoutMs / 1000} seconds`;
     const outOfTime = () => run.signal.aborted || computed >= run.limits.timeoutMs;
     for (;;) {
       const jobs = slice(() => runtime.executePendingJobs());
       if (jobs.error) {
         const error = describeError(jobs.error.context.dump(jobs.error));
         jobs.error.dispose();
-        return { type: "failed", error: outOfTime() ? "The program ran out of time" : error, logs };
+        return { type: "failed", error: outOfTime() ? tooSlow : error, logs };
       }
       const state = context.getPromiseState(promise);
       if (state.type === "fulfilled") {
-        const value: unknown = context.dump(state.value);
-        if (state.value !== promise) state.value.dispose();
-        const size = (JSON.stringify(value) ?? "").length;
-        if (size > run.limits.outputBytes) {
+        const { value } = state;
+        const written = slice(() => context.callFunction(stringify, context.undefined, value));
+        if (value !== promise) value.dispose();
+        if (written.error) {
+          const reason = describeError(context.dump(written.error));
+          written.error.dispose();
           return {
             type: "failed",
-            error: `The result has ${size} characters, and the limit is ${run.limits.outputBytes}. Return less.`,
+            error: outOfTime() ? tooSlow : `Return a value that JSON can represent. ${reason}`,
             logs,
           };
         }
-        return { type: "completed", value: value ?? null, logs };
+        // JSON has no text for `undefined` and for functions.
+        const isText = context.typeof(written.value) === "string";
+        const text = isText ? context.getString(written.value) : "null";
+        written.value.dispose();
+        if (text.length > run.limits.outputBytes) {
+          return {
+            type: "failed",
+            error: `The result has ${text.length} characters, and the limit is ${run.limits.outputBytes}. Return less.`,
+            logs,
+          };
+        }
+        return { type: "completed", value: JSON.parse(text), logs };
       }
       if (state.type === "rejected") {
         const error = describeError(context.dump(state.error));
         state.error.dispose();
-        return { type: "failed", error: outOfTime() ? "The program ran out of time" : error, logs };
+        return { type: "failed", error: outOfTime() ? tooSlow : error, logs };
       }
       if (run.signal.aborted) return { type: "failed", error: "The program was stopped", logs };
       if (running === 0) {

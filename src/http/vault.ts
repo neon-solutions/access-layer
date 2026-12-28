@@ -43,7 +43,7 @@ export const vaultHandlers = HttpApiBuilder.group(
         ),
       revealSecret: Effect.fn("http.reveal_secret")(function* ({ params }) {
         const { organizationId, actor } = yield* admin;
-        const value = yield* secrets.value({ ...params, organizationId });
+        const { value } = yield* secrets.read({ ...params, organizationId });
         yield* audit.record({
           organizationId,
           actor,

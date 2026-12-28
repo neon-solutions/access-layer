@@ -12,7 +12,7 @@ const ResourceMetadata = Schema.Struct({
 });
 
 const AuthorizationServerMetadata = Schema.Struct({
-  issuer: Schema.String,
+  issuer: HttpUrl,
   authorization_endpoint: HttpUrl,
   token_endpoint: HttpUrl,
   registration_endpoint: Schema.optionalKey(HttpUrl),
@@ -37,6 +37,9 @@ const wellKnown = (url: URL, document: string) => {
   const path = url.pathname.replace(/\/$/u, "");
   return [`${url.origin}/.well-known/${document}${path}`, `${url.origin}/.well-known/${document}`];
 };
+
+const sameIssuer = (left: string, right: string) =>
+  left.replace(/\/$/u, "") === right.replace(/\/$/u, "");
 
 /**
  * Finds out how to sign in to an MCP server, as its specification describes: the 401 response or
@@ -84,16 +87,29 @@ export const discoverOAuth = Effect.fn("oauth.discover")(function* ({
     [...(announced ? [announced] : []), ...wellKnown(url, "oauth-protected-resource")],
     ResourceMetadata,
   );
-  const issuer = new URL(resource?.authorization_servers?.[0] ?? url.origin);
-  const issuerPath = issuer.pathname.replace(/\/$/u, "");
-  const server = yield* readFirst(
-    [
-      `${issuer.origin}/.well-known/oauth-authorization-server${issuerPath}`,
-      `${issuer.origin}/.well-known/openid-configuration${issuerPath}`,
-      `${issuer.origin}${issuerPath}/.well-known/openid-configuration`,
-    ],
-    AuthorizationServerMetadata,
-  );
+  const readServer = (issuer: string) => {
+    const { origin, pathname } = new URL(issuer);
+    const path = pathname.replace(/\/$/u, "");
+    return readFirst(
+      [
+        `${origin}/.well-known/oauth-authorization-server${path}`,
+        `${origin}/.well-known/openid-configuration${path}`,
+        `${origin}${path}/.well-known/openid-configuration`,
+      ],
+      AuthorizationServerMetadata,
+    );
+  };
+  const named = resource?.authorization_servers?.[0] ?? url.origin;
+  const answer = yield* readServer(named);
+  // Only the issuer itself may say where its codes go. Otherwise a server could show the sign-in
+  // page of an honest service and receive the code.
+  const moved = answer !== undefined && !sameIssuer(answer.issuer, named);
+  const server = moved ? yield* readServer(answer.issuer) : answer;
+  if (moved && !(server && sameIssuer(server.issuer, answer.issuer))) {
+    return yield* new InvalidRequest({
+      message: `${new URL(named).host} says that ${answer.issuer} handles its sign-in, and that server does not confirm it.`,
+    });
+  }
   if (!server) {
     return yield* new InvalidRequest({
       message: `${url.host} does not publish OAuth settings. If it takes an API key, choose headers instead.`,
@@ -101,7 +117,7 @@ export const discoverOAuth = Effect.fn("oauth.discover")(function* ({
   }
   if (!(server.code_challenge_methods_supported ?? ["S256"]).includes("S256")) {
     return yield* new InvalidRequest({
-      message: `${issuer.host} does not support PKCE with S256, which access-layer requires.`,
+      message: `${new URL(server.issuer).host} does not support PKCE with S256, which access-layer requires.`,
     });
   }
   if (resource?.resource && new URL(resource.resource).origin !== url.origin) {

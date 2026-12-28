@@ -78,20 +78,29 @@ export class SecretValues extends Context.Service<
   };
 }
 
-/** Encrypts every value again with the current key, after the operator changed the secret. */
+/** Encrypts everything that stays again with the current key, after the operator changed it. */
 export const reencryptValues = Effect.fn("secret_values.reencrypt")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const keyring = yield* Keyring;
-  const rows = yield* sql<{ org_id: string; key: string; value: string }>`
-    select org_id, key, value from al_secret_value
-    where value not like ${`v1.${keyring.currentKeyId}.%`}`;
-  for (const row of rows) {
-    const context = `${row.org_id}/${row.key}`;
-    const plain = yield* keyring.decrypt({ value: row.value, context });
-    const encrypted = yield* keyring.encrypt({ value: plain, context });
+  const current = `v1.${keyring.currentKeyId}.%`;
+  const renew = (value: string, context: string) =>
+    keyring
+      .decrypt({ value, context })
+      .pipe(Effect.flatMap((plain) => keyring.encrypt({ value: plain, context })));
+
+  const values = yield* sql<{ org_id: string; key: string; value: string }>`
+    select org_id, key, value from al_secret_value where value not like ${current}`;
+  for (const row of values) {
+    const encrypted = yield* renew(row.value, `${row.org_id}/${row.key}`);
     // Matching the old value keeps a change that happened in the meantime.
     yield* sql`update al_secret_value set value = ${encrypted}
       where org_id = ${row.org_id} and key = ${row.key} and value = ${row.value}`;
   }
-  return rows.length;
+  const approvals = yield* sql<{ id: string; arguments: string }>`
+    select id, arguments from al_approval where arguments not like ${current}`;
+  for (const row of approvals) {
+    const encrypted = yield* renew(row.arguments, `approval/${row.id}`);
+    yield* sql`update al_approval set arguments = ${encrypted} where id = ${row.id}`;
+  }
+  return values.length;
 });

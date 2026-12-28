@@ -1,5 +1,5 @@
 import { Console, Context, Effect, Layer, Redacted } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClientError } from "effect/http";
 
 import { agentApi, waitForApproval } from "../api/client.ts";
 import type { ApprovalPending } from "../api/errors.ts";
@@ -46,8 +46,12 @@ export class Connection extends Context.Service<
 
     const explain = (error: unknown) => {
       const tag = hasTag(error) ? error._tag : undefined;
-      if (tag === "HttpClientError") {
-        return new CliFailure({ message: `${baseUrl} does not answer` });
+      if (HttpClientError.isHttpClientError(error)) {
+        return new CliFailure({
+          message: error.response
+            ? `${baseUrl} answered with the status ${error.response.status}. Check that access-layer runs there.`
+            : `${baseUrl} does not answer`,
+        });
       }
       if (tag === "Unauthorized" && credential.type === "key") {
         return new CliFailure({

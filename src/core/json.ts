@@ -16,3 +16,13 @@ export const canonicalJson = (value: unknown): string => {
 
 export const truncate = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}… (${text.length - limit} more characters)` : text;
+
+/** Applies `change` to every string in a JSON value, including the keys. */
+export const mapStrings = (value: unknown, change: (text: string) => string): unknown => {
+  if (typeof value === "string") return change(value);
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, change));
+  if (!Predicate.isReadonlyObject(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [change(key), mapStrings(item, change)]),
+  );
+};

@@ -10,7 +10,8 @@ import { agentActor, type AgentIdentity } from "./agents.ts";
 import { Audit } from "./audit.ts";
 import { Gateway } from "./gateway.ts";
 
-const COMPUTE_MS = 10_000;
+/** Other requests to this instance wait while a program computes. */
+const COMPUTE_MS = 2_000;
 const WALL_CLOCK_MS = 5 * 60_000;
 const LEASE_MS = WALL_CLOCK_MS + 30_000;
 const MEMORY_BYTES = 64 * 1024 * 1024;

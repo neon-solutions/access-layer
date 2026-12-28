@@ -223,6 +223,7 @@ export class Grants extends Context.Service<
         const [row] = yield* sql<{ capability: string }>`update "agentCapabilityGrant"
           set status = 'revoked', "updatedAt" = ${now}
           where id = ${input.grantId} and "agentId" = ${input.agentId}
+            and "agentId" in (select id from agent where "organizationId" = ${input.organizationId})
             and status in ('active', 'pending') returning capability`.pipe(
           orUnavailable("Revoking the grant"),
         );

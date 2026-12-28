@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { startApp, type TestApp } from "./support/app.ts";
+import { browser, startApp, type TestApp } from "./support/app.ts";
 import { startTracker } from "./support/downstream.ts";
 import { mcpClient } from "./support/mcp.ts";
 
@@ -106,7 +106,47 @@ describe("grants", () => {
     );
     const refused = await agent.call("POST", "/tools/tracker/create_issue", args("acme/api"));
     expect(refused.status).toBe(403);
-    expect(refused.body.message).toContain("repo");
+    expect(refused.body.message).toContain('allows only repo: "acme/web"');
+  });
+
+  it("refuses a limit that it does not understand", async () => {
+    const agent = await app.createAgent([]);
+    const capability = "tools.tracker.create_issue";
+    for (const grant of [
+      { capability, constraints: { repo: { equals: "acme/web" } } },
+      { capability, constraints: { repo: {} } },
+      { capability, constraint: { repo: "acme/web" } },
+      { capability, expires: "2030-01-01T00:00:00Z" },
+    ]) {
+      const added = await app.owner("POST", `/api/v1/agents/${agent.id}/grants`, grant);
+      expect([grant, added.status]).toEqual([grant, 400]);
+    }
+    expect((await agent.call("GET", "/access")).body.tools).toEqual([]);
+  });
+
+  it("cannot be revoked from another organization", async () => {
+    const open = await startApp({ signups: "open" });
+    const agent = await open.createAgent([{ capability: "secrets.read.*" }]);
+    const detail = await open.owner("GET", `/api/v1/agents/${agent.id}`);
+    const stranger = browser(open.fetch);
+    await stranger("POST", "/api/auth/sign-up/email", {
+      name: "Eve",
+      email: "eve@example.com",
+      password: "a long password",
+    });
+    const created = await stranger("POST", "/api/auth/organization/create", {
+      name: "Evil",
+      slug: "evil",
+    });
+    await stranger("POST", "/api/auth/organization/set-active", {
+      organizationId: created.body.id,
+    });
+    const own = await stranger("POST", "/api/v1/agents", { name: "Mine" });
+    const [grant] = detail.body.grants;
+    const path = `/api/v1/agents/${own.body.id}/grants/${grant.id}`;
+    expect((await stranger("DELETE", path)).status).toBe(404);
+    expect((await open.owner("GET", `/api/v1/agents/${agent.id}`)).body.grants).toHaveLength(1);
+    await open.close();
   });
 
   it("stops working when it is revoked", async () => {

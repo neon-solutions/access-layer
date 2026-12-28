@@ -32,9 +32,16 @@ export interface ServerRow {
   readonly expires_at?: Date | null;
 }
 
-const toJson = (value: unknown) => JSON.parse(JSON.stringify(value ?? {}));
+/** What a connection needs to know. */
+export type ServerTarget = Pick<
+  ServerRow,
+  "id" | "org_id" | "slug" | "name" | "url" | "auth" | "headers" | "revision" | "protocol"
+>;
 
-export const toServer = (row: ServerRow): McpServer => ({
+export const toServer = (
+  row: ServerRow,
+  { schemas = true }: { readonly schemas?: boolean } = {},
+): McpServer => ({
   id: row.id,
   slug: row.slug,
   name: row.name,
@@ -50,11 +57,10 @@ export const toServer = (row: ServerRow): McpServer => ({
   tools: row.tools.map((tool) => ({
     name: tool.name,
     ...(tool.description === undefined ? {} : { description: tool.description }),
-    inputSchema: toJson(tool.inputSchema),
-    ...(tool.outputSchema === undefined ? {} : { outputSchema: toJson(tool.outputSchema) }),
     ...(tool.annotations?.readOnlyHint === undefined
       ? {}
       : { readOnly: tool.annotations.readOnlyHint }),
+    ...(schemas ? { inputSchema: JSON.parse(JSON.stringify(tool.inputSchema ?? {})) } : {}),
   })),
   createdAt: isoDate(row.created_at),
 });

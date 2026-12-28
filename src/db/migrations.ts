@@ -36,6 +36,13 @@ const initial = Effect.gen(function* () {
     foreign key (org_id, project) references al_project (org_id, slug)
   )`;
 
+  // Which values an agent knows, so that the audit log can leave them out of its calls.
+  yield* sql`create table al_agent_secret (
+    agent_id text not null,
+    secret_id text not null references al_secret (id) on delete cascade,
+    primary key (agent_id, secret_id)
+  )`;
+
   // The default secret store. Another store leaves this table empty.
   yield* sql`create table al_secret_value (
     org_id text not null,
@@ -168,6 +175,9 @@ const initial = Effect.gen(function* () {
   )`;
   yield* sql`create index al_audit_action on al_audit (org_id, action, seq desc)`;
   yield* sql`create index al_audit_actor on al_audit (org_id, actor_id, seq desc)`;
+  // For the number of calls on the overview, which every open tab asks for.
+  yield* sql`create index al_audit_calls on al_audit (org_id, at)
+    where action in ('tool.call', 'secret.read')`;
 
   // IDs of signed agent requests, which may be used once.
   yield* sql`create table al_replay (

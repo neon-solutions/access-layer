@@ -2,7 +2,7 @@ import { Effect, Redacted } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
-import { DEFAULT_PROJECT } from "../core/references.ts";
+import { parseSecretPath } from "../core/references.ts";
 import { AccessLayerApi } from "./api.ts";
 import type { ApprovalPending } from "./errors.ts";
 import { AgentCredential } from "./middleware.ts";
@@ -28,14 +28,6 @@ export const agentApi = Effect.fn("client.make_agent_api")(function* (options: {
     baseUrl: options.baseUrl,
   }).pipe(Effect.provide(credential));
 });
-
-/** `billing/STRIPE_KEY`, or only `STRIPE_KEY` for the default project. */
-export const parseSecretName = (path: string) => {
-  const [first = "", second] = path.split("/");
-  return second === undefined
-    ? { project: DEFAULT_PROJECT, name: first }
-    : { project: first, name: second };
-};
 
 /**
  * Repeats a call that waits for a person until they answer. A denied call fails with `Forbidden`,
@@ -108,7 +100,7 @@ export const createAgentClient = (options: AgentClientOptions): AgentClient => {
       run((agent) =>
         waitForApproval({
           waitSeconds,
-          call: (query) => agent.readSecret({ params: parseSecretName(path), query }),
+          call: (query) => agent.readSecret({ params: parseSecretPath(path), query }),
         }).pipe(Effect.map(({ value }) => value)),
       ),
     writeSecret: (path, changes) =>
@@ -116,7 +108,7 @@ export const createAgentClient = (options: AgentClientOptions): AgentClient => {
         waitForApproval({
           waitSeconds,
           call: (query) =>
-            agent.writeSecret({ params: parseSecretName(path), query, payload: changes }),
+            agent.writeSecret({ params: parseSecretPath(path), query, payload: changes }),
         }),
       ),
     callTool: (server, tool, args = {}) =>

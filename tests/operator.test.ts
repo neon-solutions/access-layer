@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { pglite } from "../src/adapters/pglite.ts";
 import { createAccessLayer } from "../src/index.ts";
-import { BASE_URL, browser, OWNER } from "./support/app.ts";
+import { agentClient, BASE_URL, browser, OWNER } from "./support/app.ts";
 
 const MAIN = join(import.meta.dirname, "../src/cli/main.ts");
 const OLD = "the-old-secret-with-more-than-32-characters";
@@ -52,6 +52,16 @@ describe("operating a server", () => {
     const owner = browser(before.fetch);
     await owner("POST", "/api/v1/setup", OWNER);
     await owner("POST", "/api/v1/secrets", { name: "KEY", value: "kept" });
+    const agent = await owner("POST", "/api/v1/agents", { name: "Careful" });
+    await owner("POST", `/api/v1/agents/${agent.body.id}/grants`, {
+      capability: "secrets.write.default.KEY",
+      approval: "required",
+    });
+    const alt = await owner("POST", `/api/v1/agents/${agent.body.id}/tokens`, { name: "ci" });
+    const write = (fetch: typeof before.fetch) =>
+      agentClient(fetch, alt.body.token)("PUT", "/secrets/default/KEY", { note: "Changed" });
+    const asked = await write(before.fetch);
+    expect(asked.body._tag).toBe("ApprovalPending");
     await before.close();
 
     const rotated = await cli(["rotate-key"], {
@@ -82,9 +92,34 @@ describe("operating a server", () => {
     expect((await visitor("POST", "/api/v1/secrets/default/KEY/reveal")).body).toEqual({
       value: "kept",
     });
+    const waiting = await visitor("GET", "/api/v1/approvals?status=pending");
+    expect(waiting.body).toMatchObject([
+      { id: asked.body.approvalId, arguments: { note: "Changed" } },
+    ]);
+    await visitor("POST", `/api/v1/approvals/${asked.body.approvalId}`, { decision: "approve" });
+    expect((await write(after.fetch)).status).toBe(200);
+    const log = await visitor("GET", "/api/v1/audit");
+    expect(log.body).toContainEqual(
+      expect.objectContaining({ action: "key.rotate", actorName: "Operator" }),
+    );
     // The keys that sign the tokens of MCP clients were created again.
     expect((await visitor("GET", "/api/auth/jwks")).status).toBe(200);
     await after.close();
+  });
+
+  it("lets one process at a time use a local database", async () => {
+    const folder = join(directory, "locked");
+    await mkdir(folder);
+    const env = { ACCESS_LAYER_SECRET: NEW, ACCESS_LAYER_DATA_DIR: folder };
+    await writeFile(join(folder, "server.lock"), String(process.pid));
+    const refused = await cli(["migrate"], env);
+    expect(refused).toMatchObject({ code: 1 });
+    expect(refused.output).toContain(`process ${process.pid}) uses ${folder}. Stop it first.`);
+    // A server that was killed leaves its lock behind.
+    const { pid } = spawnSync(process.execPath, ["--version"]);
+    await writeFile(join(folder, "server.lock"), String(pid));
+    expect(await cli(["migrate"], env)).toMatchObject({ code: 0 });
+    expect(await readdir(folder)).toEqual(["db"]);
   });
 
   it("prints a setup link that only the operator can make", async () => {

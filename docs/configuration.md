@@ -2,21 +2,21 @@
 
 `access-layer serve` and `optionsFromEnv` read these variables. [`.env.example`](../.env.example) has all of them.
 
-| Variable                                    | Default                  | What it does                                                          |
-| ------------------------------------------- | ------------------------ | --------------------------------------------------------------------- |
-| `ACCESS_LAYER_URL`                          | `http://localhost:3000`  | The public address                                                    |
-| `ACCESS_LAYER_SECRET`                       | A file for local servers | Encrypts secrets and signs sessions. At least 32 characters.          |
-| `ACCESS_LAYER_PREVIOUS_SECRETS`             |                          | Earlier values, separated by commas, while you replace the secret     |
-| `DATABASE_URL`                              |                          | Postgres. Without it, `serve` uses PGlite in `ACCESS_LAYER_DATA_DIR`. |
-| `ACCESS_LAYER_DATA_DIR`                     | `~/.access-layer`        | The local database and its key                                        |
-| `HOST`, `PORT`                              | `127.0.0.1`, `3000`      | Where `serve` listens                                                 |
-| `ACCESS_LAYER_SIGNUPS`                      | `invited`                | With `open`, anybody can create an account and an organization        |
-| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK`        | `false`                  | Allows MCP servers on private addresses and over http                 |
-| `ACCESS_LAYER_REDACT_ARGUMENTS`             | `false`                  | Keeps the arguments of tool calls out of the audit log                |
-| `ACCESS_LAYER_TRUST_PROXY`                  | `false`                  | Reads the client address from `X-Forwarded-For`                       |
-| `RESEND_API_KEY`, `ACCESS_LAYER_EMAIL_FROM` |                          | Sends invitations and password resets with Resend                     |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`  |                          | Sign-in with GitHub                                                   |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  |                          | Sign-in with Google                                                   |
+| Variable                                    | Default                  | What it does                                                                                             |
+| ------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `ACCESS_LAYER_URL`                          | `http://localhost:3000`  | The public address                                                                                       |
+| `ACCESS_LAYER_SECRET`                       | A file for local servers | Encrypts secrets and signs sessions. At least 32 characters.                                             |
+| `ACCESS_LAYER_PREVIOUS_SECRETS`             |                          | Earlier values, separated by commas, while you replace the secret                                        |
+| `DATABASE_URL`                              |                          | Postgres. Without it, `serve` uses PGlite in `ACCESS_LAYER_DATA_DIR`.                                    |
+| `ACCESS_LAYER_DATA_DIR`                     | `~/.access-layer`        | The local database and its key                                                                           |
+| `HOST`, `PORT`                              | `127.0.0.1`, `3000`      | Where `serve` listens. The setup link has a token when other machines can reach it.                      |
+| `ACCESS_LAYER_SIGNUPS`                      | `invited`                | With `open`, anybody can create an account and an organization. With `invited`, both need an invitation. |
+| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK`        | `false`                  | Allows MCP servers on private addresses and over http                                                    |
+| `ACCESS_LAYER_REDACT_ARGUMENTS`             | `false`                  | Keeps the arguments of tool calls out of the audit log                                                   |
+| `ACCESS_LAYER_TRUST_PROXY`                  | `false`                  | Reads the client address from `X-Forwarded-For`                                                          |
+| `RESEND_API_KEY`, `ACCESS_LAYER_EMAIL_FROM` |                          | Sends invitations and password resets with Resend                                                        |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`  |                          | Sign-in with GitHub                                                                                      |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  |                          | Sign-in with Google                                                                                      |
 
 The callback URLs for social sign-in are `<your server>/api/auth/callback/github` and `<your server>/api/auth/callback/google`. Social sign-in follows the same invitation rule as passwords.
 
@@ -28,14 +28,18 @@ Without an email adapter, the page Team shows a link for every invitation, which
 access-layer reset-password ada@example.com
 ```
 
+## The local database
+
+One process at a time can use the folder in `ACCESS_LAYER_DATA_DIR`. Stop `access-layer serve` before you run `rotate-key`, `reset-password` or another command that opens the database. With `DATABASE_URL`, the commands work while the server runs.
+
 ## Replace the encryption key
 
 1. Create a value with `access-layer generate-key`.
-2. Set it as `ACCESS_LAYER_SECRET` and move the old one to `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart.
+2. Set it as `ACCESS_LAYER_SECRET` and move the old one to `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart. With a local database, stop the server instead and start it after step 3.
 3. Run `access-layer rotate-key`, which encrypts all stored values with the new key.
 4. Remove `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart.
 
-Everybody has to sign in again after step 2. Agent tokens and connected MCP servers continue to work. Run step 3 directly after it, because MCP clients cannot sign in with OAuth in between.
+Everybody has to sign in again after step 2. Agent tokens and connected MCP servers continue to work. Run step 3 directly after it, because nobody can sign in in between.
 
 ## MCP servers
 

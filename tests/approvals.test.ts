@@ -64,6 +64,20 @@ describe("approvals", () => {
     expect(result.text).toContain("Keep it");
   });
 
+  it("does not call the tool when the grant was revoked in the meantime", async () => {
+    const { agent, execution, pending } = await askThenResume("approve");
+    const detail = await app.owner("GET", `/api/v1/agents/${agent.id}`);
+    for (const { id, approval } of detail.body.grants) {
+      if (approval === "required") {
+        await app.owner("DELETE", `/api/v1/agents/${agent.id}/grants/${id}`);
+      }
+    }
+    await app.owner("POST", `/api/v1/approvals/${pending.id}`, { decision: "approve" });
+    const result = await execution;
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("No grant allows tools.tracker.delete_repo");
+  });
+
   it("resumes a put-aside execution without repeating finished calls", async () => {
     const { client, before, execution, pending } = await askThenResume("approve");
     const waiting = await execution;
@@ -96,5 +110,23 @@ describe("approvals", () => {
     });
     expect((await remove()).status).toBe(200);
     expect((await remove()).status).toBe(200);
+  });
+
+  it("never allow calls for longer than the grant", async () => {
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.delete_repo", approval: "required", expiresInMinutes: 5 },
+    ]);
+    const asked = await agent.call("POST", "/tools/tracker/delete_repo", {
+      arguments: { repo: "a/b" },
+    });
+    await app.owner("POST", `/api/v1/approvals/${asked.body.approvalId}`, {
+      decision: "approve",
+      allowForMinutes: 600,
+    });
+    const { body } = await app.owner("GET", `/api/v1/agents/${agent.id}`);
+    expect(body.grants).toHaveLength(2);
+    for (const { expiresAt } of body.grants) {
+      expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
+    }
   });
 });

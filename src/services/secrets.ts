@@ -98,9 +98,22 @@ export class Secrets extends Context.Service<
     readonly update: (
       input: NamedSecret & UpdateSecret & { readonly actor: Actor },
     ) => Effect.Effect<Secret, NotFound | InvalidRequest | Unavailable>;
-    readonly value: (
+    readonly read: (
       input: NamedSecret,
-    ) => Effect.Effect<string, NotFound | SecretExpired | Unavailable>;
+    ) => Effect.Effect<
+      { readonly secret: Secret; readonly value: string },
+      NotFound | SecretExpired | Unavailable
+    >;
+    /** Remembers that an agent knows a value. */
+    readonly markSeen: (input: {
+      readonly agentId: string;
+      readonly secretId: string;
+    }) => Effect.Effect<void, Unavailable>;
+    /** The values that an agent has read, to keep them out of the audit log. */
+    readonly seenBy: (input: {
+      readonly organizationId: string;
+      readonly agentId: string;
+    }) => Effect.Effect<ReadonlyArray<string>, Unavailable>;
     readonly values: (input: {
       readonly organizationId: string;
       readonly paths: ReadonlyArray<string>;
@@ -256,16 +269,13 @@ export class Secrets extends Context.Service<
       create: Effect.fn("secrets.create")(function* (input) {
         const { organizationId, project, name } = input;
         yield* ensureProject(organizationId, project);
-        const row = yield* Effect.gen(function* () {
-          const [inserted] = yield* sql<SecretRow>`insert into al_secret
+        const [row] = yield* sql<SecretRow>`insert into al_secret
             (id, org_id, project, name, note, tags, expires_at)
             values (${newId("sec")}, ${organizationId}, ${project}, ${name}, ${input.note ?? ""},
               ${jsonb(sql, [...new Set(input.tags ?? [])])}, ${expiry(input.expiresAt)})
-            on conflict (org_id, project, name) do nothing returning *`;
-          if (!inserted) return undefined;
-          yield* store.put({ organizationId, key: secretKey(inserted.id), value: input.value });
-          return inserted;
-        }).pipe(orUnavailable("Writing the secret"));
+            on conflict (org_id, project, name) do nothing returning *`.pipe(
+          orUnavailable("Writing the secret"),
+        );
         if (!row) {
           return yield* new Conflict({ message: `${secretPath(project, name)} exists already` });
         }
@@ -276,6 +286,8 @@ export class Secrets extends Context.Service<
           target: secretPath(project, name),
           detail: { version: row.version, expiresAt: isoDateOrNull(row.expires_at) },
         });
+        // Last, because a rollback does not reach a store outside of the database.
+        yield* store.put({ organizationId, key: secretKey(row.id), value: input.value });
         return toSecret(row, yield* usage(organizationId));
       }, audit.together),
       update: Effect.fn("secrets.update")(function* (input) {
@@ -291,20 +303,14 @@ export class Secrets extends Context.Service<
         }
         const setExpiry = input.expiresAt !== undefined || value !== undefined;
         // The row lock makes two writers take turns, so the version matches the value.
-        const row = yield* Effect.gen(function* () {
-          const [updated] = yield* sql<SecretRow>`update al_secret set
+        const [row] = yield* sql<SecretRow>`update al_secret set
               version = version + ${value === undefined ? 0 : 1}::integer, updated_at = now(),
               note = coalesce(${input.note ?? null}::text, note),
               tags = coalesce(${input.tags ? JSON.stringify([...new Set(input.tags)]) : null}::text::jsonb, tags),
               expires_at = case when ${setExpiry}::boolean
                 then ${expiry(input.expiresAt)}::timestamptz else expires_at end
               where org_id = ${organizationId} and project = ${project} and name = ${name}
-              returning *`;
-          if (updated && value !== undefined) {
-            yield* store.put({ organizationId, key: secretKey(updated.id), value });
-          }
-          return updated;
-        }).pipe(orUnavailable("Writing the secret"));
+              returning *`.pipe(orUnavailable("Writing the secret"));
         if (!row) return yield* missing(input);
         yield* audit.record({
           organizationId,
@@ -313,9 +319,12 @@ export class Secrets extends Context.Service<
           target: secretPath(project, name),
           detail: { changed, version: row.version, expiresAt: isoDateOrNull(row.expires_at) },
         });
+        if (value !== undefined) {
+          yield* store.put({ organizationId, key: secretKey(row.id), value });
+        }
         return toSecret(row, yield* usage(organizationId));
       }, audit.together),
-      value: Effect.fn("secrets.value")(function* (input) {
+      read: Effect.fn("secrets.read")(function* (input) {
         const row = yield* find(input);
         const now = yield* Clock.currentTimeMillis;
         const path = secretPath(input.project, input.name);
@@ -326,7 +335,24 @@ export class Secrets extends Context.Service<
           organizationId: input.organizationId,
           key: secretKey(row.id),
         });
-        return value ?? (yield* new NotFound({ message: `${path} has no value` }));
+        if (value === undefined) {
+          return yield* new NotFound({ message: `${path} has no value` });
+        }
+        return { secret: toSecret(row, yield* usage(input.organizationId)), value };
+      }),
+      markSeen: Effect.fn("secrets.mark_seen")(function* ({ agentId, secretId }) {
+        yield* sql`insert into al_agent_secret (agent_id, secret_id)
+          values (${agentId}, ${secretId}) on conflict do nothing`;
+      }, orUnavailable("Reading the secret")),
+      seenBy: Effect.fn("secrets.seen_by")(function* ({ organizationId, agentId }) {
+        const rows = yield* sql<{ secret_id: string }>`select secret_id from al_agent_secret
+          where agent_id = ${agentId}`.pipe(orUnavailable("Reading the secrets"));
+        const values = yield* Effect.forEach(
+          rows,
+          (row) => store.get({ organizationId, key: secretKey(row.secret_id) }),
+          { concurrency: 8 },
+        );
+        return values.flatMap((value) => value ?? []);
       }),
       values: Effect.fn("secrets.values")(function* ({ organizationId, paths }) {
         if (paths.length === 0) return { values: new Map(), problems: [] };
@@ -371,17 +397,21 @@ export class Secrets extends Context.Service<
             message: `${path} is used by ${used.join(", ")}. Remove it from there first.`,
           });
         }
-        yield* store.remove({ organizationId: input.organizationId, key: secretKey(row.id) });
         yield* sql`delete from al_secret where id = ${row.id}`.pipe(
           orUnavailable("Deleting the secret"),
+          Effect.andThen(
+            audit.record({
+              organizationId: input.organizationId,
+              actor: input.actor,
+              action: "secret.delete",
+              target: path,
+            }),
+          ),
+          audit.together,
         );
-        yield* audit.record({
-          organizationId: input.organizationId,
-          actor: input.actor,
-          action: "secret.delete",
-          target: path,
-        });
-      }, audit.together),
+        // After the commit, because a rollback does not bring back a value from another store.
+        yield* store.remove({ organizationId: input.organizationId, key: secretKey(row.id) });
+      }),
     });
   });
 

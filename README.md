@@ -30,7 +30,7 @@ Open the link, create the first account and your organization, and invite your t
 2. **Add an MCP server** that uses it: the URL `https://api.githubcopilot.com/mcp/` and the header `Authorization: Bearer ${secrets.github.GITHUB_TOKEN}`. Servers with OAuth need only the URL and a click on Connect.
 3. **Connect an agent** and grant it what it needs.
 
-To share one server with a team, [host it](docs/hosting.md). On Neon it is one command.
+To share one server with a team, [host it](docs/hosting.md). The example for Neon deploys the database, the server and its schedule together.
 
 ## Connect an agent
 
@@ -55,12 +55,13 @@ For agents without a browser, create a token on the page of the agent and send i
 An agent that wants to close stale issues runs this:
 
 ```js
-const issues = await tools.github.list_issues({ owner: "acme", repo: "api", state: "open" });
+const repo = { owner: "acme", repo: "api" };
+const { issues } = await tools.github.list_issues({ ...repo, state: "OPEN" });
 const stale = issues.filter((issue) => issue.updated_at < "2026-01-01");
 for (const { number } of stale) {
-  await tools.github.update_issue({
-    owner: "acme",
-    repo: "api",
+  await tools.github.issue_write({
+    ...repo,
+    method: "update",
     issue_number: number,
     state: "closed",
   });
@@ -68,14 +69,15 @@ for (const { number } of stale) {
 return stale.length;
 ```
 
-When `update_issue` needs approval, `execute` answers with a link for the user and an execution ID. After the approval, `resume` continues the program without repeating the calls that finished.
+When `issue_write` needs approval, `execute` answers with a link for the user and an execution ID. After the approval, `resume` continues the program without repeating the calls that finished.
 
 ### Over the CLI
 
 Values of secrets are never part of an MCP answer. The CLI passes them to a program instead:
 
 ```bash
-npx access-layer login https://access.example.com --request 'secrets.read.billing.*'
+npm install --global access-layer
+access-layer login https://access.example.com --request 'secrets.read.billing.*'
 
 access-layer secrets list
 access-layer run --secret billing/STRIPE_KEY -- node sync.js
@@ -83,16 +85,29 @@ openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --note "Sign
 access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h
 ```
 
-`login` creates a key on the machine, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`.
+`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`.
+
+In CI, set a token of the agent instead of signing in:
+
+```yaml
+- run: npx access-layer run --project billing -- npm test
+  env:
+    ACCESS_LAYER_URL: https://access.example.com
+    ACCESS_LAYER_TOKEN: ${{ secrets.ACCESS_LAYER_TOKEN }}
+```
 
 ### From code
 
 ```ts
 import { createAgentClient } from "access-layer/client";
 
-const agent = createAgentClient({ baseUrl: "https://access.example.com", token });
+const agent = createAgentClient({
+  baseUrl: "https://access.example.com",
+  token: process.env.ACCESS_LAYER_TOKEN ?? "",
+});
 const key = await agent.readSecret("billing/STRIPE_KEY");
-const issue = await agent.callTool("github", "get_issue", {
+const issue = await agent.callTool("github", "issue_read", {
+  method: "get",
   owner: "acme",
   repo: "api",
   issue_number: 7,
@@ -109,38 +124,46 @@ A grant is a capability, an optional expiry, and whether a person approves each 
 | --------------------------------- | ----------------------------------- |
 | `secrets.read.billing.STRIPE_KEY` | Reading one secret                  |
 | `secrets.write.billing.*`         | Creating and changing secrets there |
-| `tools.github.create_issue`       | Calling one tool of one server      |
+| `tools.github.issue_write`        | Calling one tool of one server      |
 | `tools.github.*`                  | Calling every tool of one server    |
 
 A tool call uses the secrets of its server without giving them to the agent. An agent that may call `tools.github.*` cannot read `GITHUB_TOKEN`, and access-layer removes the value when a server repeats it in an answer.
 
-A grant for a tool can also limit the arguments. This one allows `create_issue` in two repositories:
+A grant for a tool can also limit the arguments. This one allows `issue_write` in two repositories:
 
 ```json
-{ "repo": { "in": ["acme/api", "acme/web"] } }
+{ "owner": "acme", "repo": { "in": ["api", "web"] } }
 ```
 
-People have one of three roles. Members connect their own agents and answer the approval requests of those agents. Administrators also manage secrets, servers, grants and the team, and owners can appoint other owners.
+The operators are `eq`, `in`, `not_in`, `min` and `max`.
+
+The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person.
+
+People have one of three roles. Members connect their own agents and ask for access. Administrators also manage secrets, servers, grants and the team, and they answer requests and approvals. Owners can appoint other owners.
 
 ## Embed it
 
 `access-layer serve` is a small shell around one function that answers web requests, so it also runs in a serverless function or inside your own server:
 
 ```ts
-import { createAccessLayer } from "access-layer";
+import { createAccessLayer, optionsFromEnv } from "access-layer";
 import { postgres } from "access-layer/storage/postgres";
 import { ui } from "access-layer/ui";
 
-const accessLayer = createAccessLayer({
+const { DATABASE_URL } = process.env;
+if (!DATABASE_URL) throw new Error("Set DATABASE_URL");
+
+const { fetch } = createAccessLayer({
+  ...optionsFromEnv(process.env), // reads ACCESS_LAYER_SECRET and the other settings
   baseUrl: "https://access.example.com",
-  storage: postgres({ url: process.env.DATABASE_URL }),
-  secret: process.env.ACCESS_LAYER_SECRET,
+  storage: postgres({ url: DATABASE_URL }),
   ui,
 });
 
-await accessLayer.migrate();
-export default { fetch: accessLayer.fetch };
+export default { fetch };
 ```
+
+`access-layer migrate` creates and updates the tables, and a schedule has to send `POST /internal/maintain` every few minutes. [Hosting](docs/hosting.md) has the details.
 
 Each part is an adapter:
 

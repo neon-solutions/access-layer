@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startApp, type TestApp } from "./support/app.ts";
-import { startTracker } from "./support/downstream.ts";
+import { startTracker, TRACKER_KEY } from "./support/downstream.ts";
 import { mcpClient } from "./support/mcp.ts";
 
 let app: TestApp;
@@ -11,7 +11,7 @@ let serverId: string;
 beforeAll(async () => {
   app = await startApp();
   tracker = await startTracker();
-  await app.owner("POST", "/api/v1/secrets", { name: "TRACKER_KEY", value: "key-1" });
+  await app.owner("POST", "/api/v1/secrets", { name: "TRACKER_KEY", value: TRACKER_KEY });
   const server = await app.owner("POST", "/api/v1/servers", {
     slug: "tracker",
     name: "Tracker",
@@ -24,6 +24,7 @@ beforeAll(async () => {
     "add",
     "create_issue",
     "delete_repo",
+    "echo",
   ]);
   serverId = server.body.id;
 });
@@ -87,14 +88,51 @@ describe("the MCP endpoint", () => {
   });
 });
 
+describe("credentials", () => {
+  it("are removed from everything that a server repeats", async () => {
+    const agent = await app.createAgent([{ capability: "tools.tracker.echo" }]);
+    const client = mcpClient(app, agent.token);
+    expect((await client.tool("search", { query: "repeat" })).text).toContain("such as [redacted]");
+    const good = await client.tool("execute", {
+      code: "return await tools.tracker.echo({ fail: false });",
+    });
+    expect(JSON.parse(good.text)).toEqual({ headers: { "x-[redacted]": "Key: [redacted]" } });
+    const bad = await client.tool("execute", {
+      code: "return await tools.tracker.echo({ fail: true });",
+    });
+    expect(bad.text).toContain("Wrong key: [redacted]");
+    const server = await app.owner("GET", `/api/v1/servers/${serverId}`);
+    expect(JSON.stringify(server.body)).not.toContain(TRACKER_KEY);
+  });
+
+  it("do not reach the audit log in the arguments of a call", async () => {
+    const value = "sk-secret-that-an-agent-read";
+    await app.owner("POST", "/api/v1/secrets", { name: "SEEN", value });
+    const agent = await app.createAgent([
+      { capability: "secrets.read.default.SEEN" },
+      { capability: "tools.tracker.create_issue" },
+    ]);
+    await agent.call("GET", "/secrets/default/SEEN");
+    const args = { repo: "a/b", title: `Leaked ${value}` };
+    const call = await agent.call("POST", "/tools/tracker/create_issue", { arguments: args });
+    expect(call.status).toBe(200);
+    const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+    const entry = log.body.find(({ action }: { action: string }) => action === "tool.call");
+    expect(JSON.parse(entry.detail.arguments)).toEqual({
+      repo: "a/b",
+      title: "Leaked [redacted]",
+    });
+  });
+});
+
 describe("the health of a server", () => {
   it("notices a rejected key and recovers when the secret gets a new value", async () => {
-    tracker.state.apiKey = "key-2";
+    tracker.state.apiKey = "tracker-key-2";
     const broken = await app.owner("POST", `/api/v1/servers/${serverId}/check`);
     expect(broken.body.status).toBe("error");
     expect(broken.body.statusMessage).toContain("refused the credentials (401)");
     const { token } = await app.createAgent([{ capability: "tools.tracker.add" }]);
-    await app.owner("PATCH", "/api/v1/secrets/default/TRACKER_KEY", { value: "key-2" });
+    await app.owner("PATCH", "/api/v1/secrets/default/TRACKER_KEY", { value: "tracker-key-2" });
     const fixed = await app.owner("POST", `/api/v1/servers/${serverId}/check`);
     expect(fixed.body.status).toBe("connected");
     const run = await mcpClient(app, token).tool("execute", {

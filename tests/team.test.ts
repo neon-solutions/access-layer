@@ -113,6 +113,32 @@ describe("members", () => {
     expect(grant.status).toBe(403);
   });
 
+  it("see which headers a server gets, and not what is in them", async () => {
+    const user = await join("joan@example.com");
+    const created = await app.owner("POST", "/api/v1/servers", {
+      slug: "api",
+      name: "API",
+      url: "https://127.0.0.1:1/mcp",
+      auth: "headers",
+      headers: { authorization: "Bearer pasted-instead-of-a-reference" },
+    });
+    expect(created.body.headers.authorization).toContain("pasted");
+    const hidden = { headers: { authorization: "(hidden)" } };
+    expect((await user("GET", "/api/v1/servers")).body).toMatchObject([hidden]);
+    const path = `/api/v1/servers/${created.body.id}`;
+    expect((await user("GET", path)).body).toMatchObject(hidden);
+    expect((await user("POST", `${path}/check`)).body).toMatchObject(hidden);
+  });
+
+  it("cannot start an organization of their own on a server with invitations", async () => {
+    const user = await join("hedy@example.com");
+    const created = await user("POST", "/api/auth/organization/create", {
+      name: "Mine",
+      slug: "mine",
+    });
+    expect(created.status).toBe(403);
+  });
+
   it("take their agents' access with them when they leave", async () => {
     const user = await join("leaver@example.com");
     const agent = await user("POST", "/api/v1/agents", { name: "Mine" });

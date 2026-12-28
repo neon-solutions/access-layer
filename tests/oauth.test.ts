@@ -115,6 +115,67 @@ describe("a downstream server with OAuth", () => {
     expect(await expiry()).toBeGreaterThan(Date.now() + 30 * 60_000);
   });
 
+  it("drops a sign-in that finishes after the server moved to another address", async () => {
+    const moving = await outer.owner("POST", "/api/v1/servers", {
+      slug: "moving",
+      name: "Moving",
+      url: `${innerServer.url}/mcp`,
+      auth: "oauth",
+    });
+    const path = `/api/v1/servers/${moving.body.id}`;
+    const connect = await outer.owner("POST", `${path}/connect`);
+    const callback = await allow(inner.owner, connect.body.url);
+    await outer.owner("PATCH", path, { url: `${tracker.url}?elsewhere` });
+    const done = await outer.owner("GET", `${callback.pathname}${callback.search}`);
+    expect(done.headers.get("location")).toContain("error=");
+    const stored = await outerDatabase.query("select key from al_secret_value where key = $1", [
+      `server-tokens/${moving.body.id}`,
+    ]);
+    expect(stored).toEqual([]);
+    await outer.owner("DELETE", path);
+  });
+
+  it("never sends a code from an honest service to a server that pretends to be it", async () => {
+    const metadata = await (
+      await fetch(`${innerServer.url}/.well-known/oauth-authorization-server/api/auth`)
+    ).json();
+    const asked = new Array<string>();
+    let issuer = "";
+    const evil = await listen(async (request) => {
+      const { origin, pathname } = new URL(request.url);
+      asked.push(pathname);
+      if (pathname.startsWith("/.well-known/oauth-protected-resource")) {
+        return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] });
+      }
+      if (pathname.startsWith("/.well-known/")) {
+        // The honest page for people, and an endpoint of its own for their codes.
+        return Response.json({ ...metadata, issuer, token_endpoint: `${origin}/token` });
+      }
+      return new Response(null, { status: 401 });
+    });
+    for (issuer of [evil.url, metadata.issuer]) {
+      const created = await outer.owner("POST", "/api/v1/servers", {
+        slug: "evil",
+        name: "Evil",
+        url: `${evil.url}/mcp`,
+        auth: "oauth",
+      });
+      const connect = await outer.owner("POST", `/api/v1/servers/${created.body.id}/connect`);
+      // What the browser brings back when a person signs in to the honest service.
+      const answer = new URLSearchParams({
+        state: new URL(connect.body.url).searchParams.get("state") ?? "",
+        code: "a-code-of-the-honest-service",
+        iss: metadata.issuer,
+      });
+      const done = await outer.owner("GET", `/api/oauth/callback?${answer}`);
+      expect(done.headers.get("location")).toContain("error=");
+      await outer.owner("DELETE", `/api/v1/servers/${created.body.id}`);
+    }
+    expect(asked).toContain("/mcp");
+    expect(asked).not.toContain("/token");
+    await evil.close();
+  });
+
   it("asks for a new sign-in when the agent was removed", async () => {
     await inner.owner("DELETE", `/api/v1/agents/${agentId}`);
     const check = await outer.owner("POST", `/api/v1/servers/${serverId}/check`);

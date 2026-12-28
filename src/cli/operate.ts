@@ -18,48 +18,25 @@ import { SqlClient } from "effect/sql";
 import { pglite } from "../adapters/pglite.ts";
 import { postgres } from "../adapters/postgres.ts";
 import type { Storage } from "../adapters/storage.ts";
-import { httpLayer, isLocal, servicesLayer } from "../app.ts";
+import { httpLayer, isLocal, type ResolvedOptions, servicesLayer } from "../app.ts";
 import { Auth } from "../auth/service.ts";
 import { randomToken, setupTokenFor } from "../core/keyring.ts";
 import { optionsFromEnv } from "../env.ts";
 import { migrateAll, resolveOptions } from "../index.ts";
+import { Audit, operatorActor } from "../services/audit.ts";
 import { Maintenance } from "../services/maintenance.ts";
 import { reencryptValues } from "../services/secret-values.ts";
 import { ui, uiFiles } from "../ui.ts";
+import { dataDirectory, localSecret, lockDirectory } from "./data-folder.ts";
 import { CliFailure } from "./failure.ts";
 import { portConfig } from "./server-commands.ts";
 
 const fail = (cause: unknown) =>
-  new CliFailure({ message: cause instanceof Error ? cause.message : String(cause) });
+  cause instanceof CliFailure
+    ? cause
+    : new CliFailure({ message: cause instanceof Error ? cause.message : String(cause) });
 
-/** The local folder with the database and the key, for servers without `DATABASE_URL`. */
-const dataDirectory = Effect.gen(function* () {
-  const path = yield* Path.Path;
-  const home = yield* Config.String("HOME").pipe(Config.orElse(() => Config.String("USERPROFILE")));
-  return yield* Config.String("ACCESS_LAYER_DATA_DIR").pipe(
-    Config.withDefault(path.join(home, ".access-layer")),
-  );
-});
-
-/** Creates the key of a local server once. The database cannot be read without it. */
-const localSecret = Effect.fn("cli.local_secret")(function* (directory: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const file = path.join(directory, "secret");
-  if (yield* fs.exists(file)) return (yield* fs.readFileString(file)).trim();
-  if (yield* fs.exists(path.join(directory, "db"))) {
-    return yield* new CliFailure({
-      message: `${file} is missing, and the database in ${directory} needs it. Restore it or set ACCESS_LAYER_SECRET.`,
-    });
-  }
-  yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
-  const secret = randomToken();
-  yield* fs.writeFileString(file, secret, { mode: 0o600, flag: "wx" });
-  yield* Console.error(`Created the encryption key ${file}. Back it up with the database.`);
-  return secret;
-});
-
-/** The options that every operator command shares, from the environment. */
+/** The options that every operator command shares, and the folder of a local database. */
 const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
   const env = process.env;
   const databaseUrl = env["DATABASE_URL"];
@@ -75,24 +52,34 @@ const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
         }),
       catch: fail,
     });
-  if (databaseUrl) return yield* read(undefined, postgres({ url: databaseUrl }));
+  if (databaseUrl) {
+    return {
+      options: yield* read(undefined, postgres({ url: databaseUrl })),
+      lock: Effect.void,
+    };
+  }
   const path = yield* Path.Path;
   const directory = yield* dataDirectory;
   const secret = env["ACCESS_LAYER_SECRET"] || (yield* localSecret(directory));
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
-  return yield* read(secret, pglite({ dataDir: path.join(directory, "db") }));
+  return {
+    options: yield* read(secret, pglite({ dataDir: path.join(directory, "db") })),
+    lock: lockDirectory(directory),
+  };
 }, Effect.mapError(fail));
 
 /** Runs an operator command against the configured database. */
 const withServices = Effect.fn("cli.with_services")(function* <A, E>(
   use: Effect.Effect<A, E, Layer.Success<ReturnType<typeof servicesLayer>>>,
 ) {
-  const options = yield* loadOptions(yield* portConfig);
-  return yield* use.pipe(Effect.provide(servicesLayer(options)));
+  const { options, lock } = yield* loadOptions(yield* portConfig);
+  return yield* Effect.andThen(lock, use.pipe(Effect.provide(servicesLayer(options)))).pipe(
+    Effect.scoped,
+  );
 }, Effect.mapError(fail));
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 /** What a proxy in front does on other hosts: the client address, and only our own host name. */
 const guard =
@@ -122,7 +109,9 @@ export const serve = Effect.fn("cli.serve")(function* ({
   readonly port: number;
   readonly host: string;
 }) {
-  const options = yield* loadOptions(port);
+  const { options: loaded, lock } = yield* loadOptions(port);
+  // Other machines can reach the setup page when the server listens for them.
+  const options = { ...loaded, exposed: loaded.exposed || !LOOPBACK.has(host) };
   const local = isLocal(options.baseUrl);
   const trustProxy = yield* Config.Boolean("ACCESS_LAYER_TRUST_PROXY").pipe(
     Config.withDefault(false),
@@ -136,7 +125,7 @@ export const serve = Effect.fn("cli.serve")(function* ({
       NodeHttpServer.layer(createServer, { port, host, gracefulShutdownTimeout: "10 seconds" }),
     ),
   );
-  return yield* Effect.gen(function* () {
+  const start = Effect.gen(function* () {
     yield* migrateAll;
     const maintenance = yield* Maintenance;
     yield* maintenance.run.pipe(
@@ -144,21 +133,29 @@ export const serve = Effect.fn("cli.serve")(function* ({
       Effect.repeat(Schedule.spaced(Duration.minutes(5))),
       Effect.forkScoped,
     );
-    yield* Layer.build(server);
+    yield* Layer.build(server).pipe(
+      Effect.catchTag("ServeError", ({ cause }) => Effect.fail(listenFailure(cause, port))),
+    );
     yield* Console.log(`access-layer is ready: ${options.baseUrl}`);
     const { needsSetup } = yield* Auth;
     if (yield* needsSetup) yield* Console.log(`Set it up: ${yield* setupLink(options)}`);
     return yield* Effect.never;
-  }).pipe(Effect.provide(servicesLayer(options)), Effect.scoped, Effect.mapError(fail));
+  }).pipe(Effect.provide(servicesLayer(options)));
+  return yield* Effect.andThen(lock, start).pipe(Effect.scoped, Effect.mapError(fail));
 });
 
-const setupLink = ({ baseUrl, secret }: { readonly baseUrl: string; readonly secret: string }) =>
-  isLocal(baseUrl)
-    ? Effect.succeed(`${baseUrl}/setup`)
-    : Effect.map(
+const listenFailure = (cause: unknown, port: number) =>
+  cause instanceof Error && "code" in cause && cause.code === "EADDRINUSE"
+    ? new CliFailure({ message: `Port ${port} is in use. Choose another one with --port.` })
+    : fail(cause);
+
+const setupLink = ({ baseUrl, secret, exposed }: ResolvedOptions) =>
+  exposed
+    ? Effect.map(
         Effect.promise(() => setupTokenFor(secret)),
         (token) => `${baseUrl}/setup?token=${token}`,
-      );
+      )
+    : Effect.succeed(`${baseUrl}/setup`);
 
 export const migrate = Effect.fn("cli.migrate")(function* () {
   yield* withServices(migrateAll);
@@ -166,11 +163,12 @@ export const migrate = Effect.fn("cli.migrate")(function* () {
 });
 
 export const printSetupLink = Effect.fn("cli.setup_link")(function* () {
-  const options = yield* loadOptions(yield* portConfig);
+  const { options } = yield* loadOptions(yield* portConfig);
   const needsSetup = yield* withServices(Effect.flatMap(Auth, (auth) => auth.needsSetup));
   yield* Console.log(
     needsSetup
-      ? yield* setupLink(options)
+      ? // The server can listen on another address than this command knows.
+        yield* setupLink({ ...options, exposed: true })
       : `The first owner exists. Sign in on ${options.baseUrl}`,
   );
 });
@@ -183,11 +181,24 @@ export const rotateKey = Effect.fn("cli.rotate_key")(function* () {
   const changed = yield* withServices(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const audit = yield* Audit;
       const count = yield* reencryptValues();
       // Encrypted with the earlier secret and created again on demand.
       yield* sql`delete from jwks`;
       yield* sql`delete from al_oauth_flow`;
       yield* sql`delete from al_execution`;
+      const organizations = yield* sql<{ id: string }>`select id from organization`;
+      yield* Effect.forEach(
+        organizations,
+        ({ id }) =>
+          audit.record({
+            organizationId: id,
+            actor: operatorActor,
+            action: "key.rotate",
+            target: "ACCESS_LAYER_SECRET",
+          }),
+        { discard: true },
+      );
       return count;
     }),
   );

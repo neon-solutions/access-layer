@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql";
 import { InvalidRequest, NotFound, type Unavailable, UpstreamError } from "../api/errors.ts";
 import { Settings } from "../config.ts";
 import { hash, Keyring, randomToken } from "../core/keyring.ts";
+import { redactValues } from "../core/references.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Secrets } from "../services/secrets.ts";
 import { SecretValues, serverTokensKey } from "../services/secret-values.ts";
@@ -15,6 +16,7 @@ const FLOW_MINUTES = 15;
 /** A refresh starts this long before the token expires. */
 const REFRESH_MARGIN_MS = 60_000;
 const REFRESH_LOCK_MS = 30_000;
+const REFRESH_POLL_MS = 500;
 
 export const CLIENT_METADATA_PATH = "/oauth/client-metadata.json";
 export const CALLBACK_PATH = "/api/oauth/callback";
@@ -33,6 +35,7 @@ const ClientAuth = Schema.Literals(["none", "client_secret_basic", "client_secre
 type ClientAuth = typeof ClientAuth.Type;
 
 const Flow = Schema.Struct({
+  serverUrl: Schema.String,
   verifier: Schema.String,
   tokenEndpoint: Schema.String,
   issuer: Schema.String,
@@ -168,7 +171,12 @@ export class ServerOAuth extends Context.Service<
         const error = yield* decodeJson(TokenError, response.body).pipe(Effect.option);
         const reason =
           error._tag === "Some"
-            ? (error.value.error_description ?? error.value.error)
+            ? redactValues(error.value.error_description ?? error.value.error, [
+                ...["refresh_token", "code", "code_verifier"].flatMap(
+                  (name) => input.params[name] ?? [],
+                ),
+                ...(input.clientSecret === undefined ? [] : [input.clientSecret]),
+              ])
             : `status ${response.status}`;
         if (error._tag === "Some" && error.value.error === "invalid_grant") {
           return yield* new SignInRequired({ message: `${host} ended the sign-in: ${reason}` });
@@ -237,28 +245,20 @@ export class ServerOAuth extends Context.Service<
       server: { id: string; org_id: string },
       stale: string,
     ) {
+      const unlock = sql`update al_server_oauth set refresh_lock_until = null
+        where server_id = ${server.id}`.pipe(Effect.ignore);
       // Refresh tokens often work once, so only one instance may use one at a time.
-      for (let attempt = 0; attempt < 20; attempt++) {
+      const attempt = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const locked = yield* sql`update al_server_oauth
           set refresh_lock_until = ${new Date(now + REFRESH_LOCK_MS)}
           where server_id = ${server.id}
             and (refresh_lock_until is null or refresh_lock_until < ${new Date(now)})
           returning server_id`.pipe(orUnavailable("Locking the sign-in"));
-        const { row, tokens } = yield* load(server);
-        const fresh = tokens.accessToken !== stale;
-        const unlock = sql`update al_server_oauth set refresh_lock_until = null
-          where server_id = ${server.id}`.pipe(Effect.ignore);
-        if (locked.length === 0) {
-          if (fresh) return tokens.accessToken;
-          yield* Effect.sleep("500 millis");
-          continue;
-        }
-        if (fresh) {
-          yield* unlock;
-          return tokens.accessToken;
-        }
-        return yield* Effect.gen(function* () {
+        const exchange = Effect.gen(function* () {
+          const { row, tokens } = yield* load(server);
+          if (tokens.accessToken !== stale) return tokens.accessToken;
+          if (locked.length === 0) return undefined;
           if (tokens.refreshToken === undefined) {
             return yield* new SignInRequired({
               message: "The sign-in expired, and the server gave no refresh token",
@@ -286,8 +286,15 @@ export class ServerOAuth extends Context.Service<
             set expires_at = ${expiry(now, response.expires_in)}, updated_at = now()
             where server_id = ${server.id}`.pipe(orUnavailable("Saving the sign-in"));
           return response.access_token;
-          // Finishing the exchange matters more than a caller that went away.
-        }).pipe(Effect.ensuring(unlock), Effect.uninterruptible);
+        });
+        return yield* locked.length === 0 ? exchange : Effect.ensuring(exchange, unlock);
+        // Finishing the exchange matters more than a caller that went away.
+      }).pipe(Effect.uninterruptible);
+      // A crashed instance leaves its lock behind, so waiting has to take longer than the lock.
+      for (let waited = 0; waited <= REFRESH_LOCK_MS + REFRESH_POLL_MS; waited += REFRESH_POLL_MS) {
+        const token = yield* attempt;
+        if (token !== undefined) return token;
+        yield* Effect.sleep(REFRESH_POLL_MS);
       }
       return yield* new UpstreamError({
         message: "Another refresh of this sign-in takes too long",
@@ -336,6 +343,7 @@ export class ServerOAuth extends Context.Service<
         const verifier = randomToken(48);
         const scope = server.oauth.scope ?? found.scope;
         const flow: typeof Flow.Type = {
+          serverUrl: server.url,
           verifier,
           tokenEndpoint: found.server.token_endpoint,
           issuer: found.server.issuer,
@@ -419,12 +427,22 @@ export class ServerOAuth extends Context.Service<
           ),
         );
         const server = { id: row.server_id, org_id: row.org_id };
-        yield* save(server, {
-          accessToken: response.access_token,
-          ...(response.refresh_token === undefined ? {} : { refreshToken: response.refresh_token }),
-          ...(flow.clientSecret === undefined ? {} : { clientSecret: flow.clientSecret }),
-        });
-        yield* sql`insert into al_server_oauth
+        const saveSignIn = Effect.gen(function* () {
+          // The lock keeps the URL as it is until the tokens for it are saved.
+          const [current] = yield* sql<{
+            url: string;
+            auth: string;
+          }>`select url, auth from al_server
+          where id = ${server.id} for update`;
+          if (current?.url !== flow.serverUrl || current.auth !== "oauth") return false;
+          yield* save(server, {
+            accessToken: response.access_token,
+            ...(response.refresh_token === undefined
+              ? {}
+              : { refreshToken: response.refresh_token }),
+            ...(flow.clientSecret === undefined ? {} : { clientSecret: flow.clientSecret }),
+          });
+          yield* sql`insert into al_server_oauth
           (server_id, org_id, token_endpoint, client_id, client_auth, resource, scope, expires_at,
             refreshable, connected_by)
           values (${server.id}, ${server.org_id}, ${flow.tokenEndpoint}, ${flow.clientId},
@@ -436,9 +454,18 @@ export class ServerOAuth extends Context.Service<
             client_auth = excluded.client_auth, resource = excluded.resource,
             scope = excluded.scope, expires_at = excluded.expires_at,
             refreshable = excluded.refreshable, connected_by = excluded.connected_by,
-            refresh_lock_until = null, updated_at = now()`.pipe(
+            refresh_lock_until = null, updated_at = now()`;
+          return true;
+        });
+        const saved = yield* saveSignIn.pipe(
+          sql.withTransaction,
           orUnavailable("Saving the sign-in"),
         );
+        if (!saved) {
+          return yield* new InvalidRequest({
+            message: "Somebody changed this server during the sign-in. Start the sign-in again.",
+          });
+        }
         return { serverId: server.id, organizationId: server.org_id };
       }),
       accessToken: Effect.fn("oauth.access_token")(function* ({ server, refused }) {

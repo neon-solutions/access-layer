@@ -146,7 +146,9 @@ export class Agents extends Context.Service<
         readonly actor: Actor;
       },
     ) => Effect.Effect<Agent, NotFound | Unavailable>;
-    readonly rejectClaim: (input: ClaimKey) => Effect.Effect<void, NotFound | Unavailable>;
+    readonly rejectClaim: (
+      input: ClaimKey & { readonly organizationId: string; readonly actor: Actor },
+    ) => Effect.Effect<void, NotFound | Unavailable>;
   }
 >()("access-layer/Agents") {
   static readonly make = Effect.gen(function* () {
@@ -434,10 +436,16 @@ export class Agents extends Context.Service<
             where id = ${input.agentId} and status = 'pending'`),
           Effect.andThen(sql`update "agentCapabilityGrant" set status = 'denied', "updatedAt" = now()
             where "agentId" = ${input.agentId} and status = 'pending'`),
-          sql.withTransaction,
           orUnavailable("Saving the answer"),
         );
-      }),
+        yield* audit.record({
+          organizationId: input.organizationId,
+          actor: input.actor,
+          action: "agent.reject",
+          target: row.name,
+          detail: { agentId: input.agentId, host: row.host_name },
+        });
+      }, audit.together),
     });
   });
 

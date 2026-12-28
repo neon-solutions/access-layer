@@ -49,6 +49,8 @@ export interface ResolvedOptions {
   readonly socialProviders: BetterAuthOptions["socialProviders"];
   readonly allowPrivateNetwork: boolean;
   readonly logArguments: boolean;
+  /** Whether other machines may reach the server before its setup. */
+  readonly exposed: boolean;
 }
 
 /** Whether only this machine reaches the server. */
@@ -69,7 +71,7 @@ export const servicesLayer = (options: ResolvedOptions) => {
         (setupToken) => ({
           baseUrl: options.baseUrl,
           signups: options.signups,
-          setupToken: isLocal(options.baseUrl) ? undefined : setupToken,
+          setupToken: options.exposed ? setupToken : undefined,
           logArguments: options.logArguments,
         }),
       ),

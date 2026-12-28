@@ -1,9 +1,9 @@
-import { Clock, Context, Effect, Layer, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 
 import type { AuditEntry } from "../api/schema.ts";
 import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
-import { canonicalJson } from "../core/json.ts";
+import { canonicalJson, mapStrings } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
 import { jsonb, orUnavailable } from "../db/helpers.ts";
 import { Unavailable } from "../api/errors.ts";
@@ -19,6 +19,9 @@ export interface Actor {
 }
 
 export const systemActor: Actor = { type: "system", id: null, name: "access-layer" };
+
+/** Somebody with access to the server and its database. */
+export const operatorActor: Actor = { type: "system", id: null, name: "Operator" };
 
 export interface AuditInput {
   readonly organizationId: string;
@@ -78,6 +81,11 @@ export interface AuditVerification {
 }
 
 const VERIFY_PAGE = 1000;
+/** Entries of one organization wait for each other. Waiting ones must not take every connection. */
+const CONCURRENT_WRITES = 3;
+
+/** Postgres stores neither NUL nor half of a surrogate pair. */
+const storable = (text: string) => text.toWellFormed().replaceAll("\u0000", "\uFFFD");
 
 /** The entries of an open transaction. The sinks get them after the commit. */
 const Uncommitted = Context.Reference<Array<AuditEvent> | undefined>(
@@ -111,16 +119,19 @@ export class Audit extends Context.Service<
   static readonly make = (options: { readonly sinks: ReadonlyArray<AuditSink> }) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const turn = yield* Semaphore.make(CONCURRENT_WRITES);
 
       const append = Effect.fn("audit.append")(function* (input: AuditInput) {
         const org = input.organizationId;
-        yield* sql`insert into al_audit_head (org_id, seq, hash) values (${org}, 0, '')
-          on conflict (org_id) do nothing`;
-        const [head] = yield* sql<{ seq: number; hash: string }>`
-          select seq, hash from al_audit_head where org_id = ${org} for update`;
+        // The update without a change locks the row until the transaction ends.
+        const [head] = yield* sql<{ seq: number; hash: string }>`insert into al_audit_head
+          (org_id, seq, hash) values (${org}, 0, '')
+          on conflict (org_id) do update set org_id = excluded.org_id returning seq, hash`;
         const at = new Date(yield* Clock.currentTimeMillis);
         // A round trip through JSON gives the exact value that the database returns later.
-        const detail: Record<string, unknown> = JSON.parse(JSON.stringify(input.detail ?? {}));
+        const detail: Record<string, unknown> = JSON.parse(
+          JSON.stringify(mapStrings(input.detail ?? {}, storable)),
+        );
         const event = {
           organizationId: org,
           seq: Number(head?.seq ?? 0) + 1,
@@ -134,13 +145,12 @@ export class Audit extends Context.Service<
           detail,
         };
         const entryHash = yield* chainHash(head?.hash ?? "", event);
-        yield* sql`insert into al_audit
+        yield* sql`with entry as (insert into al_audit
           (org_id, seq, at, actor_type, actor_id, actor_name, action, target, outcome, detail, hash)
           values (${org}, ${event.seq}, ${at}, ${event.actorType}, ${event.actorId},
             ${event.actorName}, ${event.action}, ${event.target}, ${event.outcome},
-            ${jsonb(sql, event.detail)}, ${entryHash})`;
-        yield* sql`update al_audit_head set seq = ${event.seq}, hash = ${entryHash}
-          where org_id = ${org}`;
+            ${jsonb(sql, event.detail)}, ${entryHash}))
+          update al_audit_head set seq = ${event.seq}, hash = ${entryHash} where org_id = ${org}`;
         return { ...event, hash: entryHash } satisfies AuditEvent;
       }, sql.withTransaction);
 
@@ -170,26 +180,34 @@ export class Audit extends Context.Service<
 
       return Audit.of({
         record: Effect.fn("audit.record")(function* (input) {
-          const event = yield* append(input).pipe(orUnavailable("Writing the audit log"));
+          const entry = append(input).pipe(orUnavailable("Writing the audit log"));
           const uncommitted = yield* Uncommitted;
-          if (uncommitted) uncommitted.push(event);
-          else yield* send([event]);
-        }),
-        together: Effect.fn("audit.together")(function* <A, E, R>(change: Effect.Effect<A, E, R>) {
-          const events: Array<AuditEvent> = [];
-          const result = yield* change.pipe(
-            Effect.provideService(Uncommitted, events),
-            Effect.mapError((error) => new ChangeFailed(error)),
-            sql.withTransaction,
-            Effect.catch((error): Effect.Effect<never, E | Unavailable> =>
-              error instanceof ChangeFailed
-                ? Effect.fail(error.error)
-                : Effect.fail(error).pipe(orUnavailable("Saving the change")),
-            ),
-          );
-          yield* send(events);
-          return result;
-        }),
+          if (uncommitted) uncommitted.push(yield* entry);
+          else
+            yield* turn
+              .withPermits(1)(entry)
+              .pipe(Effect.flatMap((event) => send([event])));
+          // A caller that goes away must not keep a committed entry from the sinks.
+        }, Effect.uninterruptible),
+        together: Effect.fn("audit.together")(<A, E, R>(change: Effect.Effect<A, E, R>) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const events: Array<AuditEvent> = [];
+              const result = yield* restore(change).pipe(
+                Effect.provideService(Uncommitted, events),
+                Effect.mapError((error) => new ChangeFailed(error)),
+                sql.withTransaction,
+                Effect.catch((error): Effect.Effect<never, E | Unavailable> =>
+                  error instanceof ChangeFailed
+                    ? Effect.fail(error.error)
+                    : Effect.fail(error).pipe(orUnavailable("Saving the change")),
+                ),
+              );
+              yield* send(events);
+              return result;
+            }),
+          ),
+        ),
         list: Effect.fn("audit.list")(function* (filter) {
           const rows = yield* sql<AuditRow>`select * from al_audit where ${sql.and([
             sql`org_id = ${filter.organizationId}`,

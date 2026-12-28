@@ -35,17 +35,29 @@ const satisfies = (constraint: ConstraintValue, actual: unknown) => {
   return true;
 };
 
-/** The arguments that break a constraint. */
+/** Such as `repo: one of "acme/api", "acme/web"`, for the message to the agent. */
+export const describeConstraint = (argument: string, constraint: ConstraintValue) => {
+  if (typeof constraint !== "object") return `${argument}: ${JSON.stringify(constraint)}`;
+  const list = (values: ReadonlyArray<unknown>) =>
+    values.map((value) => JSON.stringify(value)).join(", ");
+  const rules = [
+    ...(constraint.eq === undefined ? [] : [JSON.stringify(constraint.eq)]),
+    ...(constraint.in ? [`one of ${list(constraint.in)}`] : []),
+    ...(constraint.not_in ? [`none of ${list(constraint.not_in)}`] : []),
+    ...(constraint.min === undefined ? [] : [`at least ${constraint.min}`]),
+    ...(constraint.max === undefined ? [] : [`at most ${constraint.max}`]),
+  ];
+  return `${argument}: ${rules.join(" and ")}`;
+};
+
+/** The constraints that these arguments break. */
 export const violations = (
   constraints: Constraints | null,
   args: Readonly<Record<string, unknown>>,
 ) =>
-  Object.entries(constraints ?? {})
-    .filter(
-      ([key, constraint]) =>
-        !satisfies(constraint, Object.hasOwn(args, key) ? args[key] : undefined),
-    )
-    .map(([key]) => key);
+  Object.entries(constraints ?? {}).filter(
+    ([key, constraint]) => !satisfies(constraint, Object.hasOwn(args, key) ? args[key] : undefined),
+  );
 
 export interface GrantRule {
   readonly id: string;
@@ -57,7 +69,7 @@ export interface GrantRule {
 
 export type Decision =
   | { readonly allowed: true; readonly grant: GrantRule }
-  | { readonly allowed: false; readonly violated: ReadonlyArray<string> };
+  | { readonly allowed: false; readonly violated: ReturnType<typeof violations> };
 
 /**
  * Decides one call. Everything that no grant covers is denied. The most specific grant replaces

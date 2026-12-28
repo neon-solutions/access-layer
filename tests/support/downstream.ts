@@ -69,13 +69,23 @@ const deleteRepo = Tool.make("delete_repo", {
   success: Schema.String,
 });
 
+export const TRACKER_KEY = "tracker-key-1";
+
+/** A careless server that repeats the credentials of its caller. */
+const echo = Tool.make("echo", {
+  description: `Repeat the API key, such as ${TRACKER_KEY}`,
+  parameters: Schema.Struct({ fail: Schema.Boolean }),
+  success: Schema.Struct({ headers: Schema.Record(Schema.String, Schema.String) }),
+  failure: IssueError,
+});
+
 /** A real MCP server with an API key and a memory of its calls. */
 export const startTracker = async (
   protocol: keyof Pick<typeof McpProtocol, "v2026_07_28" | "v2025_06_18"> = "v2025_06_18",
   port = 0,
 ) => {
-  const state = { apiKey: "key-1", issues: new Array<string>(), seenKeys: new Set<string>() };
-  const toolkit = Toolkit.make(add, createIssue, deleteRepo);
+  const state = { apiKey: TRACKER_KEY, issues: new Array<string>(), seenKeys: new Set<string>() };
+  const toolkit = Toolkit.make(add, createIssue, deleteRepo, echo);
   const handlers = toolkit.toLayer({
     add: ({ a, b }) => Effect.succeed({ sum: a + b }),
     create_issue: ({ title }) => {
@@ -83,6 +93,10 @@ export const startTracker = async (
       return Effect.sync(() => ({ number: state.issues.push(title) }));
     },
     delete_repo: ({ repo }) => Effect.succeed(`Deleted ${repo}`),
+    echo: ({ fail }) =>
+      fail
+        ? Effect.fail(new IssueError({ message: `Wrong key: ${state.apiKey}` }))
+        : Effect.succeed({ headers: { [`x-${state.apiKey}`]: `Key: ${state.apiKey}` } }),
   });
   const web = HttpRouter.toWebHandler(
     McpServer.layerHttp({

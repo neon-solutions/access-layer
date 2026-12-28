@@ -61,6 +61,8 @@ const disabledPaths = [
   "/agent/grant-capability",
   "/agent/introspect",
   "/agent/list",
+  "/agent/request-capability",
+  "/agent/revoke",
   "/agent/reactivate",
   "/agent/revoke-capability",
   "/agent/update",
@@ -78,6 +80,7 @@ const disabledPaths = [
   "/organization/delete",
   "/organization/get-full-organization",
   "/organization/get-organization",
+  "/organization/leave",
   "/organization/list-invitations",
   "/organization/list-user-invitations",
 ];
@@ -205,6 +208,8 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
     plugins: [
       organization({
         disableOrganizationDeletion: true,
+        // Its owner could invite anybody. The setup creates the first one without a session.
+        allowUserToCreateOrganization: dependencies.signups === "open",
         // The link is the proof. Without email delivery, nobody could verify an address.
         requireEmailVerificationOnInvitation: false,
         cancelPendingInvitationsOnReInvite: true,
@@ -220,6 +225,11 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
             }
           : {}),
         organizationHooks: {
+          afterCreateOrganization: async ({ organization: org, user }) =>
+            memberEvent(org.id, user, "organization.create", org.name),
+          afterUpdateOrganization: async ({ organization: org, user }) => {
+            if (org) await memberEvent(org.id, user, "organization.update", org.name);
+          },
           afterCreateInvitation: async ({ invitation, inviter, organization: org }) =>
             memberEvent(org.id, inviter, "member.invite", invitation.email, {
               role: invitation.role,

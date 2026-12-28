@@ -106,7 +106,9 @@ export const agentsHandlers = HttpApiBuilder.group(
       decideClaim: Effect.fn("http.decide_claim")(function* ({ params, payload }) {
         const { organizationId, userId, actor } = yield* member;
         const claim = { agentId: params.agentId, code: payload.code };
-        if (payload.decision === "deny") return yield* agents.rejectClaim(claim);
+        if (payload.decision === "deny") {
+          return yield* agents.rejectClaim({ ...claim, organizationId, actor });
+        }
         yield* agents.acceptClaim({ ...claim, name: payload.name, organizationId, userId, actor });
       }),
       chooseForClient: Effect.fn("http.choose_agent")(function* ({ payload }) {

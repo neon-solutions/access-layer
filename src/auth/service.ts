@@ -18,10 +18,11 @@ import { Settings } from "../config.ts";
 import { randomToken } from "../core/keyring.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { type AgentIdentity, Agents, TOKEN_PREFIX } from "../services/agents.ts";
-import { Audit, systemActor } from "../services/audit.ts";
+import { Audit, operatorActor, systemActor } from "../services/audit.ts";
 import { readRole } from "../services/team.ts";
 import { createAuth } from "./auth.ts";
 import { sqlClientDialect } from "./dialect.ts";
+import { screenAuthRequest } from "./screen.ts";
 
 export interface Viewer {
   readonly userId: string;
@@ -62,7 +63,7 @@ class AuthFailed extends Schema.TaggedError<AuthFailed>()("AuthFailed", {
 export class Auth extends Context.Service<
   Auth,
   {
-    readonly handle: (request: Request) => Effect.Effect<Response, Unavailable>;
+    readonly handle: (request: Request) => Effect.Effect<Response, InvalidRequest | Unavailable>;
     readonly authorizationServerMetadata: (
       request: Request,
     ) => Effect.Effect<Response, Unavailable>;
@@ -200,13 +201,14 @@ export class Auth extends Context.Service<
         if (first.length === 0) {
           return yield* new Unauthorized({ message: "This signed token was used already" });
         }
-        const only = Schema.decodeUnknownOption(Schema.Array(Schema.String))(
-          claims["capabilities"],
-        );
+        // A limit that nobody understands must not disappear.
+        const only = yield* Schema.decodeUnknownEffect(
+          Schema.UndefinedOr(Schema.Array(Schema.String)),
+        )(claims["capabilities"]).pipe(Effect.mapError(() => invalid));
         return yield* agents.identify({
           agentId: session.agentId,
           userId: session.userId,
-          only: Option.getOrUndefined(only),
+          only,
         });
       });
 
@@ -216,9 +218,10 @@ export class Auth extends Context.Service<
       );
 
       return Auth.of({
-        handle: Effect.fn("auth.handle")(
-          (request: Request) => call(() => auth.handler(request)),
-          orUnavailable("Signing in"),
+        handle: Effect.fn("auth.handle")((request: Request) =>
+          screenAuthRequest(request).pipe(
+            Effect.andThen(call(() => auth.handler(request)).pipe(orUnavailable("Signing in"))),
+          ),
         ),
         authorizationServerMetadata: Effect.fn("auth.metadata")(
           (request: Request) => call(() => auth.metadata(request)),
@@ -302,12 +305,6 @@ export class Auth extends Context.Service<
             );
             yield* sql`update session set "activeOrganizationId" = ${organization.id}
               where "userId" = ${userId}`.pipe(orUnavailable("Saving the session"));
-            yield* audit.record({
-              organizationId: organization.id,
-              actor: { type: "user", id: userId, name: input.name },
-              action: "organization.create",
-              target: input.organization,
-            });
             return signedUp.headers;
           }).pipe(
             Effect.onError(() => sql`delete from al_claim where id = 'setup'`.pipe(Effect.ignore)),
@@ -334,6 +331,16 @@ export class Auth extends Context.Service<
               expiresAt: new Date(now + 60 * 60_000),
             }),
           ).pipe(orUnavailable("Creating the link"));
+          const memberships = yield* sql<{ organizationId: string }>`select "organizationId"
+            from member where "userId" = ${user.id}`.pipe(orUnavailable("Reading the user"));
+          for (const { organizationId } of memberships) {
+            yield* audit.record({
+              organizationId,
+              actor: operatorActor,
+              action: "member.reset_link",
+              target: email,
+            });
+          }
           return `${settings.baseUrl}/reset-password?token=${token}`;
         }),
         migrate: call(() => auth.migrate()).pipe(

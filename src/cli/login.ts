@@ -8,6 +8,7 @@ import { Connection } from "./connection.ts";
 import { Credentials, parseServerUrl } from "./credentials.ts";
 import { parseMinutes } from "./expiry.ts";
 import { CliFailure } from "./failure.ts";
+import { checkCapabilities } from "./names.ts";
 
 const asCliFailure = Effect.mapError(
   ({ message }: { readonly message: string }) => new CliFailure({ message }),
@@ -34,6 +35,7 @@ export const login = Command.make(
   Effect.fn("cli.login")(function* ({ url, name, request }) {
     const credentials = yield* Credentials;
     const baseUrl = yield* parseServerUrl(url);
+    yield* checkCapabilities(request);
     const registered = yield* registerAgent({
       baseUrl,
       name,
@@ -41,7 +43,9 @@ export const login = Command.make(
       capabilities: request,
     }).pipe(asCliFailure);
     const { key, expiresInSeconds, pollSeconds } = registered;
-    yield* Console.error(`Open this link and confirm:\n${registered.url}`);
+    yield* Console.error(
+      `Open this link and confirm that it shows the same code:\n${registered.url}\nCode: ${registered.code}`,
+    );
     const deadline = (yield* Clock.currentTimeMillis) + expiresInSeconds * 1000;
     while (true) {
       const status = yield* agentStatus({ baseUrl, key }).pipe(asCliFailure);
@@ -81,7 +85,7 @@ export const logout = Command.make(
 
 export const whoami = Command.make(
   "whoami",
-  { json: Flag.Boolean("json").pipe(Flag.withDefault(false)) },
+  { json: Flag.Boolean("json").pipe(Flag.withDescription("Print JSON"), Flag.withDefault(false)) },
   Effect.fn("cli.whoami")(function* ({ json }) {
     const { baseUrl, call } = yield* Connection;
     const { agent, secrets, tools } = yield* call((api) => api.access());
@@ -102,13 +106,18 @@ export const request = Command.make(
       ),
       Argument.atLeast(1),
     ),
-    reason: Flag.String("reason").pipe(Flag.withDescription("What you need it for")),
+    reason: Flag.String("reason").pipe(
+      Flag.withDescription("What you need it for. The administrator reads this. Required."),
+    ),
     for: Flag.String("for").pipe(
-      Flag.withDescription("How long you need it, such as 1h or 7d"),
+      Flag.withDescription(
+        "How long you need it, such as 1h or 7d. Without it, access stays until revoked.",
+      ),
       Flag.optional,
     ),
   },
   Effect.fn("cli.request")(function* ({ capability, reason, for: duration }) {
+    yield* checkCapabilities(capability);
     const { baseUrl, call } = yield* Connection;
     const [first = "", ...others] = capability;
     const minutes = Option.isSome(duration) ? yield* parseMinutes(duration.value) : undefined;
@@ -125,4 +134,12 @@ export const request = Command.make(
       `Asked for ${created.map((item) => item.capability).join(", ")}. An administrator can answer at ${baseUrl}/requests`,
     );
   }),
-).pipe(Command.withDescription("Ask an administrator for more access"));
+).pipe(
+  Command.withDescription("Ask an administrator for more access"),
+  Command.withExamples([
+    {
+      command:
+        'access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h',
+    },
+  ]),
+);

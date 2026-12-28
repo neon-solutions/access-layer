@@ -51,7 +51,7 @@ When a call needs approval, the answer has the status \`awaiting_approval\` with
   parameters: Schema.Struct({
     code: Schema.NonEmptyString.check(Schema.isMaxLength(100_000)).annotate({
       description:
-        "Such as `const issues = await tools.github.list_issues({ repo: 'a/b' }); return issues.length;`",
+        "Such as `const { issues } = await tools.github.list_issues({ owner: 'acme', repo: 'api' }); return issues.length;`",
     }),
   }),
   success: Schema.String,
@@ -130,11 +130,16 @@ export const accessToolkitLayer = accessToolkit.toLayer(
     return accessToolkit.of({
       search: Effect.fn("mcp.search")(function* ({ query, server, limit }) {
         const agent = yield* CurrentAgent;
-        const all = (yield* gateway.tools({ agent }).pipe(asToolError)).filter(
+        const callable = yield* gateway.tools({ agent }).pipe(asToolError);
+        if (callable.length === 0) {
+          return "You may not call any tool yet. Ask for access with request_access, or ask the user to grant it.";
+        }
+        const all = callable.filter(
           (entry) => server === undefined || entry.server.slug === server,
         );
         if (all.length === 0) {
-          return "You may not call any tool yet. Ask for access with request_access, or ask the user to grant it.";
+          const slugs = [...new Set(callable.map((entry) => entry.server.slug))];
+          return `You may not call any tool of ${server}. Your servers: ${slugs.join(", ")}.`;
         }
         if (!query && server === undefined) {
           const names = Map.groupBy(all, (entry) => entry.server);
@@ -212,7 +217,7 @@ export const accessToolkitLayer = accessToolkit.toLayer(
       list_secrets: Effect.fn("mcp.list_secrets")(function* ({ project, tag }) {
         const agent = yield* CurrentAgent;
         const now = yield* Clock.currentTimeMillis;
-        const { secrets } = yield* gateway.access({ agent }).pipe(asToolError);
+        const secrets = yield* gateway.secrets({ agent }).pipe(asToolError);
         const found = secrets.filter(
           (secret) =>
             (project === undefined || secret.project === project) &&
@@ -225,7 +230,7 @@ export const accessToolkitLayer = accessToolkit.toLayer(
         }
         const example = found.find(({ read, expired }) => read !== null && !expired);
         const usage = example
-          ? `\n\nRun a program with a secret in its environment. The value stays out of this conversation:\nnpx access-layer run --secret ${example.project}/${example.name} -- <command>\nSign in once with: npx access-layer login ${settings.baseUrl}`
+          ? `\n\nRun a program with a secret in its environment. The value stays out of this conversation:\nnpx access-layer run --secret ${example.project}/${example.name} -- <command>\nThe command line is an agent with its own access. A person confirms it once:\nnpx access-layer login ${settings.baseUrl} --request 'secrets.read.${example.project}.${example.name}'`
           : "";
         return `${found.map((secret) => describeSecret(secret, now)).join("\n")}${usage}`;
       }),

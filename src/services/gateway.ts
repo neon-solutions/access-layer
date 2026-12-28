@@ -5,7 +5,7 @@ import {
   Conflict,
   Forbidden,
   type InvalidRequest,
-  NotFound,
+  type NotFound,
   type SecretExpired,
   type Unavailable,
   UpstreamError,
@@ -15,12 +15,13 @@ import { Settings } from "../config.ts";
 import {
   covers,
   decide,
+  describeConstraint,
   type GrantRule,
   secretCapability,
   toolCapability,
 } from "../core/capability.ts";
-import { canonicalJson, truncate } from "../core/json.ts";
-import { secretPath } from "../core/references.ts";
+import { canonicalJson, mapStrings, truncate } from "../core/json.ts";
+import { redactValues, secretPath } from "../core/references.ts";
 import { Connections, type ToolFailed } from "../downstream/connections.ts";
 import type { ServerRow, StoredTool } from "../downstream/server-row.ts";
 import { agentActor, type AgentIdentity } from "./agents.ts";
@@ -65,6 +66,10 @@ export class Gateway extends Context.Service<
     readonly tools: (input: {
       readonly agent: AgentIdentity;
     }) => Effect.Effect<ReadonlyArray<ToolAccess>, Unavailable>;
+    /** The secrets that an agent may read or write, without values. */
+    readonly secrets: (input: {
+      readonly agent: AgentIdentity;
+    }) => Effect.Effect<AgentAccess["secrets"], Unavailable>;
     readonly access: (input: {
       readonly agent: AgentIdentity;
     }) => Effect.Effect<AgentAccess, Unavailable>;
@@ -122,13 +127,13 @@ export class Gateway extends Context.Service<
       return matching.allowed ? matching.grant.approval : null;
     };
 
-    const authorize = Effect.fn("gateway.authorize")(function* (
+    const authorize: (
       input: CallOptions & {
         readonly agent: AgentIdentity;
         readonly capability: string;
         readonly arguments: Args;
       },
-    ) {
+    ) => Effect.Effect<GrantRule, Refusal> = Effect.fn("gateway.authorize")(function* (input) {
       const { agent, capability } = input;
       const check = yield* rulesFor(agent);
       const decision = check(capability, input.arguments);
@@ -139,13 +144,16 @@ export class Gateway extends Context.Service<
           action: capability.startsWith("tools.") ? "tool.call" : "secret.access",
           target: capability,
           outcome: "denied",
-          detail: decision.violated.length > 0 ? { violated: decision.violated } : {},
+          detail:
+            decision.violated.length > 0
+              ? { violated: decision.violated.map(([argument]) => argument) }
+              : {},
         });
         // The same words for a tool that does not exist, so nobody can probe for names.
         return yield* new Forbidden({
           message:
             decision.violated.length > 0
-              ? `The grant for ${capability} does not allow this value of ${decision.violated.join(", ")}`
+              ? `The grant for ${capability} allows only ${decision.violated.map(([argument, constraint]) => describeConstraint(argument, constraint)).join("; ")}`
               : `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`,
         });
       }
@@ -163,10 +171,8 @@ export class Gateway extends Context.Service<
       const status = input.waitMs
         ? yield* approvals.wait({ approvalId: first.approvalId, milliseconds: input.waitMs })
         : "pending";
-      if (status !== "pending") {
-        const second = yield* approvals.check(call);
-        if (second.approved) return grant;
-      }
+      // The grant can be gone after the wait, and a used approval needs a new one.
+      if (status !== "pending") return yield* authorize({ ...input, waitMs: undefined });
       return yield* new ApprovalPending({
         message: `${capability} needs approval. Somebody can answer at ${settings.baseUrl}/approvals/${first.approvalId}`,
         approvalId: first.approvalId,
@@ -188,35 +194,41 @@ export class Gateway extends Context.Service<
     const isExpired = (expiresAt: string | null, now: number) =>
       expiresAt !== null && Date.parse(expiresAt) <= now;
 
+    const secretsFor: Gateway["Service"]["secrets"] = Effect.fn("gateway.secrets")(function* ({
+      agent,
+    }) {
+      const rules = yield* grants.active({ agentId: agent.agentId });
+      const all = yield* secrets.list({ organizationId: agent.organizationId });
+      const now = yield* Clock.currentTimeMillis;
+      return all.flatMap((secret) => {
+        const mode = (access: "read" | "write") =>
+          approvalFor(rules, secretCapability(access, secret.project, secret.name), agent.only);
+        const read = mode("read");
+        const write = mode("write");
+        if (read === null && write === null) return [];
+        return [
+          {
+            project: secret.project,
+            name: secret.name,
+            note: secret.note,
+            tags: secret.tags,
+            expiresAt: secret.expiresAt,
+            expired: isExpired(secret.expiresAt, now),
+            read,
+            write,
+          },
+        ];
+      });
+    });
+
     return Gateway.of({
       tools,
+      secrets: secretsFor,
       access: Effect.fn("gateway.access")(function* ({ agent }) {
-        const rules = yield* grants.active({ agentId: agent.agentId });
-        const all = yield* secrets.list({ organizationId: agent.organizationId });
-        const now = yield* Clock.currentTimeMillis;
-        const visible = all.flatMap((secret) => {
-          const mode = (access: "read" | "write") =>
-            approvalFor(rules, secretCapability(access, secret.project, secret.name), agent.only);
-          const read = mode("read");
-          const write = mode("write");
-          if (read === null && write === null) return [];
-          return [
-            {
-              project: secret.project,
-              name: secret.name,
-              note: secret.note,
-              tags: secret.tags,
-              expiresAt: secret.expiresAt,
-              expired: isExpired(secret.expiresAt, now),
-              read,
-              write,
-            },
-          ];
-        });
         const callable = yield* tools({ agent });
         return {
           agent: { id: agent.agentId, name: agent.name, organization: agent.organization },
-          secrets: visible,
+          secrets: yield* secretsFor({ agent }),
           tools: callable.map(({ server, tool, approval }) => ({
             server: server.slug,
             name: tool.name,
@@ -236,13 +248,15 @@ export class Gateway extends Context.Service<
           callRef: input.callRef,
           waitMs: input.waitMs,
         });
-        const rows = yield* servers.enabled({ organizationId: agent.organizationId });
-        const server = rows.find(({ slug }) => slug === input.server);
-        const tool = server?.tools.find(({ name }) => name === input.tool);
-        if (!server || !tool) {
+        const { organizationId } = agent;
+        const found = yield* servers.tool({ organizationId, slug: input.server, name: input.tool });
+        if (!found) {
           // A wildcard grant covers names that do not exist.
           return yield* new UpstreamError({ message: `There is no tool ${capability} right now` });
         }
+        const { server, tool } = found;
+        const seen = yield* secrets.seenBy({ organizationId, agentId: agent.agentId });
+        const redact = (text: string) => redactValues(text, seen);
         // The entry comes first, so that a crash can't hide a call that happened.
         const entry = {
           organizationId: agent.organizationId,
@@ -256,7 +270,12 @@ export class Gateway extends Context.Service<
             grantId: grant.id,
             ...(input.callRef ? { call: input.callRef } : {}),
             ...(settings.logArguments
-              ? { arguments: truncate(canonicalJson(input.arguments), LOGGED_ARGUMENTS) }
+              ? {
+                  arguments: truncate(
+                    canonicalJson(mapStrings(input.arguments, redact)),
+                    LOGGED_ARGUMENTS,
+                  ),
+                }
               : {}),
           },
         });
@@ -267,7 +286,7 @@ export class Gateway extends Context.Service<
               ...entry,
               action: "tool.result",
               outcome: "error",
-              detail: { error: truncate(error.message, 1000) },
+              detail: { error: truncate(redact(error.message), 1000) },
             }),
           ),
           Effect.catchTag("SignInRequired", (error) =>
@@ -291,14 +310,12 @@ export class Gateway extends Context.Service<
       }) {
         const capability = secretCapability("read", project, name);
         const grant = yield* authorize({ agent, capability, arguments: {}, ...options });
-        const all = yield* secrets.list({ organizationId: agent.organizationId });
-        const secret = all.find((entry) => entry.project === project && entry.name === name);
-        if (!secret) {
-          return yield* new NotFound({
-            message: `There is no secret ${secretPath(project, name)}`,
-          });
-        }
-        const value = yield* secrets.value({ organizationId: agent.organizationId, project, name });
+        const { secret, value } = yield* secrets.read({
+          organizationId: agent.organizationId,
+          project,
+          name,
+        });
+        yield* secrets.markSeen({ agentId: agent.agentId, secretId: secret.id });
         // Without this entry there is no value.
         yield* audit.record({
           organizationId: agent.organizationId,

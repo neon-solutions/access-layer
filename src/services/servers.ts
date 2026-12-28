@@ -13,7 +13,12 @@ import { secretPath, secretReferences } from "../core/references.ts";
 import { jsonb, newId, orUnavailable } from "../db/helpers.ts";
 import { Connections } from "../downstream/connections.ts";
 import { ServerOAuth } from "../downstream/oauth.ts";
-import { type ServerRow, toServer } from "../downstream/server-row.ts";
+import {
+  type ServerRow,
+  type ServerTarget,
+  type StoredTool,
+  toServer,
+} from "../downstream/server-row.ts";
 import { type Actor, Audit, systemActor } from "./audit.ts";
 import { Secrets } from "./secrets.ts";
 
@@ -36,6 +41,15 @@ export class Servers extends Context.Service<
     readonly enabled: (input: {
       readonly organizationId: string;
     }) => Effect.Effect<ReadonlyArray<ServerRow>, Unavailable>;
+    /** One tool of an enabled server, without reading the other ones. */
+    readonly tool: (input: {
+      readonly organizationId: string;
+      readonly slug: string;
+      readonly name: string;
+    }) => Effect.Effect<
+      { readonly server: ServerTarget; readonly tool: StoredTool } | undefined,
+      Unavailable
+    >;
     readonly get: (input: ServerId) => Effect.Effect<McpServer, NotFound | Unavailable>;
     readonly create: (
       input: CreateServer & { readonly organizationId: string; readonly actor: Actor },
@@ -133,20 +147,16 @@ export class Servers extends Context.Service<
       );
       const now = new Date(yield* Clock.currentTimeMillis);
       // A changed server gets a check of its own, so an old answer must not overwrite it.
-      if (result.status === "connected") {
-        yield* sql`update al_server set status = 'connected', status_message = null,
-          checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
-          where id = ${server.id} and revision = ${server.revision}`.pipe(
-          orUnavailable("Saving the server"),
-        );
-      } else {
-        yield* sql`update al_server set status = ${result.status},
-          status_message = ${result.message}, checked_at = ${now}
-          where id = ${server.id} and revision = ${server.revision}`.pipe(
-          orUnavailable("Saving the server"),
-        );
-      }
-      if (result.status !== server.status) {
+      const saved = yield* (
+        result.status === "connected"
+          ? sql`update al_server set status = 'connected', status_message = null,
+              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
+              where id = ${server.id} and revision = ${server.revision} returning id`
+          : sql`update al_server set status = ${result.status},
+              status_message = ${result.message}, checked_at = ${now}
+              where id = ${server.id} and revision = ${server.revision} returning id`
+      ).pipe(orUnavailable("Saving the server"));
+      if (saved.length > 0 && result.status !== server.status) {
         yield* audit.record({
           organizationId: server.org_id,
           actor: systemActor,
@@ -168,12 +178,20 @@ export class Servers extends Context.Service<
       list: Effect.fn("servers.list")(function* ({ organizationId }) {
         const rows = yield* sql<ServerRow>`${withExpiry}
           where s.org_id = ${organizationId} order by s.name`;
-        return rows.map(toServer);
+        return rows.map((row) => toServer(row, { schemas: false }));
       }, orUnavailable("Reading the servers")),
       enabled: Effect.fn("servers.enabled")(function* ({ organizationId }) {
         return yield* sql<ServerRow>`select * from al_server
           where org_id = ${organizationId} and enabled order by slug`;
       }, orUnavailable("Reading the servers")),
+      tool: Effect.fn("servers.tool")(function* ({ organizationId, slug, name }) {
+        const [row] = yield* sql<ServerTarget & { tool: StoredTool }>`select s.id, s.org_id, s.slug,
+          s.name, s.url, s.auth, s.headers, s.revision, s.protocol, t.tool
+          from al_server s cross join lateral jsonb_array_elements(s.tools) as t (tool)
+          where s.org_id = ${organizationId} and s.slug = ${slug} and s.enabled
+            and t.tool ->> 'name' = ${name} limit 1`;
+        return row && { server: row, tool: row.tool };
+      }, orUnavailable("Reading the server")),
       get: Effect.fn("servers.get")(function* (input) {
         return toServer(yield* find(input));
       }),
@@ -232,7 +250,6 @@ export class Servers extends Context.Service<
         });
         // Tokens were issued for one server and must not reach another one.
         const moved = next.url !== current.url || next.auth !== current.auth;
-        if (moved) yield* oauth.disconnect(current);
         yield* sql`update al_server set name = ${next.name}, url = ${next.url},
           auth = ${next.auth}, headers = ${jsonb(sql, next.headers)},
           oauth = ${jsonb(sql, next.oauth)}, enabled = ${next.enabled}, revision = revision + 1
@@ -247,6 +264,7 @@ export class Servers extends Context.Service<
               detail: { changed: Object.keys(changes) },
             }),
           ),
+          Effect.andThen(moved ? oauth.disconnect(current) : Effect.void),
           audit.together,
         );
         if (!next.enabled) return toServer(yield* find(target));
@@ -254,7 +272,6 @@ export class Servers extends Context.Service<
       }),
       remove: Effect.fn("servers.remove")(function* ({ actor, ...target }) {
         const server = yield* find(target);
-        yield* oauth.disconnect(server);
         yield* sql`delete from al_server where id = ${server.id}`.pipe(
           orUnavailable("Deleting the server"),
           Effect.andThen(
@@ -265,6 +282,7 @@ export class Servers extends Context.Service<
               target: server.slug,
             }),
           ),
+          Effect.andThen(oauth.disconnect(server)),
           audit.together,
         );
       }),
@@ -296,7 +314,6 @@ export class Servers extends Context.Service<
       }),
       disconnect: Effect.fn("servers.disconnect")(function* ({ actor, ...target }) {
         const server = yield* find(target);
-        yield* oauth.disconnect(server);
         yield* sql`update al_server set status = 'needs_auth', revision = revision + 1,
           status_message = 'Nobody has signed in to this server yet'
           where id = ${server.id}`.pipe(
@@ -309,6 +326,7 @@ export class Servers extends Context.Service<
               target: server.slug,
             }),
           ),
+          Effect.andThen(oauth.disconnect(server)),
           audit.together,
         );
         return toServer(yield* find(target));

@@ -5,12 +5,14 @@ import { SqlClient } from "effect/sql";
 
 import { type Unavailable, UpstreamError } from "../api/errors.ts";
 import { VERSION } from "../version.ts";
+import { mapStrings } from "../core/json.ts";
+import { sha256 } from "../core/keyring.ts";
 import { fillReferences, redactValues, secretReferences } from "../core/references.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Secrets } from "../services/secrets.ts";
 import { describeNetworkError, DownstreamHttp } from "./http.ts";
 import { ServerOAuth, SignInRequired } from "./oauth.ts";
-import type { ServerRow, StoredTool } from "./server-row.ts";
+import type { ServerTarget, StoredTool } from "./server-row.ts";
 
 const protocols = [
   McpProtocol.v2026_07_28,
@@ -31,7 +33,7 @@ export class ToolFailed extends Schema.TaggedError<ToolFailed>()("ToolFailed", {
 interface Credentials {
   readonly headers: Readonly<Record<string, string>>;
   readonly url: string;
-  /** Values that must not show up in an error message. */
+  /** Values that must not show up in an answer or an error message. */
   readonly sensitive: ReadonlyArray<string>;
   readonly accessToken: string | undefined;
 }
@@ -40,11 +42,6 @@ interface Connection {
   readonly client: McpClient.McpClient;
   readonly credentials: Ref.Ref<Credentials>;
 }
-
-type ServerTarget = Pick<
-  ServerRow,
-  "id" | "org_id" | "slug" | "name" | "url" | "auth" | "headers" | "revision" | "protocol"
->;
 
 const decodeTool = Schema.decodeUnknownEffect(McpSchema.Tool);
 const encodeTool = Schema.encodeUnknownEffect(McpSchema.Tool);
@@ -171,11 +168,17 @@ export class Connections extends Context.Service<
     const pool = yield* RcMap.make({
       lookup: (key: string) =>
         Effect.gen(function* () {
-          const [id = ""] = key.split(":");
-          const [server] = yield* sql<ServerRow>`select * from al_server where id = ${id}`.pipe(
+          const [id = "", revision = ""] = key.split(":");
+          // The credentials of the caller belong to this revision and must not reach another URL.
+          const [server] = yield* sql<ServerTarget>`select * from al_server
+            where id = ${id} and revision = ${Number(revision)}`.pipe(
             orUnavailable("Reading the server"),
           );
-          if (!server) return yield* new UpstreamError({ message: "The server was removed" });
+          if (!server) {
+            return yield* new UpstreamError({
+              message: "Somebody changed this server in the meantime. Try again.",
+            });
+          }
           return yield* open(server);
         }),
       idleTimeToLive: "1 minute",
@@ -191,9 +194,6 @@ export class Connections extends Context.Service<
         reason._tag === "TransportError" ? describeNetworkError(reason) : reason.message,
         sensitive,
       );
-      if (reason._tag === "ToolError") {
-        return new ToolFailed({ message: redactValues(toolErrorText(reason.result), sensitive) });
-      }
       if (reason._tag === "InputRequiredError") {
         return new ToolFailed({
           message: `${server.slug} asks for more input during the call, which access-layer does not pass on`,
@@ -216,18 +216,28 @@ export class Connections extends Context.Service<
 
     /**
      * Runs one operation. A 401 means that nothing ran, so a refreshed token gets a second try. The
-     * same goes for a session that the server dropped.
+     * same goes for a session that the server dropped. `redact` removes the credentials that were
+     * sent, because servers repeat them in answers.
      */
     const using = <A>(
       server: ServerTarget,
       use: (client: McpClient.McpClient) => Effect.Effect<A, McpClientError.McpClientError>,
     ) => {
-      const key = `${server.id}:${server.revision}`;
+      const sent: Array<string> = [];
       const attempt = (fresh: Credentials) =>
         Effect.gen(function* () {
-          const { client, credentials } = yield* RcMap.get(pool, key);
-          yield* Ref.set(credentials, fresh);
-          return yield* use(client);
+          sent.push(...fresh.sensitive);
+          // The URL can contain a secret, and a connection keeps the URL that it started with.
+          const urlHash = yield* Effect.promise(() => sha256(fresh.url));
+          const key = `${server.id}:${server.revision}:${urlHash}`;
+          return yield* Effect.gen(function* () {
+            const { client, credentials } = yield* RcMap.get(pool, key);
+            yield* Ref.set(credentials, fresh);
+            return yield* use(client);
+          }).pipe(
+            // The next call starts with a new connection, whatever went wrong with this one.
+            Effect.tapError(() => RcMap.invalidate(pool, key)),
+          );
         }).pipe(Effect.scoped);
       const isRetryable = (error: McpClientError.McpClientError) =>
         (error.reason._tag === "HttpError" &&
@@ -236,33 +246,24 @@ export class Connections extends Context.Service<
         (error.reason._tag === "ClosedError" && error.reason.sessionExpired === true);
       return Effect.gen(function* () {
         const before = yield* resolve(server);
-        return yield* attempt(before).pipe(
+        const result = yield* attempt(before).pipe(
           Effect.catchTag("McpClientError", (error) =>
             isRetryable(error)
-              ? RcMap.invalidate(pool, key).pipe(
-                  Effect.andThen(
-                    resolve(
-                      server,
-                      error.reason._tag === "HttpError" ? before.accessToken : undefined,
-                    ),
-                  ),
-                  Effect.flatMap(attempt),
-                )
+              ? resolve(
+                  server,
+                  error.reason._tag === "HttpError" ? before.accessToken : undefined,
+                ).pipe(Effect.flatMap(attempt))
               : Effect.fail(error),
           ),
-          Effect.tapErrorTag("McpClientError", ({ reason }) =>
-            reason._tag === "ToolError" ? Effect.void : RcMap.invalidate(pool, key),
-          ),
-          Effect.catchTag("McpClientError", (error) =>
-            Effect.fail(explain(server, error, before.sensitive)),
-          ),
+          Effect.catchTag("McpClientError", (error) => Effect.fail(explain(server, error, sent))),
         );
+        return { result, redact: (text: string) => redactValues(text, sent) };
       });
     };
 
     return Connections.of({
       listTools: Effect.fn("connections.list_tools")(function* (server) {
-        const found = yield* using(server, (client) =>
+        const { result: found, redact } = yield* using(server, (client) =>
           Effect.map(client.listTools(), (tools) => ({ protocol: client.protocolVersion, tools })),
         ).pipe(
           Effect.catchTag("ToolFailed", ({ message }) =>
@@ -274,16 +275,27 @@ export class Connections extends Context.Service<
             () => new UpstreamError({ message: `${server.name} describes its tools incorrectly` }),
           ),
         );
-        return { protocol: found.protocol, tools };
+        return {
+          protocol: found.protocol,
+          tools: tools.map((tool) => ({
+            ...tool,
+            ...(tool.description === undefined ? {} : { description: redact(tool.description) }),
+            inputSchema: mapStrings(tool.inputSchema, redact),
+            ...(tool.outputSchema === undefined
+              ? {}
+              : { outputSchema: mapStrings(tool.outputSchema, redact) }),
+          })),
+        };
       }),
       callTool: Effect.fn("connections.call_tool")(function* (input) {
         const { server } = input;
         const tool = yield* decodeTool(input.tool).pipe(orUnavailable("Reading the stored tool"));
-        const result = yield* using(server, (client) =>
+        const { result, redact } = yield* using(server, (client) =>
           client.callTool({ tool, arguments: input.arguments }, { timeout: CALL_TIMEOUT }),
         );
-        if (result.isError) return yield* new ToolFailed({ message: toolErrorText(result) });
-        return toolValue(result);
+        if (result.isError)
+          return yield* new ToolFailed({ message: redact(toolErrorText(result)) });
+        return mapStrings(toolValue(result), redact);
       }),
     });
   });

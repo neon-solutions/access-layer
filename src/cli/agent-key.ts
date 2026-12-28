@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import {
   calculateJwkThumbprint,
   exportJWK,
@@ -26,13 +26,17 @@ const Registration = Schema.Struct({
   host_id: Schema.String,
   approval: Schema.Struct({
     verification_uri_complete: Schema.String,
-    user_code: Schema.optionalKey(Schema.String),
+    user_code: Schema.String,
     expires_in: Schema.optionalKey(Schema.Number),
     interval: Schema.optionalKey(Schema.Number),
   }),
 });
 
 const Status = Schema.Struct({ status: Schema.String });
+
+const decodeRefusal = Schema.decodeOption(
+  Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
+);
 
 type Key = Readonly<Record<string, string>>;
 
@@ -78,8 +82,12 @@ const request = Effect.fn("agent_key.request")(function* <
     catch: () => new LoginFailed({ message: `${new URL(url).origin} does not answer` }),
   });
   if (!response.ok) {
+    const reason = Option.match(decodeRefusal(response.body), {
+      onNone: () => "Check that access-layer runs there.",
+      onSome: ({ message }) => message,
+    });
     return yield* new LoginFailed({
-      message: `${new URL(url).origin} answered ${response.status}: ${response.body.slice(0, 300)}`,
+      message: `${new URL(url).origin} answered with the status ${response.status}. ${reason}`,
     });
   }
   return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(response.body).pipe(
@@ -132,6 +140,7 @@ export const registerAgent = Effect.fn("agent_key.register")(function* (input: {
   return {
     key: { agentId, hostId, hostKey, agentKey } satisfies AgentKey,
     url: approval.verification_uri_complete,
+    code: approval.user_code,
     expiresInSeconds: approval.expires_in ?? 300,
     pollSeconds: approval.interval ?? 5,
   };

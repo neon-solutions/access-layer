@@ -1,5 +1,16 @@
 {
-  "extends": "../../tsconfig.json",
-  "compilerOptions": { "noPropertyAccessFromIndexSignature": false },
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"]
+  },
   "include": ["neon.ts", "functions/**/*.ts", "scripts/**/*.ts"]
 }

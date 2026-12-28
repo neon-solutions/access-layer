@@ -38,6 +38,9 @@ export const Capability = Schema.String.check(
 
 const Primitive = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);
 
+/** A misspelled limit must not become a grant without one. */
+const strict = { parseOptions: { onExcessProperty: "error" } } as const;
+
 /** Agent Auth constraint operators, applied to top-level arguments. */
 export const Constraints = Schema.Record(
   Schema.String,
@@ -49,13 +52,17 @@ export const Constraints = Schema.Record(
       max: Schema.optionalKey(Schema.Number),
       in: Schema.optionalKey(Schema.Array(Primitive)),
       not_in: Schema.optionalKey(Schema.Array(Primitive)),
-    }),
+    })
+      .check(Schema.isMinProperties(1))
+      .annotate(strict),
   ]),
 );
 export type Constraints = typeof Constraints.Type;
 
 export const Role = Schema.Literals(["owner", "admin", "member"]);
 export type Role = typeof Role.Type;
+
+export const Decision = Schema.Literals(["approve", "deny"]);
 
 export const ApprovalMode = Schema.Literals(["auto", "required"]);
 export type ApprovalMode = typeof ApprovalMode.Type;
@@ -158,9 +165,9 @@ export type ServerStatus = typeof ServerStatus.Type;
 export const ServerTool = Schema.Struct({
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
-  inputSchema: Schema.Json,
-  outputSchema: Schema.optionalKey(Schema.Json),
   readOnly: Schema.optionalKey(Schema.Boolean),
+  /** Only in the answer for one server, because the schemas of all servers are large. */
+  inputSchema: Schema.optionalKey(Schema.Json),
 });
 export type ServerTool = typeof ServerTool.Type;
 
@@ -288,6 +295,14 @@ export const AccessRequest = Schema.Struct({
   createdAt: Timestamp,
 });
 export type AccessRequest = typeof AccessRequest.Type;
+
+export const RequestAnswer = Schema.Struct({
+  decision: Decision,
+  approval: Schema.optionalKey(ApprovalMode),
+  constraints: Schema.optionalKey(Constraints),
+  /** `null` lasts until somebody revokes it. Leave it out to grant what the agent asked for. */
+  expiresInMinutes: Schema.optionalKey(Schema.NullOr(Minutes)),
+}).annotate(strict);
 
 export const ApprovalStatus = Schema.Literals(["pending", "approved", "denied", "used", "expired"]);
 export type ApprovalStatus = typeof ApprovalStatus.Type;

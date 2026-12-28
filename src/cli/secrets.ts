@@ -1,11 +1,11 @@
 import { Clock, Console, Effect, FileSystem, Option, Redacted, Stdio, Stream } from "effect";
 import { Argument, Command, Flag, Prompt } from "effect/cli";
 
-import { parseSecretName } from "../api/client.ts";
 import { describeSecret } from "../mcp/secret-text.ts";
 import { Connection } from "./connection.ts";
 import { parseExpiry } from "./expiry.ts";
 import { CliFailure } from "./failure.ts";
+import { secretArgument } from "./names.ts";
 
 const path = Argument.String("name").pipe(
   Argument.withDescription("project/NAME, or NAME in the project `default`"),
@@ -18,8 +18,11 @@ const wait = Flag.Int("wait").pipe(
 const list = Command.make(
   "list",
   {
-    project: Flag.String("project").pipe(Flag.optional),
-    tag: Flag.String("tag").pipe(Flag.optional),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("Only secrets of this project"),
+      Flag.optional,
+    ),
+    tag: Flag.String("tag").pipe(Flag.withDescription("Only secrets with this tag"), Flag.optional),
     json: Flag.Boolean("json").pipe(Flag.withDescription("Print JSON"), Flag.withDefault(false)),
   },
   Effect.fn("cli.secrets.list")(function* ({ project, tag, json }) {
@@ -31,7 +34,12 @@ const list = Command.make(
         (Option.isNone(tag) || secret.tags.includes(tag.value)),
     );
     if (json) return yield* Console.log(JSON.stringify(found, null, 2));
-    if (found.length === 0) return yield* Console.error("No secrets that you may use");
+    if (found.length === 0)
+      return yield* Console.error(
+        secrets.length === 0
+          ? "You may not use any secret yet. Ask for one with: access-layer request 'secrets.read.<project>.<NAME>' --reason '<why>'"
+          : `No secret matches. You may use ${secrets.length} others.`,
+      );
     const now = yield* Clock.currentTimeMillis;
     yield* Console.log(found.map((secret) => describeSecret(secret, now)).join("\n"));
   }),
@@ -74,9 +82,9 @@ const set = Command.make(
     const expiresAt = Option.isSome(input.expires)
       ? { expiresAt: yield* parseExpiry(input.expires.value, now) }
       : {};
+    const params = yield* secretArgument(input.path);
     const value = input.detailsOnly ? undefined : yield* readValue;
     if (value === "") return yield* new CliFailure({ message: "The value is empty" });
-    const params = parseSecretName(input.path);
     const secret = yield* callWithApproval(
       (api, query) =>
         api.writeSecret({
@@ -129,8 +137,8 @@ const get = Command.make(
     if (Option.isSome(output) && (yield* fs.exists(output.value))) {
       return yield* new CliFailure({ message: `${output.value} exists already` });
     }
+    const params = yield* secretArgument(name);
     const { callWithApproval } = yield* Connection;
-    const params = parseSecretName(name);
     const { value } = yield* callWithApproval((api, query) => api.readSecret({ params, query }), {
       waitSeconds,
     });

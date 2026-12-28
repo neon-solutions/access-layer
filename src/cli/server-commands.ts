@@ -9,9 +9,13 @@ const operate = Effect.promise(() => import("./operate.ts"));
 export const serve = Command.make(
   "serve",
   {
-    port: Flag.Int("port").pipe(Flag.withAlias("p"), Flag.withFallbackConfig(portConfig)),
+    port: Flag.Int("port").pipe(
+      Flag.withAlias("p"),
+      Flag.withDescription("Where to listen. Default: PORT, or 3000"),
+      Flag.withFallbackConfig(portConfig),
+    ),
     host: Flag.String("host").pipe(
-      Flag.withDescription("Use 0.0.0.0 in a container"),
+      Flag.withDescription("Default: HOST, or 127.0.0.1. Use 0.0.0.0 in a container."),
       Flag.withFallbackConfig(Config.String("HOST").pipe(Config.withDefault("127.0.0.1"))),
     ),
   },
@@ -28,7 +32,7 @@ export const migrate = Command.make("migrate", {}, () =>
 
 export const setupLink = Command.make("setup-link", {}, () =>
   Effect.flatMap(operate, (commands) => commands.printSetupLink()),
-).pipe(Command.withDescription("Print the link that creates the first owner"));
+).pipe(Command.withDescription("Print the link that creates the first owner of a new server"));
 
 export const generateKey = Command.make("generate-key", {}, () =>
   Effect.flatMap(operate, (commands) => commands.generateKey()),

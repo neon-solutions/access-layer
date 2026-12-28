@@ -330,8 +330,9 @@ const Agent = () => {
             <DialogHeader>
               <DialogTitle>Copy the token now</DialogTitle>
               <DialogDescription>
-                It appears only once. Send it as a bearer token to {window.location.origin}/mcp, or
-                set it as ACCESS_LAYER_TOKEN for the command line.
+                It appears only once. MCP clients send it as a bearer token to{" "}
+                {window.location.origin}/mcp. For the command line, set ACCESS_LAYER_TOKEN to it and
+                ACCESS_LAYER_URL to {window.location.origin}.
               </DialogDescription>
             </DialogHeader>
             <Snippet>{token}</Snippet>

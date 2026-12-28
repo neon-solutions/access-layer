@@ -20,11 +20,9 @@ import {
   AgentDetail,
   AgentToken,
   Approval,
-  ApprovalMode,
   ApprovalStatus,
   AuditEntry,
   Capability,
-  Constraints,
   CreateProject,
   CreateSecret,
   CreateServer,
@@ -33,17 +31,18 @@ import {
   NewGrant,
   Overview,
   Project,
+  RequestAnswer,
   Role,
   Secret,
   SetupStatus,
   UpdateSecret,
   UpdateServer,
+  Decision,
 } from "./schema.ts";
 
 const Done = HttpApiSchema.NoContent;
 const byId = { id: Schema.String };
 const secretParams = { project: Schema.String, name: Schema.String };
-const Decision = Schema.Literals(["approve", "deny"]);
 const WaitSeconds = Schema.optionalKey(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 0, maximum: 55 })),
 );
@@ -318,13 +317,7 @@ class AccessGroup extends HttpApiGroup.make("access")
     }),
     HttpApiEndpoint.post("decideRequest", "/requests/:id", {
       params: byId,
-      payload: Schema.Struct({
-        decision: Decision,
-        approval: Schema.optionalKey(ApprovalMode),
-        constraints: Schema.optionalKey(Constraints),
-        /** `null` lasts until somebody revokes it. Leave it out to grant what the agent asked for. */
-        expiresInMinutes: Schema.optionalKey(Schema.NullOr(Minutes)),
-      }),
+      payload: RequestAnswer,
       success: Done,
       error: [NotFound, Unavailable],
     }),
@@ -451,4 +444,6 @@ export class AccessLayerApi extends HttpApi.make("access-layer")
   .add(AgentGroup)
   .middleware(ReadableErrors)
   .prefix(API_PREFIX)
+  // A misspelled field, such as the expiry of a grant, must not go unnoticed.
+  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
   .annotateMerge(OpenApi.annotations({ title: "access-layer" })) {}

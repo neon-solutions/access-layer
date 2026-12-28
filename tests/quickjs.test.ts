@@ -116,6 +116,17 @@ test("the sandbox has no network, file system or host process", async () => {
   expect(escape).toMatchObject({ type: "completed", value: "undefined" });
 });
 
+test("a result that is not JSON is an error with a reason", async () => {
+  expect(await run(`return { id: 10n };`)).toMatchObject({
+    type: "failed",
+    error: expect.stringMatching(/JSON can represent.*bigint/iu),
+  });
+  expect(await run(`const all = {}; all.self = all; return all;`)).toMatchObject({
+    type: "failed",
+    error: expect.stringMatching(/JSON can represent.*circular/iu),
+  });
+});
+
 test("a syntax error is reported", async () => {
   expect(await run(`return (`)).toMatchObject({
     type: "failed",

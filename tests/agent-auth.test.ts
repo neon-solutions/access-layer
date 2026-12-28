@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { agentStatus, registerAgent, signRequest } from "../src/cli/agent-key.ts";
@@ -81,6 +82,35 @@ describe("an agent with its own key", () => {
     const call = agentClient(app.fetch, token, server.url);
     expect((await call("GET", "/access")).status).toBe(200);
     expect((await call("GET", "/access")).status).toBe(401);
+  });
+
+  it("cannot make the server fetch an address, or change its own access", async () => {
+    const post = (path: string, body: unknown, token = "") =>
+      app.fetch(
+        new Request(`${server.url}/api/auth${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+        }),
+      );
+    const { privateKey } = await generateKeyPair("EdDSA");
+    const token = await new SignJWT({ host_jwks_url: "http://169.254.169.254/keys" })
+      .setProtectedHeader({ alg: "EdDSA", typ: "host+jwt" })
+      .setIssuer("x")
+      .setAudience(`${server.url}/api/auth`)
+      .setExpirationTime("60s")
+      .sign(privateKey);
+    const byUrl = await post("/agent/register", { name: "x", mode: "delegated" }, token);
+    expect(byUrl.status).toBe(400);
+    expect(await byUrl.text()).toContain("Key URLs do not work");
+    const logout = await post("/oauth2/register", {
+      redirect_uris: ["https://example.com/callback"],
+      backchannel_logout_uri: "http://169.254.169.254/",
+    });
+    expect(logout.status).toBe(400);
+    for (const path of ["/agent/request-capability", "/agent/revoke", "/agent/reactivate"]) {
+      expect([path, (await post(path, {})).status]).toEqual([path, 404]);
+    }
   });
 
   it("stays out when the person says no", async () => {

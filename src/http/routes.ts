@@ -40,6 +40,9 @@ export const routes = HttpRouter.use(
         Effect.flatMap(HttpServerRequest.toWeb),
         Effect.flatMap(auth.handle),
         Effect.map((response) => HttpServerResponse.fromWeb(response)),
+        Effect.catchTag("InvalidRequest", ({ message }) =>
+          Effect.succeed(json({ error: "invalid_request", message }, { status: 400 })),
+        ),
         unavailable,
       ),
     );

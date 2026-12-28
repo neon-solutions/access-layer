@@ -1,11 +1,12 @@
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime, Schedule } from "effect";
 import { HttpRouter } from "effect/http";
+import { SqlClient } from "effect/sql";
 import type { BetterAuthOptions } from "better-auth";
 
 import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
 import { quickJsRuntime } from "./adapters/quickjs.ts";
 import type { Storage } from "./adapters/storage.ts";
-import { httpLayer, type ResolvedOptions, servicesLayer } from "./app.ts";
+import { httpLayer, isLocal, type ResolvedOptions, servicesLayer } from "./app.ts";
 import { Auth } from "./auth/service.ts";
 import { runMigrations } from "./db/migrations.ts";
 import { Maintenance, type MaintenanceReport } from "./services/maintenance.ts";
@@ -102,13 +103,25 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
     socialProviders: options.socialProviders,
     allowPrivateNetwork: options.allowPrivateNetwork ?? false,
     logArguments: options.logArguments ?? true,
+    exposed: !isLocal(url.origin),
   };
 };
 
 export const migrateAll = Effect.gen(function* () {
   yield* runMigrations;
   const auth = yield* Auth;
-  yield* auth.migrate;
+  const sql = yield* SqlClient.SqlClient;
+  // Better Auth creates its tables without a lock, and two instances can start at once.
+  yield* sql`insert into al_claim (id, claimed_at) values ('migrate', now())
+    on conflict (id) do update set claimed_at = excluded.claimed_at
+      where al_claim.claimed_at < now() - interval '1 minute' returning id`.pipe(
+    Effect.repeat({ until: (rows) => rows.length > 0, schedule: Schedule.spaced("500 millis") }),
+    Effect.andThen(
+      auth.migrate.pipe(
+        Effect.ensuring(sql`delete from al_claim where id = 'migrate'`.pipe(Effect.ignore)),
+      ),
+    ),
+  );
 });
 
 export const createAccessLayer = (options: AccessLayerOptions): AccessLayer => {
