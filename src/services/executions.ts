@@ -184,9 +184,9 @@ export class Executions extends Context.Service<
         const pending: Array<PendingApproval> = [];
 
         const stored = Effect.fn("executions.stored")(function* (callRef: string) {
-          const rows = yield* sql<{ outcome: string }>`select outcome from al_execution_call
+          const answers = yield* sql<{ outcome: string }>`select outcome from al_execution_call
             where execution_id = ${executionId} and call_ref = ${callRef}`;
-          const { outcome } = yield* Effect.fromNullishOr(rows[0]);
+          const { outcome } = yield* Effect.fromNullishOr(answers[0]);
           const value = yield* keyring.decrypt({ value: outcome, context });
           return yield* Schema.decodeEffect(StoredOutcome)(value);
         }, orUnavailable("Reading the execution"));

@@ -363,7 +363,7 @@ oracleProperty<Plan, Expected>({
       differs(
         "refusals",
         "answers",
-        [DENIED, WRONG].map((error) => answers.filter((answer) => answer === error).length),
+        [DENIED, WRONG].map((text) => answers.filter((answer) => answer === text).length),
         [refused, wrong],
       ) ??
       differs(
