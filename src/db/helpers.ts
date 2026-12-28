@@ -23,3 +23,7 @@ export const orUnavailable =
         () => new Unavailable({ message: `${what} failed. The server log has the cause.` }),
       ),
     );
+
+/** The first row, or `error` when there is none. */
+export const firstOr = <A, E>(rows: ReadonlyArray<A>, error: E): Effect.Effect<A, E> =>
+  rows[0] === undefined ? Effect.fail(error) : Effect.succeed(rows[0]);

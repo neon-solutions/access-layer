@@ -1,0 +1,842 @@
+/*
+This oracle owns how the access of an agent changes over time. It owns `src/services/grants.ts`.
+
+```ts
+grants.add({ capability: "tools.github.*", approval: "auto" })         // lasts until it is replaced
+grants.add({ capability: "tools.github.*", approval: "required" })     // replaces it
+grants.add({ capability: "tools.github.*", expiresInMinutes: 30, … })  // counts on top for 30 minutes
+grants.request({ capabilities: ["tools.github.*"], reason })           // counts when a person approves it
+grants.revoke({ grantId })                                             // → { stillAllowedBy: ["tools.github.*"] }
+```
+
+An administrator narrows the access of an agent. When the wide grant from last week stays active
+below the new one, the agent can still do everything that the new one refuses.
+
+The laws:
+
+- "active grants": After every sequence of changes, exactly the grants count that a person gave,
+  that nobody revoked, that are not over, and that no lasting grant for the same capability came
+  after. README.md, "Access". Whether a person adds a grant or approves a request
+  makes no difference.
+- "open requests": After every sequence, the open requests are the ones that nobody answered, once
+  for each capability, with the latest reason and duration. The same section.
+- "answers": Each change succeeds exactly when its grant or request is still open, and `revoke`
+  names every grant that still includes the capability. The same section.
+- "history": The list of an agent shows every grant and request that ever was, the newest first, with
+  what happened to it, who gave it and why. The same section.
+- "log": Each change that succeeds writes one entry for each capability, and a refused one writes
+  none. The entry says who changed what for which agent, and for a grant also how calls are approved,
+  its limits and when it ends. docs/security.md, "Audit log".
+
+The model is a list of events. It has no statuses, and it asks for each grant what happened since.
+*/
+import { differs, oracleProperty, pass } from "@tanstack/oracles";
+import { Clock, Effect, Predicate } from "effect";
+import { TestClock } from "effect/testing";
+import fc from "fast-check";
+import { afterAll } from "vitest";
+
+import type { AccessRequest, AuditEntry, Constraints, Grant } from "../../src/api/schema.ts";
+import { sharedServices } from "./shared.ts";
+import { attemptAsync, byCheckpoint } from "./support.ts";
+
+const services = sharedServices();
+afterAll(services.close);
+
+const CAPABILITIES = ["tools.a.x", "tools.a.*", "secrets.read.*"] as const;
+type Capability = (typeof CAPABILITIES)[number];
+type Mode = "auto" | "required";
+/** The repository in the limits. `{}` is a set of limits without any. */
+type Limits = "api" | "web" | "{}" | null;
+type Command =
+  | {
+      readonly do: "add";
+      readonly capability: Capability;
+      readonly approval: Mode;
+      readonly repo: Limits;
+      readonly minutes: number | null;
+      readonly reason: string | null;
+    }
+  | {
+      readonly do: "request";
+      /** Several at once, and the same one can be named twice. */
+      readonly capabilities: ReadonlyArray<Capability>;
+      /** Agents that ask through Agent Auth can name limits. */
+      readonly repo: "api" | null;
+      readonly minutes: number | null;
+      readonly reason: string;
+    }
+  | {
+      readonly do: "approve";
+      /** The request, counted from the newest one. */
+      readonly back: number;
+      readonly approval: Mode;
+      readonly repo: Limits;
+      /** `asked` keeps what the agent asked for. */
+      readonly minutes: number | null | "asked";
+    }
+  | { readonly do: "deny"; readonly back: number }
+  /** The grant or request, counted from the newest one. */
+  | {
+      readonly do: "revoke";
+      readonly back: number;
+      /** Somebody names the grant of this agent in another organization or for another agent. */
+      readonly elsewhere: null | "organization" | "agent";
+    }
+  | { readonly do: "wait"; readonly minutes: number };
+
+const capability = fc.constantFrom<Capability>(
+  "tools.a.x",
+  "tools.a.x",
+  "tools.a.*",
+  "secrets.read.*",
+);
+const approval = fc.constantFrom<Mode>("auto", "required");
+const repo = fc.constantFrom<Limits>(null, "api", "web", "{}");
+const minutes = fc.constantFrom(null, 5, 30);
+const back = fc.constantFrom(0, 0, 1, 2);
+/** Better Auth stores this text for an agent that gave no reason. */
+const NO_REASON = "Capability not pre-authorized by host";
+const command: fc.Arbitrary<Command> = fc.oneof(
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      do: fc.constant("add" as const),
+      capability,
+      approval,
+      repo,
+      minutes,
+      reason: fc.constantFrom(null, "On call"),
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      do: fc.constant("request" as const),
+      capabilities: fc.array(capability, { minLength: 1, maxLength: 2 }),
+      minutes,
+      repo: fc.constantFrom(null, null, "api" as const),
+      reason: fc.constantFrom("Fix the build", "Deploy", NO_REASON),
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      do: fc.constant("approve" as const),
+      back,
+      approval,
+      repo,
+      minutes: fc.constantFrom<number | null | "asked">("asked", null, 5),
+    }),
+  },
+  { weight: 1, arbitrary: fc.record({ do: fc.constant("deny" as const), back }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      do: fc.constant("revoke" as const),
+      back,
+      elsewhere: fc.constantFrom(null, null, null, "organization" as const, "agent" as const),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({ do: fc.constant("wait" as const), minutes: fc.constantFrom(1, 5, 30) }),
+  },
+);
+
+// The model.
+
+interface Given {
+  readonly approval: Mode;
+  /** Null allows every repository. */
+  readonly repo: string | null;
+  /** The minute when it ends, or null when it lasts. */
+  readonly until: number | null;
+}
+interface Entry {
+  /** An approved request becomes a grant and stays the same entry. */
+  readonly capability: Capability;
+  /** The minute of the last request, or of the grant. */
+  readonly since: number;
+  readonly reason: string | null;
+  /** How many minutes the agent asked for, and which repository. */
+  readonly asked: number | null;
+  readonly askedRepo: string | null;
+  readonly given: Given | null;
+  readonly closed: "revoked" | "denied" | null;
+}
+interface World {
+  readonly now: number;
+  /** From the first one to the last one that was created. */
+  readonly entries: ReadonlyArray<Entry>;
+}
+interface Logged {
+  readonly by: "administrator" | "agent";
+  readonly action: string;
+  readonly target: string;
+  readonly outcome: string;
+  readonly detail: Readonly<Record<string, unknown>>;
+}
+type Answer = "ok" | "refused" | ReadonlyArray<string>;
+type Step = readonly [World, Answer, ReadonlyArray<Logged>];
+interface Shown {
+  readonly answer: Answer;
+  readonly active: ReadonlyArray<string>;
+  readonly requests: ReadonlyArray<string>;
+  readonly history: ReadonlyArray<string>;
+  readonly newestFirst: boolean;
+  readonly logged: ReadonlyArray<Logged>;
+}
+
+const isOver = (entry: Entry, now: number) =>
+  entry.given !== null && entry.given.until !== null && entry.given.until <= now;
+const isActive = (entry: Entry, now: number) =>
+  entry.closed === null && entry.given !== null && !isOver(entry, now);
+const isRequest = (entry: Entry) => entry.closed === null && entry.given === null;
+
+/** A lasting grant takes the place of everything that is open for the same capability. */
+const replace = (entries: ReadonlyArray<Entry>, of: Capability, given: Given, now: number) =>
+  entries.map((entry): Entry => {
+    const open = given.until === null ? isActive(entry, now) || isRequest(entry) : isRequest(entry);
+    return entry.capability === of && open ? { ...entry, closed: "revoked" } : entry;
+  });
+
+const includes = (wide: Capability, narrow: Capability) =>
+  wide === narrow || (wide === "tools.a.*" && narrow === "tools.a.x");
+
+const limits = (limit: string | null) => (limit === null ? null : { repo: limit });
+const granted = (given: Given) => ({
+  agentId: "the agent",
+  approval: given.approval,
+  constraints: limits(given.repo),
+  expiresAt: given.until,
+});
+
+/** What the lists say about an entry. */
+const describe = (entry: Entry, now: number) => {
+  const status =
+    entry.closed ?? (entry.given === null ? "pending" : isOver(entry, now) ? "expired" : "active");
+  const until =
+    entry.given === null
+      ? entry.asked === null
+        ? null
+        : entry.since + entry.asked
+      : entry.given.until;
+  return [
+    entry.capability,
+    status,
+    entry.given?.approval ?? "auto",
+    (entry.given ? entry.given.repo : entry.askedRepo) ?? "any repo",
+    `since ${entry.since}`,
+    until === null ? "lasting" : `until ${until}`,
+    entry.reason ?? "no reason",
+    entry.given === null ? "by nobody" : "by the administrator",
+  ].join(", ");
+};
+const describeRequest = (entry: Entry) =>
+  [
+    entry.capability,
+    `since ${entry.since}`,
+    entry.askedRepo ?? "any repo",
+    entry.asked === null ? "lasting" : `for ${entry.asked}`,
+    entry.reason ?? "no reason",
+    "Claude",
+  ].join(", ");
+
+const ask = (
+  entries: ReadonlyArray<Entry>,
+  of: Capability,
+  asked: Pick<Entry, "asked" | "askedRepo" | "reason" | "since">,
+): ReadonlyArray<Entry> => {
+  const at = entries.findIndex((entry) => entry.capability === of && isRequest(entry));
+  const open = entries[at];
+  return open
+    ? entries.with(at, { ...open, ...asked })
+    : [...entries, { capability: of, ...asked, given: null, closed: null }];
+};
+
+const repoOf = (limit: Limits) => (limit === "{}" ? null : limit);
+const step = ({ now, entries }: World, command: Command): Step => {
+  switch (command.do) {
+    case "wait":
+      return [{ now: now + command.minutes, entries }, "ok", []];
+    case "add": {
+      const { capability: of, approval: mode, repo: limit, minutes: lasts, reason } = command;
+      const given = {
+        approval: mode,
+        repo: repoOf(limit),
+        until: lasts === null ? null : now + lasts,
+      };
+      const entry = {
+        capability: of,
+        since: now,
+        reason,
+        asked: null,
+        askedRepo: null,
+        given,
+        closed: null,
+      };
+      return [
+        { now, entries: [...replace(entries, of, given, now), entry] },
+        [describe(entry, now)],
+        [
+          {
+            by: "administrator",
+            action: "grant.create",
+            target: of,
+            outcome: "ok",
+            detail: { ...granted(given), agent: "Claude", reason },
+          },
+        ],
+      ];
+    }
+    case "request": {
+      const names = [...new Set(command.capabilities)];
+      const asked = {
+        asked: command.minutes,
+        askedRepo: command.repo,
+        reason: command.reason === NO_REASON ? null : command.reason,
+        since: now,
+      };
+      const after = names.reduce<ReadonlyArray<Entry>>((all, of) => ask(all, of, asked), entries);
+      return [
+        { now, entries: after },
+        names.map((of) => describeRequest({ capability: of, ...asked, given: null, closed: null })),
+        names.map((of) => ({
+          by: "agent" as const,
+          action: "access.request",
+          target: of,
+          outcome: "pending",
+          detail: {
+            reason: command.reason,
+            expiresInMinutes: command.minutes,
+          },
+        })),
+      ];
+    }
+    case "approve": {
+      const at = entries.length - 1 - command.back;
+      const request = entries[at];
+      if (!request || !isRequest(request)) return [{ now, entries }, "refused", []];
+      const lasts = command.minutes === "asked" ? request.asked : command.minutes;
+      const given = {
+        approval: command.approval,
+        // Without limits in the answer, the agent gets the ones that it asked for.
+        repo: command.repo === null ? request.askedRepo : repoOf(command.repo),
+        until: lasts === null ? null : now + lasts,
+      };
+      const rest = replace(entries, request.capability, given, now);
+      return [
+        { now, entries: rest.with(at, { ...request, since: now, given }) },
+        "ok",
+        [
+          {
+            by: "administrator",
+            action: "access.approve",
+            target: request.capability,
+            outcome: "ok",
+            detail: granted(given),
+          },
+        ],
+      ];
+    }
+    case "deny": {
+      const at = entries.length - 1 - command.back;
+      const request = entries[at];
+      if (!request || !isRequest(request)) return [{ now, entries }, "refused", []];
+      return [
+        { now, entries: entries.with(at, { ...request, closed: "denied" }) },
+        "ok",
+        [
+          {
+            by: "administrator",
+            action: "access.deny",
+            target: request.capability,
+            outcome: "ok",
+            detail: { agentId: "the agent" },
+          },
+        ],
+      ];
+    }
+    case "revoke": {
+      const at = entries.length - 1 - command.back;
+      const entry = entries[at];
+      if (command.elsewhere || !entry || !(isRequest(entry) || isActive(entry, now))) {
+        return [{ now, entries }, "refused", []];
+      }
+      const rest = entries.with(at, { ...entry, closed: "revoked" });
+      const allowing = rest
+        .filter((other) => isActive(other, now) && includes(other.capability, entry.capability))
+        .map((other) => other.capability);
+      return [
+        { now, entries: rest },
+        allowing.toSorted(),
+        [
+          {
+            by: "administrator",
+            action: "grant.revoke",
+            target: entry.capability,
+            outcome: "ok",
+            detail: { agentId: "the agent" },
+          },
+        ],
+      ];
+    }
+  }
+};
+
+/** A rule that counts, with the number and the start of its grant. */
+const describeRule = (
+  number: number,
+  of: string,
+  given: Pick<Given, "approval" | "repo">,
+  since: number,
+) => `${number}: ${of} ${given.approval} ${given.repo ?? "any repo"} since ${since}`;
+
+const show = ([{ now, entries }, answer, logged]: Step): Shown => ({
+  answer,
+  active: entries
+    .flatMap((entry, number) =>
+      entry.given && isActive(entry, now)
+        ? [describeRule(number, entry.capability, entry.given, entry.since)]
+        : [],
+    )
+    .toSorted(),
+  requests: entries
+    .flatMap((entry) => (isRequest(entry) ? [describeRequest(entry)] : []))
+    .toSorted(),
+  history: entries.map((entry) => describe(entry, now)).toSorted(),
+  newestFirst: true,
+  logged,
+});
+
+const START: World = { now: 0, entries: [] };
+const stepsOf = (commands: ReadonlyArray<Command>) =>
+  commands.reduce<ReadonlyArray<Step>>(
+    (steps, each) => [...steps, step(steps.at(-1)?.[0] ?? START, each)],
+    [],
+  );
+
+const add = (
+  of: Capability,
+  lasts: number | null,
+  how: { readonly approval?: Mode; readonly repo?: Limits } = {},
+): Command => ({
+  do: "add",
+  capability: of,
+  approval: how.approval ?? "auto",
+  repo: how.repo ?? null,
+  minutes: lasts,
+  reason: null,
+});
+const revoke = (elsewhere: null | "organization" | "agent" = null): Command => ({
+  do: "revoke",
+  back: 0,
+  elsewhere,
+});
+const request = (of: Capability, lasts: number | null, reason = "Deploy"): Command => ({
+  do: "request",
+  capabilities: [of],
+  minutes: lasts,
+  repo: null,
+  reason,
+});
+const WISH = {
+  do: "request",
+  capabilities: ["tools.a.x"],
+  minutes: null,
+  repo: null,
+  reason: "Deploy",
+} as const;
+const approve = (lasts: number | null | "asked", limit: Limits = null): Command => ({
+  do: "approve",
+  back: 0,
+  approval: "required",
+  repo: limit,
+  minutes: lasts,
+});
+
+oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
+  id: "grants/over-time",
+  owns: ["src/services/grants.ts"],
+  law: {
+    statement:
+      "After every sequence of changes, exactly the grants count that a person gave, that nobody revoked, that are not over, and that no lasting grant for the same capability came after. The open requests are the unanswered ones, once for each capability. A change succeeds exactly when its grant or request is open. The list shows the whole history, and each change writes one entry that says who changed what.",
+    authority:
+      'README.md, "Access": how grants with and without an expiry replace each other, and what the list of an agent shows. docs/security.md, "Audit log": what the entry of a grant says.',
+    limits: "One agent. Changes at the same time are not generated.",
+  },
+  histories: {
+    arbitrary: fc.array(command, { minLength: 1, maxLength: 10 }),
+    runs: 40,
+    fixedSeeds: [1],
+    states: [
+      "lasting grant replaces a wider one",
+      "approval replaces a wider one",
+      "temporary on top",
+      "expired",
+      "approved as asked",
+      "answered twice",
+      "still allowed",
+      "revoked after its end",
+      "replaced after its end",
+      "revoked elsewhere",
+      "asked again",
+      "asked without a reason",
+      "asked with limits",
+      "empty limits",
+      "denied next to a grant",
+    ],
+    constructed: [
+      {
+        name: "a narrow grant after a wide one",
+        enters: ["lasting grant replaces a wider one"],
+        build: () => [add("tools.a.x", null), add("tools.a.x", null, { repo: "api" })],
+      },
+      {
+        name: "a person approves a narrow request after a wide grant",
+        enters: ["approval replaces a wider one"],
+        build: () => [add("tools.a.x", null), request("tools.a.x", null), approve(null, "api")],
+      },
+      {
+        name: "a temporary grant ends and the lasting one is back",
+        enters: ["temporary on top", "expired"],
+        build: () => [
+          add("tools.a.x", null, { approval: "required" }),
+          add("tools.a.x", 5),
+          { do: "wait", minutes: 5 },
+        ],
+      },
+      {
+        name: "the time of a request starts with the approval",
+        enters: ["approved as asked"],
+        build: () => [
+          request("tools.a.x", 5),
+          { do: "wait", minutes: 30 },
+          approve("asked"),
+          { do: "wait", minutes: 1 },
+        ],
+      },
+      {
+        name: "a second answer to the same request",
+        enters: ["answered twice"],
+        build: () => [request("tools.a.x", 5), approve(5), { do: "deny", back: 0 }],
+      },
+      {
+        name: "a grant that is over cannot be revoked",
+        enters: ["revoked after its end"],
+        build: () => [add("tools.a.x", 5), { do: "wait", minutes: 5 }, revoke()],
+      },
+      {
+        name: "a grant that is over stays expired when another one follows",
+        enters: ["replaced after its end"],
+        build: () => [add("tools.a.x", 5), { do: "wait", minutes: 5 }, add("tools.a.x", null)],
+      },
+      {
+        name: "another organization revokes the grant",
+        enters: ["revoked elsewhere"],
+        build: () => [add("tools.a.x", null), revoke("organization")],
+      },
+      {
+        name: "another agent revokes the grant",
+        enters: ["revoked elsewhere"],
+        build: () => [add("tools.a.x", null), revoke("agent")],
+      },
+      {
+        name: "an agent asks again, now without a reason",
+        enters: ["asked again", "asked without a reason"],
+        build: () => [
+          request("tools.a.x", 5),
+          { do: "wait", minutes: 1 },
+          request("tools.a.x", null, NO_REASON),
+        ],
+      },
+      {
+        name: "an agent gets the limits that it asked for",
+        enters: ["asked with limits"],
+        build: () => [{ ...WISH, repo: "api" }, approve(null)],
+      },
+      {
+        name: "a person removes the limits that the agent asked for",
+        enters: ["asked with limits", "empty limits"],
+        build: () => [{ ...WISH, repo: "api" }, approve(null, "{}")],
+      },
+      {
+        name: "a refused request for a capability that the agent has",
+        enters: ["denied next to a grant"],
+        build: () => [add("tools.a.x", null), WISH, { do: "deny", back: 0 }],
+      },
+      {
+        name: "a wider grant is left after a revocation",
+        enters: ["still allowed"],
+        build: () => [add("tools.a.*", null), add("tools.a.x", null), revoke()],
+      },
+    ],
+  },
+  reached: (commands) => {
+    const steps = stepsOf(commands);
+    return commands.flatMap((each, index) => {
+      const before = steps[index - 1]?.[0] ?? START;
+      const [after, answer] = steps[index] ?? [START, "ok"];
+      const open = (world: World) => world.entries.filter((entry) => isActive(entry, world.now));
+      const lost = before.entries.some((entry, at) => {
+        const later = after.entries[at];
+        return isActive(entry, before.now) && !(later && isActive(later, after.now));
+      });
+      const names = open(after).map((entry) => entry.capability);
+      const over = before.entries.filter((entry) => !entry.closed && isOver(entry, before.now));
+      const states: ReadonlyArray<readonly [string, boolean]> = [
+        ["lasting grant replaces a wider one", each.do === "add" && lost],
+        ["approval replaces a wider one", each.do === "approve" && lost],
+        ["temporary on top", new Set(names).size < names.length],
+        ["expired", each.do === "wait" && lost],
+        ["approved as asked", each.do === "approve" && each.minutes === "asked" && answer === "ok"],
+        ["answered twice", (each.do === "approve" || each.do === "deny") && answer === "refused"],
+        ["still allowed", each.do === "revoke" && typeof answer === "object" && answer.length > 0],
+        [
+          "revoked after its end",
+          each.do === "revoke" &&
+            !each.elsewhere &&
+            over.some((entry) => entry === before.entries.at(-1 - each.back)),
+        ],
+        [
+          "replaced after its end",
+          each.do === "add" &&
+            each.minutes === null &&
+            over.some((entry) => entry.capability === each.capability),
+        ],
+        ["revoked elsewhere", each.do === "revoke" && Boolean(each.elsewhere) && names.length > 0],
+        [
+          "asked again",
+          each.do === "request" &&
+            before.entries.some(
+              (entry) => isRequest(entry) && each.capabilities.includes(entry.capability),
+            ),
+        ],
+        ["asked with limits", each.do === "request" && each.repo !== null],
+        ["empty limits", (each.do === "add" || each.do === "approve") && each.repo === "{}"],
+        [
+          "denied next to a grant",
+          each.do === "deny" &&
+            answer === "ok" &&
+            names.includes(before.entries.at(-1 - each.back)?.capability ?? "tools.a.*"),
+        ],
+        ["asked without a reason", each.do === "request" && each.reason === NO_REASON],
+      ];
+      return states.flatMap(([state, entered]) => (entered ? [state] : []));
+    });
+  },
+  model: (commands) => stepsOf(commands).map(show),
+  driver: (commands, observe) =>
+    attemptAsync(observe, async () => {
+      const { organizationId, userId, userName, run, query, createAgent, Grants, Audit } =
+        await services.get();
+      const [agentId, otherAgentId] = [await createAgent(), await createAgent("Other")];
+      const actor = { type: "user", id: userId, name: userName } as const;
+      const target = { organizationId, agentId, actor };
+      // From the first request or grant to the last one.
+      const ids: Array<string> = [];
+      const idAt = (steps: number) => ids[ids.length - 1 - steps] ?? "none";
+
+      await run(
+        Effect.gen(function* () {
+          const grants = yield* Grants;
+          const audit = yield* Audit;
+          const start = yield* Clock.currentTimeMillis;
+          const minute = (date: unknown) =>
+            typeof date === "string" ? (Date.parse(date) - start) / 60_000 : date;
+          const lastEntry = audit
+            .list({ organizationId, limit: 1 })
+            .pipe(Effect.map(([entry]) => entry?.seq ?? 0));
+
+          const textOf = (grant: Grant) =>
+            [
+              grant.capability,
+              grant.status,
+              grant.approval,
+              grant.constraints === null ? "any repo" : String(grant.constraints["repo"]),
+              `since ${String(minute(grant.createdAt))}`,
+              grant.expiresAt === null ? "lasting" : `until ${String(minute(grant.expiresAt))}`,
+              grant.reason ?? "no reason",
+              `by ${grant.grantedBy === null ? "nobody" : grant.grantedBy === userName ? "the administrator" : grant.grantedBy}`,
+            ].join(", ");
+          const requestText = (asked: AccessRequest) =>
+            [
+              asked.capability,
+              `since ${String(minute(asked.createdAt))}`,
+              asked.constraints === null ? "any repo" : String(asked.constraints["repo"]),
+              asked.expiresInMinutes === null ? "lasting" : `for ${asked.expiresInMinutes}`,
+              asked.reason ?? "no reason",
+              asked.agentName,
+            ].join(", ");
+          const logText = ({ action, target: of, outcome, detail, ...entry }: AuditEntry) => {
+            const told = new Map(Predicate.isReadonlyObject(detail) ? Object.entries(detail) : []);
+            if (told.get("agentId") === agentId) told.set("agentId", "the agent");
+            if (told.has("expiresAt")) told.set("expiresAt", minute(told.get("expiresAt")));
+            const by = [entry.actorType, entry.actorId, entry.actorName].join();
+            const names = new Map([
+              [["user", userId, userName].join(), "administrator"],
+              [["agent", agentId, "Claude"].join(), "agent"],
+            ]);
+            return {
+              by: names.get(by) ?? by,
+              action,
+              target: of,
+              outcome,
+              detail: Object.fromEntries(told),
+            };
+          };
+          const limitsOf = (limit: Limits): { readonly constraints?: Constraints } => {
+            if (limit === null) return {};
+            return { constraints: limit === "{}" ? {} : { repo: limit } };
+          };
+          const durations = (lasts: number | null) =>
+            lasts === null ? {} : { expiresInMinutes: lasts };
+
+          const perform = Effect.fnUntraced(function* (command: Command) {
+            switch (command.do) {
+              case "wait":
+                yield* TestClock.adjust(`${command.minutes} minutes`);
+                return "ok";
+              case "add": {
+                const { capability: of, approval: mode, repo: limit, reason } = command;
+                const added = yield* grants.add({
+                  ...target,
+                  agentName: "Claude",
+                  userId,
+                  grant: {
+                    capability: of,
+                    // The default is without a question to a person.
+                    ...(mode === "auto" ? {} : { approval: mode }),
+                    ...limitsOf(limit),
+                    ...(reason === null ? {} : { reason }),
+                    ...durations(command.minutes),
+                  },
+                });
+                ids.push(added.id);
+                return [textOf(added)];
+              }
+              case "request": {
+                const asked = yield* grants.request({
+                  organizationId,
+                  agentId,
+                  // An agent asks for itself.
+                  actor: { type: "agent", id: agentId, name: "Claude" },
+                  capabilities: command.capabilities,
+                  reason: command.reason,
+                  ...durations(command.minutes),
+                });
+                for (const { id } of asked) if (!ids.includes(id)) ids.push(id);
+                const wanted = command.repo;
+                if (wanted === null) return asked.map(requestText);
+                // Agent Auth stores the limits of a request like this.
+                yield* Effect.promise(() =>
+                  query(
+                    `update "agentCapabilityGrant" set constraints = $1 where id = any($2::text[])`,
+                    [JSON.stringify({ repo: wanted }), asked.map(({ id }) => id)],
+                  ),
+                );
+                return asked.map((each) => requestText({ ...each, constraints: { repo: wanted } }));
+              }
+              case "approve":
+              case "deny":
+                yield* grants.decide({
+                  organizationId,
+                  requestId: idAt(command.back),
+                  decision: command.do,
+                  userId,
+                  actor,
+                  options:
+                    command.do === "deny"
+                      ? {}
+                      : {
+                          ...(command.approval === "auto" ? {} : { approval: command.approval }),
+                          ...limitsOf(command.repo),
+                          ...(command.minutes === "asked"
+                            ? {}
+                            : { expiresInMinutes: command.minutes }),
+                        },
+                });
+                return "ok";
+              case "revoke": {
+                const { stillAllowedBy } = yield* grants.revoke({
+                  organizationId: command.elsewhere === "organization" ? "org_2" : organizationId,
+                  agentId: command.elsewhere === "agent" ? otherAgentId : agentId,
+                  actor,
+                  grantId: idAt(command.back),
+                });
+                return stillAllowedBy.toSorted();
+              }
+            }
+          });
+
+          for (const [index, each] of commands.entries()) {
+            const before = yield* lastEntry;
+            const answer = yield* perform(each).pipe(
+              Effect.catchTag("NotFound", () => Effect.succeed("refused")),
+            );
+            const active = yield* grants.active({ agentId });
+            const requests = yield* grants.requests({ organizationId });
+            const history = yield* grants.list({ agentId });
+            const logged = (yield* audit.list({ organizationId, limit: 5 })).flatMap((entry) =>
+              entry.seq > before ? [logText(entry)] : [],
+            );
+            const created = history.map((grant) => Date.parse(grant.createdAt));
+            observe(`after ${index + 1}`, {
+              answer,
+              active: active
+                .map(({ id, capability: of, approval: mode, constraints, createdAt }) => {
+                  const limit = constraints?.["repo"];
+                  return describeRule(
+                    ids.indexOf(id),
+                    of,
+                    { approval: mode, repo: typeof limit === "string" ? limit : null },
+                    (createdAt.getTime() - start) / 60_000,
+                  );
+                })
+                .toSorted(),
+              requests: requests
+                .flatMap((asked) => (asked.agentId === agentId ? [requestText(asked)] : []))
+                .toSorted(),
+              history: history.map(textOf).toSorted(),
+              newestFirst: created.every((at, place) => at <= (created[place - 1] ?? at)),
+              logged: logged.toReversed(),
+            });
+          }
+        }),
+      );
+    }),
+  check: (commands, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    for (const [index, owed] of expected.entries()) {
+      const name = `after ${index + 1}`;
+      const difference =
+        differs(
+          "error",
+          "grants over time",
+          seen.has(name) ? undefined : seen.get("error"),
+          undefined,
+        ) ?? differs(`${name} of ${commands.length}`, "grants over time", seen.get(name), owed);
+      if (difference) return difference;
+    }
+    return pass;
+  },
+  calibrations: [
+    {
+      name: "the wide grant is still active",
+      law: "grants over time",
+      history: { constructed: "a narrow grant after a wide one" },
+      corrupt: (observations) =>
+        observations.map(({ checkpoint, value }) => ({
+          checkpoint,
+          value:
+            checkpoint === "after 2" && typeof value === "object"
+              ? {
+                  ...value,
+                  active: ["0: tools.a.x auto any repo since 0", "1: tools.a.x auto api since 0"],
+                }
+              : value,
+        })),
+    },
+  ],
+});

@@ -76,9 +76,17 @@ export interface AuditFilter {
 
 export interface AuditVerification {
   readonly valid: boolean;
+  /** How many entries fit together, from the first one on. */
   readonly entries: number;
+  /** The first entry that is missing, changed or additional. */
   readonly brokenAt: number | null;
 }
+
+const brokenAt = (seq: number): AuditVerification => ({
+  valid: false,
+  entries: Math.max(0, seq - 1),
+  brokenAt: seq,
+});
 
 const VERIFY_PAGE = 1000;
 /** Entries of one organization wait for each other. Waiting ones must not take every connection. */
@@ -194,6 +202,7 @@ export class Audit extends Context.Service<
         together: Effect.fn("audit.together")(<A, E, R>(change: Effect.Effect<A, E, R>) =>
           Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
+              const outer = yield* Uncommitted;
               const events: Array<AuditEvent> = [];
               const result = yield* restore(change).pipe(
                 Effect.provideService(Uncommitted, events),
@@ -205,7 +214,9 @@ export class Audit extends Context.Service<
                     : Effect.fail(error).pipe(orUnavailable("Saving the change")),
                 ),
               );
-              yield* send(events);
+              // Inside of another change, that one decides if the entries stay.
+              if (outer) outer.push(...events);
+              else yield* send(events);
               return result;
             }),
           ),
@@ -224,28 +235,34 @@ export class Audit extends Context.Service<
           });
         }, orUnavailable("Reading the audit log")),
         verify: Effect.fn("audit.verify")(function* ({ organizationId }) {
-          const [head] = yield* sql<{ seq: number; hash: string }>`
-            select seq, hash from al_audit_head where org_id = ${organizationId}`;
-          const last = Number(head?.seq ?? 0);
+          // One statement, because the server writes entries while this runs.
+          const [log] = yield* sql<{ seq: number; hash: string; newest: number }>`
+            select coalesce(max(h.seq), 0) as seq, coalesce(max(h.hash), '') as hash,
+              (select coalesce(max(seq), 0) from al_audit where org_id = ${organizationId}) as newest
+            from al_audit_head h where h.org_id = ${organizationId}`;
+          const last = Number(log?.seq ?? 0);
+          const lastHash = log?.hash ?? "";
+          let read = Number.MIN_SAFE_INTEGER;
           let previous = "";
           let entries = 0;
-          while (entries < last) {
+          for (;;) {
             const rows = yield* sql<AuditRow>`select * from al_audit
-              where org_id = ${organizationId} and seq > ${entries} and seq <= ${last}
+              where org_id = ${organizationId} and seq > ${read} and seq <= ${log?.newest ?? 0}
               order by seq limit ${VERIFY_PAGE}`;
+            if (rows.length === 0) break;
             for (const row of rows) {
               const { hash: stored, ...entry } = toEntry(row);
+              if (entry.seq < 1) return brokenAt(entry.seq);
+              if (entries === last) return brokenAt(previous === lastHash ? last + 1 : last);
               const expected = yield* chainHash(previous, { organizationId, ...entry });
-              if (entry.seq !== entries + 1 || stored !== expected) {
-                return { valid: false, entries, brokenAt: entries + 1 };
-              }
+              if (entry.seq !== entries + 1 || stored !== expected) return brokenAt(entries + 1);
               previous = stored;
+              read = entry.seq;
               entries += 1;
             }
-            if (rows.length === 0) return { valid: false, entries, brokenAt: entries + 1 };
           }
-          const valid = previous === (head?.hash ?? "");
-          return { valid, entries, brokenAt: valid ? null : entries };
+          if (entries < last) return brokenAt(entries + 1);
+          return previous === lastHash ? { valid: true, entries, brokenAt: null } : brokenAt(last);
         }, orUnavailable("Checking the audit log")),
       });
     });

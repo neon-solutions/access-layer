@@ -36,6 +36,14 @@ Some services do not name themselves in that answer. A hostile server can then s
 
 Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
 
+## Approvals
+
+A person reads the arguments of a call and answers it. An approval serves one call: this agent, this tool, these arguments, and this place in the program. It works for one hour, and only once, also when equal calls come at the same time. The order of the arguments does not matter.
+
+A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, and only people of its organization see it.
+
+A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
+
 ## Limits
 
 These limits protect the memory of the server:
@@ -59,6 +67,7 @@ These limits protect the memory of the server:
 | Name of a project, server or agent                     | 80 characters                                                    |
 | Capability                                             | 300 characters                                                   |
 | Reason                                                 | 1,000 characters                                                 |
+| Text in an entry of the audit log                      | 5,000 characters, and longer ones are cut                        |
 | Note                                                   | 4,000 characters                                                 |
 | All headers of an MCP server, or all limits of a grant | 10,000 characters                                                |
 
@@ -72,6 +81,10 @@ access-layer refuses private, loopback, link-local and other special addresses, 
 
 ## Audit log
 
-Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+Each entry contains the hash of the one before it, and the log keeps the number and the hash of the newest one. So it shows whether somebody changed, removed or added an entry. The page Audit log checks the chain and names the first entry that does not fit. Somebody who can write to the database can also compute a new chain, or remove the newest entries and set the log back, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+
+A sink gets each entry once and in order, after the database saved it. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error.
 
 The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
+
+A change and its entry are saved together, or neither. The entry of a grant names the agent, how its calls are approved, the limits on arguments, and when the grant ends. The entry of a request has the reason and the time that the agent asked for, and the entry of an answer has the approval and the reason. Refused changes write no entry.

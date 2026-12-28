@@ -225,9 +225,10 @@ export class Approvals extends Context.Service<
         return found.status;
       }),
       list: Effect.fn("approvals.list")(function* ({ organizationId, pending }) {
+        const now = new Date(yield* Clock.currentTimeMillis);
         const rows = yield* sql<ApprovalRow>`${select} where ${sql.and([
           sql`p.org_id = ${organizationId}`,
-          ...(pending ? [sql`p.status = 'pending'`, sql`p.expires_at > now()`] : []),
+          ...(pending ? [sql`p.status = 'pending'`, sql`p.expires_at > ${now}`] : []),
         ])} order by p.created_at desc limit 100`.pipe(orUnavailable("Reading the approvals"));
         return yield* Effect.forEach(rows, (row) => toApproval(row));
       }),
