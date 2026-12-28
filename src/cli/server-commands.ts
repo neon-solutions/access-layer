@@ -47,3 +47,13 @@ export const resetPassword = Command.make(
   { email: Argument.String("email") },
   (input) => Effect.flatMap(operate, (commands) => commands.resetPassword(input)),
 ).pipe(Command.withDescription("Print a link that sets a new password for a user"));
+
+export const exportUi = Command.make(
+  "export-ui",
+  { directory: Argument.String("directory") },
+  (input) => Effect.flatMap(operate, (commands) => commands.exportUi(input)),
+).pipe(
+  Command.withDescription(
+    "Write the web app as static files, for a host that serves it and forwards the API",
+  ),
+);

@@ -1,0 +1,221 @@
+import { Constraints, type McpServer, type Project, type Secret } from "@server/api/schema.ts";
+import { useSuspenseQueries } from "@tanstack/react-query";
+import { Schema } from "effect";
+import { useId, useState } from "react";
+
+import { Choice, type Option } from "@/components/bits.tsx";
+import { FormDialog, text, TextField } from "@/components/form.tsx";
+import { GrantOptionFields, type GrantOptions, toPayload } from "@/components/grant-options.tsx";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { callApi } from "@/lib/api.ts";
+import { plural } from "@/lib/format.ts";
+import { projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
+import { useAction } from "@/lib/use-action.ts";
+
+type Kind = "tools" | "secrets.read" | "secrets.write";
+
+const KINDS: ReadonlyArray<Option<Kind>> = [
+  { value: "tools", label: "Call tools" },
+  { value: "secrets.read", label: "Read secrets" },
+  { value: "secrets.write", label: "Change secrets" },
+];
+
+interface Item {
+  readonly name: string;
+  readonly hint?: string | undefined;
+}
+
+/** Everything in a server or project, or the checked items. */
+const Items = ({
+  all,
+  items,
+  checked,
+  onChange,
+}: {
+  readonly all: string;
+  readonly items: ReadonlyArray<Item>;
+  readonly checked: ReadonlySet<string>;
+  readonly onChange: (checked: ReadonlySet<string>) => void;
+}) => {
+  const prefix = useId();
+  const hasAll = checked.has("*");
+  const toggle = (name: string, on: boolean) => {
+    if (name === "*") return onChange(new Set(on ? ["*"] : []));
+    const next = new Set(checked);
+    if (on) next.add(name);
+    else next.delete(name);
+    onChange(next);
+  };
+  return (
+    <div className="max-h-64 divide-y overflow-y-auto rounded-lg border">
+      {[{ name: "*", hint: undefined }, ...items].map(({ name, hint }) => (
+        <label
+          key={name}
+          htmlFor={`${prefix}-${name}`}
+          className="flex cursor-pointer items-start gap-3 px-3 py-2 text-sm hover:bg-accent/50 has-disabled:cursor-default has-disabled:opacity-50"
+        >
+          <Checkbox
+            id={`${prefix}-${name}`}
+            className="mt-0.5"
+            checked={hasAll || checked.has(name)}
+            disabled={hasAll && name !== "*"}
+            onCheckedChange={(on) => toggle(name, on)}
+          />
+          <span className="min-w-0 flex-1">
+            {name === "*" ? all : <span className="font-mono text-[0.8rem] break-all">{name}</span>}
+            {hint ? <span className="line-clamp-1 text-muted-foreground">{hint}</span> : null}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+};
+
+const parseConstraints = (value: string) => {
+  if (value === "") return {};
+  try {
+    return { constraints: Schema.decodeUnknownSync(Constraints)(JSON.parse(value)) };
+  } catch {
+    throw new Error(
+      'Write the argument limits as JSON, such as {"repo": "acme/website"} or {"amount": {"max": 100}}.',
+    );
+  }
+};
+
+const GrantForm = ({
+  agent,
+  servers,
+  projects,
+  secrets,
+  onClose,
+}: {
+  readonly agent: { readonly id: string; readonly name: string };
+  readonly servers: ReadonlyArray<McpServer>;
+  readonly projects: ReadonlyArray<Project>;
+  readonly secrets: ReadonlyArray<Secret>;
+  readonly onClose: () => void;
+}) => {
+  const [kind, setKind] = useState<Kind>(servers.length > 0 ? "tools" : "secrets.read");
+  const [server, setServer] = useState(servers[0]?.slug ?? "");
+  const [project, setProject] = useState(projects[0]?.slug ?? "default");
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [options, setOptions] = useState<GrantOptions>({ approval: "auto", duration: "none" });
+  const isTools = kind === "tools";
+  const scope = isTools ? server : project;
+  const items: ReadonlyArray<Item> = isTools
+    ? (servers.find(({ slug }) => slug === server)?.tools ?? []).map(({ name, description }) => ({
+        name,
+        hint: description,
+      }))
+    : secrets
+        .filter((secret) => secret.project === project)
+        .map(({ name, note }) => ({ name, hint: note }));
+  const names = [...checked];
+  const limitsArguments = isTools && names.length === 1 && !checked.has("*");
+  const grant = useAction({
+    inlineError: true,
+    run: async (data: FormData) => {
+      const constraints = limitsArguments ? parseConstraints(text(data, "constraints")) : {};
+      const reason = text(data, "reason");
+      await Promise.all(
+        names.map((name) =>
+          callApi(({ agents }) =>
+            agents.grant({
+              params: { id: agent.id },
+              payload: {
+                capability: `${kind}.${scope}.${name}`,
+                ...toPayload(options),
+                ...constraints,
+                ...(reason === "" ? {} : { reason }),
+              },
+            }),
+          ),
+        ),
+      );
+    },
+    onDone: onClose,
+  });
+  const restart =
+    <Value,>(set: (value: Value) => void) =>
+    (value: Value) => {
+      set(value);
+      setChecked(new Set());
+    };
+  return (
+    <FormDialog
+      open
+      wide
+      onOpenChange={(open) => (open ? undefined : onClose())}
+      title={`Grant access to ${agent.name}`}
+      submit={
+        names.length === 0 || checked.has("*")
+          ? "Grant"
+          : `Grant ${plural(names.length, isTools ? "tool" : "secret")}`
+      }
+      pending={grant.isPending || names.length === 0}
+      error={grant.error}
+      onSubmit={grant.mutate}
+    >
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="grant-kind">May</FieldLabel>
+          <Choice id="grant-kind" value={kind} onChange={restart(setKind)} options={KINDS} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="grant-scope">
+            {isTools ? "Of the server" : "In the project"}
+          </FieldLabel>
+          {isTools ? (
+            <Choice
+              id="grant-scope"
+              value={server}
+              onChange={restart(setServer)}
+              options={servers.map(({ slug, name }) => ({ value: slug, label: name }))}
+            />
+          ) : (
+            <Choice
+              id="grant-scope"
+              value={project}
+              onChange={restart(setProject)}
+              options={projects.map(({ slug, name }) => ({ value: slug, label: name }))}
+            />
+          )}
+        </Field>
+      </div>
+      {isTools && servers.length === 0 ? (
+        <p className="text-muted-foreground">Add an MCP server first.</p>
+      ) : (
+        <Items
+          key={`${kind}-${scope}`}
+          all={isTools ? "Every tool, also future ones" : "Every secret, also future ones"}
+          items={items}
+          checked={checked}
+          onChange={setChecked}
+        />
+      )}
+      <GrantOptionFields value={options} onChange={setOptions} />
+      {limitsArguments ? (
+        <TextField
+          label="Argument limits"
+          name="constraints"
+          spellCheck={false}
+          className="font-mono text-[0.8rem]"
+          placeholder='{"repo": {"in": ["acme/website"]}}'
+          hint="Optional. JSON with allowed values, or eq, in, not_in, min and max for each argument."
+        />
+      ) : null}
+      <TextField label="Reason" name="reason" hint="Optional. It appears in the audit log." />
+    </FormDialog>
+  );
+};
+
+export const GrantDialog = (props: {
+  readonly agent: { readonly id: string; readonly name: string };
+  readonly onClose: () => void;
+}) => {
+  const [{ data: servers }, { data: projects }, { data: secrets }] = useSuspenseQueries({
+    queries: [serversQuery, projectsQuery, secretsQuery],
+  });
+  return <GrantForm {...props} servers={servers} projects={projects} secrets={secrets} />;
+};

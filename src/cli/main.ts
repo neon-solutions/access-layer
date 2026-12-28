@@ -9,6 +9,7 @@ import { Credentials } from "./credentials.ts";
 import { ExitWith } from "./exit.ts";
 import { login, logout, request, whoami } from "./login.ts";
 import {
+  exportUi,
   generateKey,
   migrate,
   resetPassword,
@@ -35,7 +36,7 @@ const accessLayer = Command.make("access-layer").pipe(
     },
     {
       group: "Server",
-      commands: [serve, migrate, setupLink, resetPassword, generateKey, rotateKey],
+      commands: [serve, migrate, setupLink, resetPassword, generateKey, rotateKey, exportUi],
     },
   ]),
 );

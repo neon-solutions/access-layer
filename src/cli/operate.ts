@@ -25,7 +25,7 @@ import { optionsFromEnv } from "../env.ts";
 import { migrateAll, resolveOptions } from "../index.ts";
 import { Maintenance } from "../services/maintenance.ts";
 import { reencryptValues } from "../services/secret-values.ts";
-import { ui } from "../ui.ts";
+import { ui, uiFiles } from "../ui.ts";
 import { CliFailure } from "./failure.ts";
 import { portConfig } from "./server-commands.ts";
 
@@ -204,3 +204,26 @@ export const resetPassword = Effect.fn("cli.reset_password")(function* ({
   const link = yield* withServices(Effect.flatMap(Auth, (auth) => auth.resetLink({ email })));
   yield* Console.log(`Valid for one hour:\n${link}`);
 });
+
+export const exportUi = Effect.fn("cli.export_ui")(function* ({
+  directory,
+}: {
+  readonly directory: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const files = uiFiles();
+  if (files.size === 0) {
+    return yield* new CliFailure({ message: "This build has no web app. Run: pnpm run build" });
+  }
+  yield* Effect.forEach(
+    files,
+    Effect.fnUntraced(function* ([name, content]) {
+      const file = path.join(directory, name);
+      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+      yield* fs.writeFile(file, content);
+    }),
+    { concurrency: 8, discard: true },
+  );
+  return yield* Console.log(`Wrote ${files.size} files to ${directory}`);
+}, Effect.mapError(fail));

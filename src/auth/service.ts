@@ -1,6 +1,4 @@
-import { oauthProviderAuthServerMetadata } from "@better-auth/oauth-provider";
 import { isAPIError } from "better-auth/api";
-import { getMigrations } from "better-auth/db/migration";
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
@@ -22,7 +20,7 @@ import { orUnavailable } from "../db/helpers.ts";
 import { type AgentIdentity, Agents, TOKEN_PREFIX } from "../services/agents.ts";
 import { Audit, systemActor } from "../services/audit.ts";
 import { readRole } from "../services/team.ts";
-import { type AccessLayerAuth, createAuth, setupHeaders } from "./auth.ts";
+import { createAuth } from "./auth.ts";
 import { sqlClientDialect } from "./dialect.ts";
 
 export interface Viewer {
@@ -102,7 +100,7 @@ export class Auth extends Context.Service<
       const services = yield* Effect.context();
       const run = Effect.runPromiseWith(services);
 
-      const auth: AccessLayerAuth = createAuth({
+      const auth = createAuth({
         baseUrl: settings.baseUrl,
         secret: options.secret,
         dialect: sqlClientDialect(sql, services),
@@ -156,7 +154,7 @@ export class Auth extends Context.Service<
 
       /** OAuth access tokens are JWTs for the resource `/mcp`, signed by this server. */
       const fromAccessToken = Effect.fn("auth.from_access_token")(function* (token: string) {
-        const keys = yield* call(() => auth.api.getJwks()).pipe(
+        const keys = yield* call(() => auth.signingKeys()).pipe(
           orUnavailable("Reading the signing keys"),
         );
         const verified = yield* Effect.tryPromise({
@@ -175,9 +173,7 @@ export class Auth extends Context.Service<
       /** Agent Auth: the agent signs a short token with its own key for every request. */
       const fromSignedToken = Effect.fn("auth.from_signed_token")(function* (token: string) {
         const session = yield* call(() =>
-          auth.api.getAgentSession({
-            headers: new Headers({ authorization: `Bearer ${token}` }),
-          }),
+          auth.agentSession(new Headers({ authorization: `Bearer ${token}` })),
         ).pipe(
           Effect.catchTag("AuthFailed", (error) =>
             Effect.gen(function* () {
@@ -217,15 +213,15 @@ export class Auth extends Context.Service<
           orUnavailable("Signing in"),
         ),
         authorizationServerMetadata: Effect.fn("auth.metadata")(
-          (request: Request) => call(() => oauthProviderAuthServerMetadata(auth)(request)),
+          (request: Request) => call(() => auth.metadata(request)),
           orUnavailable("Reading the OAuth settings"),
         ),
-        agentConfiguration: call(() => auth.api.getAgentConfiguration()).pipe(
+        agentConfiguration: call(() => auth.agentConfiguration()).pipe(
           Effect.withSpan("auth.agent_configuration"),
           orUnavailable("Reading the Agent Auth settings"),
         ),
         viewer: Effect.fn("auth.viewer")(function* ({ headers }) {
-          const found = yield* call(() => auth.api.getSession({ headers })).pipe(
+          const found = yield* call(() => auth.session(headers)).pipe(
             orUnavailable("Reading the session"),
           );
           if (!found) return yield* new Unauthorized({ message: "Sign in first" });
@@ -282,16 +278,18 @@ export class Auth extends Context.Service<
           }
           return yield* Effect.gen(function* () {
             const signedUp = yield* call(() =>
-              auth.api.signUpEmail({
-                body: { name: input.name, email: input.email, password: input.password },
-                headers: setupHeaders(),
-                returnHeaders: true,
+              auth.signUpOwner({
+                name: input.name,
+                email: input.email,
+                password: input.password,
               }),
             );
-            const userId = signedUp.response.user.id;
+            const userId = signedUp.userId;
             const organization = yield* call(() =>
-              auth.api.createOrganization({
-                body: { name: input.organization, slug: slugify(input.organization), userId },
+              auth.createOrganization({
+                name: input.organization,
+                slug: slugify(input.organization),
+                userId,
               }),
             );
             yield* sql`update session set "activeOrganizationId" = ${organization.id}
@@ -321,20 +319,19 @@ export class Auth extends Context.Service<
           if (!user) return yield* new NotFound({ message: `Nobody has the address ${email}` });
           const token = randomToken();
           const now = yield* Clock.currentTimeMillis;
-          yield* call(async () => {
-            const { internalAdapter } = await auth.$context;
-            await internalAdapter.createVerificationValue({
-              identifier: `reset-password:${token}`,
-              value: user.id,
+          yield* call(() =>
+            auth.saveResetToken({
+              token,
+              userId: user.id,
               expiresAt: new Date(now + 60 * 60_000),
-            });
-          }).pipe(orUnavailable("Creating the link"));
+            }),
+          ).pipe(orUnavailable("Creating the link"));
           return `${settings.baseUrl}/reset-password?token=${token}`;
         }),
-        migrate: call(async () => {
-          const { runMigrations } = await getMigrations(auth.options, { throwOnUnsafe: true });
-          await runMigrations();
-        }).pipe(Effect.withSpan("auth.migrate"), orUnavailable("Creating the tables")),
+        migrate: call(() => auth.migrate()).pipe(
+          Effect.withSpan("auth.migrate"),
+          orUnavailable("Creating the tables"),
+        ),
       });
     });
 

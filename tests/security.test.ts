@@ -37,11 +37,11 @@ describe("requests to servers that a user configured", () => {
 
   it("refuses internal hosts, http and redirects", async () => {
     const guarded = guardedFetch({ allowPrivateNetwork: false });
-    await expect(guarded.fetch("https://127.0.0.1/")).rejects.toThrow();
-    await expect(guarded.fetch("https://2130706433/")).rejects.toThrow();
-    await expect(guarded.fetch("https://[::1]/")).rejects.toThrow();
+    await expect(guarded.fetch("https://127.0.0.1/")).rejects.toThrow("internal address");
+    await expect(guarded.fetch("https://2130706433/")).rejects.toThrow("internal address");
+    await expect(guarded.fetch("https://[::1]/")).rejects.toThrow("internal address");
     // A public name with a private address.
-    await expect(guarded.fetch("https://localtest.me/")).rejects.toThrow();
+    await expect(guarded.fetch("https://localtest.me/")).rejects.toThrow("internal address");
     await expect(guarded.fetch("http://example.com/")).rejects.toThrow("https://");
     await guarded.close();
 
@@ -131,7 +131,7 @@ describe("data at rest", () => {
     const answers = await Promise.all(
       ["KEY", "OTHER"].map((name) => app.owner("POST", `/api/v1/secrets/default/${name}/reveal`)),
     );
-    expect(answers.map(({ status }) => status).toSorted()).toEqual([200, 503]);
+    expect(answers.map(({ status }) => status).toSorted((a, b) => a - b)).toEqual([200, 503]);
     await database.query("update al_secret_value set value = $1 where key = $2", [
       two?.value,
       two?.key,

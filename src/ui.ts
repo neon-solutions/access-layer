@@ -7,13 +7,13 @@ export interface UiAsset {
   readonly type: string;
   /** Compressed with Brotli, as base64. */
   readonly body: string;
-  /** Only the start page has one. */
-  readonly contentSecurityPolicy?: string | undefined;
 }
 
 const START_PAGE = "/index.html";
 
 const securityHeaders = {
+  // The start page has the rest of the policy in its `<meta>`, so that it holds on every host.
+  "content-security-policy": "frame-ancestors 'none'",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -39,10 +39,16 @@ export const ui: Ui = {
         "cache-control": pathname.startsWith("/assets/")
           ? "public, max-age=31536000, immutable"
           : "no-cache",
-        ...(asset.contentSecurityPolicy
-          ? { "content-security-policy": asset.contentSecurityPolicy }
-          : {}),
       },
     });
   },
 };
+
+/** The files of the web app, for a host that serves them itself. */
+export const uiFiles = (): ReadonlyMap<string, Uint8Array> =>
+  new Map(
+    Object.entries(assets).map(([path, { body }]) => [
+      path,
+      brotliDecompressSync(Buffer.from(body, "base64")),
+    ]),
+  );

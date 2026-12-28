@@ -1,9 +1,11 @@
 import { agentAuth } from "@better-auth/agent-auth";
-import { oauthProvider } from "@better-auth/oauth-provider";
+import { oauthProvider, oauthProviderAuthServerMetadata } from "@better-auth/oauth-provider";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
+import { getMigrations } from "better-auth/db/migration";
 import { jwt } from "better-auth/plugins/jwt";
 import { organization } from "better-auth/plugins/organization";
+import type { JSONWebKeySet } from "jose";
 import type { Dialect } from "kysely";
 
 import type { EmailSender } from "../adapters/contracts.ts";
@@ -82,9 +84,43 @@ const disabledPaths = [
 
 /** Signs the first user up without an invitation. The value never leaves this process. */
 const setupNonce = crypto.randomUUID();
-export const setupHeaders = () => new Headers({ [SETUP_HEADER]: setupNonce });
 
-export const createAuth = (dependencies: AuthDependencies) => {
+/** The parts of Better Auth that access-layer uses. */
+export interface AccessLayerAuth {
+  readonly handler: (request: Request) => Promise<Response>;
+  readonly metadata: (request: Request) => Promise<Response>;
+  readonly agentConfiguration: () => Promise<unknown>;
+  readonly signingKeys: () => Promise<JSONWebKeySet>;
+  readonly session: (headers: Headers) => Promise<{
+    readonly user: { readonly id: string; readonly name: string; readonly email: string };
+    readonly session: {
+      readonly id: string;
+      readonly activeOrganizationId?: string | null | undefined;
+    };
+  } | null>;
+  readonly agentSession: (
+    headers: Headers,
+  ) => Promise<{ readonly agentId: string; readonly userId: string | null } | null>;
+  /** The first user, who needs no invitation. The headers hold the session cookie. */
+  readonly signUpOwner: (input: {
+    readonly name: string;
+    readonly email: string;
+    readonly password: string;
+  }) => Promise<{ readonly userId: string; readonly headers: Headers }>;
+  readonly createOrganization: (input: {
+    readonly name: string;
+    readonly slug: string;
+    readonly userId: string;
+  }) => Promise<{ readonly id: string }>;
+  readonly saveResetToken: (input: {
+    readonly token: string;
+    readonly userId: string;
+    readonly expiresAt: Date;
+  }) => Promise<void>;
+  readonly migrate: () => Promise<void>;
+}
+
+export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
   const { baseUrl, email } = dependencies;
   const mcpResource = `${baseUrl}/mcp`;
   const memberEvent = (
@@ -102,7 +138,7 @@ export const createAuth = (dependencies: AuthDependencies) => {
       detail,
     });
 
-  return betterAuth({
+  const auth = betterAuth({
     appName: "access-layer",
     baseURL: baseUrl,
     basePath: "/api/auth",
@@ -252,6 +288,34 @@ export const createAuth = (dependencies: AuthDependencies) => {
       accessLayerSchema(),
     ],
   });
-};
 
-export type AccessLayerAuth = ReturnType<typeof createAuth>;
+  return {
+    handler: (request) => auth.handler(request),
+    metadata: oauthProviderAuthServerMetadata(auth),
+    agentConfiguration: () => auth.api.getAgentConfiguration(),
+    signingKeys: () => auth.api.getJwks(),
+    session: (headers) => auth.api.getSession({ headers }),
+    agentSession: (headers) => auth.api.getAgentSession({ headers }),
+    signUpOwner: async (body) => {
+      const { response, headers } = await auth.api.signUpEmail({
+        body,
+        headers: new Headers({ [SETUP_HEADER]: setupNonce }),
+        returnHeaders: true,
+      });
+      return { userId: response.user.id, headers };
+    },
+    createOrganization: (body) => auth.api.createOrganization({ body }),
+    saveResetToken: async ({ token, userId, expiresAt }) => {
+      const { internalAdapter } = await auth.$context;
+      await internalAdapter.createVerificationValue({
+        identifier: `reset-password:${token}`,
+        value: userId,
+        expiresAt,
+      });
+    },
+    migrate: async () => {
+      const { runMigrations } = await getMigrations(auth.options, { throwOnUnsafe: true });
+      await runMigrations();
+    },
+  };
+};

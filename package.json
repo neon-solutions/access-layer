@@ -47,7 +47,7 @@
   "scripts": {
     "dev": "node --watch src/cli/main.ts serve",
     "build": "rm -rf dist && tsc -p tsconfig.build.json && pnpm run build:ui",
-    "build:ui": "pnpm --filter access-layer-web run build && node scripts/embed-ui.ts",
+    "build:ui": "pnpm --filter access-layer-web run build && node scripts/finish-build.ts",
     "typecheck": "tsc --noEmit",
     "lint": "effect-tsgo oxlint --type-aware --deny-warnings src tests",
     "test": "vitest run",

@@ -1,0 +1,354 @@
+import type { Grant } from "@server/api/schema.ts";
+import { useSuspenseQueries } from "@tanstack/react-query";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { PlusIcon } from "lucide-react";
+import { Suspense, useState } from "react";
+
+import { Snippet, Status, Time, type Tone } from "@/components/bits.tsx";
+import { ConnectAgent } from "@/components/connect-agent.tsx";
+import { ConfirmButton, FormDialog, text, TextField } from "@/components/form.tsx";
+import { GrantDialog } from "@/components/grant-dialog.tsx";
+import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { callApi } from "@/lib/api.ts";
+import { agentQuery, meQuery, projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
+import { useAction } from "@/lib/use-action.ts";
+
+const TONES: Readonly<Record<Grant["status"], Tone>> = {
+  active: "good",
+  pending: "warn",
+  expired: "off",
+  denied: "off",
+  revoked: "off",
+};
+
+const LABELS: Readonly<Record<Grant["status"], string>> = {
+  active: "Active",
+  pending: "Requested",
+  expired: "Expired",
+  denied: "Denied",
+  revoked: "Revoked",
+};
+
+const GrantRow = ({
+  grant,
+  agentId,
+  isAdmin,
+}: {
+  readonly grant: Grant;
+  readonly agentId: string;
+  readonly isAdmin: boolean;
+}) => {
+  const revoke = useAction({
+    run: () =>
+      callApi(({ agents }) => agents.revokeGrant({ params: { id: agentId, grantId: grant.id } })),
+    done: ({ stillAllowedBy }) =>
+      stillAllowedBy.length > 0
+        ? `Revoked. ${stillAllowedBy.join(", ")} still allows it.`
+        : "Revoked",
+  });
+  return (
+    <Row className="items-start">
+      <div className="min-w-0 flex-1 basis-64 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-[0.8rem] break-all">{grant.capability}</span>
+          {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
+        </div>
+        {grant.constraints ? (
+          <p className="font-mono text-xs break-all text-muted-foreground">
+            {JSON.stringify(grant.constraints)}
+          </p>
+        ) : null}
+        {grant.reason ? <p className="text-muted-foreground">{grant.reason}</p> : null}
+      </div>
+      <div className="flex min-h-7 items-center gap-3 text-muted-foreground">
+        {grant.status === "active" ? (
+          <span>
+            {grant.expiresAt ? (
+              <>
+                Ends <Time value={grant.expiresAt} />
+              </>
+            ) : (
+              "Until revoked"
+            )}
+          </span>
+        ) : (
+          <Status tone={TONES[grant.status]}>{LABELS[grant.status]}</Status>
+        )}
+        {isAdmin && grant.status === "active" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={revoke.isPending}
+            onClick={() => revoke.mutate()}
+          >
+            Revoke
+          </Button>
+        ) : null}
+        {isAdmin && grant.status === "pending" ? (
+          <Button variant="outline" size="sm" render={<Link to="/approvals" />}>
+            Answer
+          </Button>
+        ) : null}
+      </div>
+    </Row>
+  );
+};
+
+const Agent = () => {
+  const { id } = Route.useParams();
+  const [{ data: me }, { data: agent }] = useSuspenseQueries({
+    queries: [meQuery, agentQuery(id)],
+  });
+  const navigate = useNavigate();
+  const [open, setOpen] = useState<"grant" | "token" | "edit">();
+  const [showsOld, setShowsOld] = useState(false);
+  const [token, setToken] = useState<string>();
+  const isAdmin = me.organization?.role !== "member";
+  const params = { id };
+  const close = () => setOpen(undefined);
+
+  const createToken = useAction({
+    inlineError: true,
+    run: (data: FormData) => {
+      const days = text(data, "days");
+      return callApi(({ agents }) =>
+        agents.createToken({
+          params,
+          payload: {
+            name: text(data, "name"),
+            ...(days === "" ? {} : { expiresInDays: Number(days) }),
+          },
+        }),
+      );
+    },
+    onDone: (created) => {
+      close();
+      setToken(created.token);
+    },
+  });
+  const revokeToken = useAction({
+    run: (tokenId: string) =>
+      callApi(({ agents }) => agents.revokeToken({ params: { id, tokenId } })),
+    done: "Revoked the token",
+  });
+  const update = useAction({
+    inlineError: true,
+    run: (data: FormData) =>
+      callApi(({ agents }) =>
+        agents.update({
+          params,
+          payload: { name: text(data, "name"), description: text(data, "description") },
+        }),
+      ),
+    onDone: close,
+  });
+  const remove = useAction({
+    run: () => callApi(({ agents }) => agents.remove({ params })),
+    done: `Deleted ${agent.name}`,
+    onDone: () => navigate({ to: "/agents" }),
+    remove: agentQuery(id).queryKey,
+  });
+
+  const current = agent.grants.filter(({ status }) => status === "active" || status === "pending");
+  const old = agent.grants.filter((grant) => !current.includes(grant));
+  const shown = showsOld ? [...current, ...old] : current;
+  return (
+    <Page
+      title={agent.name}
+      description={[agent.ownerName && `Belongs to ${agent.ownerName}`, agent.description]
+        .filter(Boolean)
+        .join(" · ")}
+      action={
+        <Button variant="outline" onClick={() => setOpen("edit")}>
+          Edit
+        </Button>
+      }
+    >
+      <Section
+        title="Access"
+        action={
+          isAdmin ? (
+            <Button size="sm" onClick={() => setOpen("grant")}>
+              <PlusIcon /> Grant access
+            </Button>
+          ) : null
+        }
+      >
+        {shown.length === 0 ? (
+          <Empty>
+            {isAdmin
+              ? "This agent may not use anything yet."
+              : "This agent may not use anything yet. It can ask an administrator with the tool request_access."}
+          </Empty>
+        ) : (
+          <Rows>
+            {shown.map((grant) => (
+              <GrantRow key={grant.id} grant={grant} agentId={id} isAdmin={isAdmin} />
+            ))}
+          </Rows>
+        )}
+        {old.length > 0 ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2 -ml-2.5 text-muted-foreground"
+            onClick={() => setShowsOld(!showsOld)}
+          >
+            {showsOld ? "Hide former access" : `Show former access (${old.length})`}
+          </Button>
+        ) : null}
+      </Section>
+
+      {agent.keypair ? null : (
+        <Section title="Connect">
+          <ConnectAgent />
+        </Section>
+      )}
+
+      {agent.keypair ? (
+        <Section title="Sign-in">
+          <Empty>
+            This agent signs its requests with a key pair that never leaves its machine. Delete the
+            agent to end its access.
+          </Empty>
+        </Section>
+      ) : (
+        <Section
+          title="Tokens"
+          description="For programs and clients that cannot sign in through the browser."
+          action={
+            <Button variant="outline" size="sm" onClick={() => setOpen("token")}>
+              Create token
+            </Button>
+          }
+        >
+          {agent.tokens.length === 0 ? (
+            <Empty>There are no tokens.</Empty>
+          ) : (
+            <Rows>
+              {agent.tokens.map((item) => (
+                <Row key={item.id}>
+                  <span className="min-w-0 flex-1 basis-56">
+                    <span className="font-medium">{item.name}</span>{" "}
+                    <span className="font-mono text-xs text-muted-foreground">{item.prefix}…</span>
+                    <span className="block text-muted-foreground">
+                      {item.expiresAt ? (
+                        <>
+                          Expires <Time value={item.expiresAt} />
+                        </>
+                      ) : (
+                        "Does not expire"
+                      )}
+                      {" · "}
+                      {item.lastUsedAt ? (
+                        <>
+                          Used <Time value={item.lastUsedAt} />
+                        </>
+                      ) : (
+                        "Never used"
+                      )}
+                    </span>
+                  </span>
+                  <ConfirmButton
+                    label="Revoke"
+                    title={`Revoke ${item.name}?`}
+                    description="Whatever uses this token loses access right away."
+                    pending={revokeToken.isPending}
+                    onConfirm={() => revokeToken.mutate(item.id)}
+                  />
+                </Row>
+              ))}
+            </Rows>
+          )}
+        </Section>
+      )}
+
+      <ConfirmButton
+        label="Delete agent"
+        title={`Delete ${agent.name}?`}
+        description="It loses its access and its tokens right away. The audit log keeps what it did."
+        onConfirm={() => remove.mutate()}
+      />
+
+      {open === "grant" ? (
+        <Suspense>
+          <GrantDialog agent={agent} onClose={close} />
+        </Suspense>
+      ) : null}
+      {open === "token" ? (
+        <FormDialog
+          open
+          onOpenChange={close}
+          title="Create a token"
+          submit="Create token"
+          pending={createToken.isPending}
+          error={createToken.error}
+          onSubmit={createToken.mutate}
+        >
+          <TextField label="Name" name="name" required autoFocus placeholder="CI" maxLength={80} />
+          <TextField
+            label="Days until it expires"
+            name="days"
+            pattern="[0-9]{1,4}"
+            title="A number of days"
+            defaultValue="90"
+            hint="Leave it empty for a token without an end."
+          />
+        </FormDialog>
+      ) : null}
+      {open === "edit" ? (
+        <FormDialog
+          open
+          onOpenChange={close}
+          title={agent.name}
+          submit="Save"
+          pending={update.isPending}
+          error={update.error}
+          onSubmit={update.mutate}
+        >
+          <TextField label="Name" name="name" required maxLength={80} defaultValue={agent.name} />
+          <TextField
+            label="Description"
+            name="description"
+            maxLength={1000}
+            defaultValue={agent.description}
+          />
+        </FormDialog>
+      ) : null}
+      {token ? (
+        <Dialog open onOpenChange={() => setToken(undefined)}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Copy the token now</DialogTitle>
+              <DialogDescription>
+                It appears only once. Send it as a bearer token to {window.location.origin}/mcp, or
+                set it as ACCESS_LAYER_TOKEN for the command line.
+              </DialogDescription>
+            </DialogHeader>
+            <Snippet>{token}</Snippet>
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </Page>
+  );
+};
+
+export const Route = createFileRoute("/_app/agents/$id")({
+  loader: async ({ context: { queryClient }, params }) => {
+    // The grant dialog needs these.
+    void queryClient.prefetchQuery(serversQuery);
+    void queryClient.prefetchQuery(projectsQuery);
+    void queryClient.prefetchQuery(secretsQuery);
+    await queryClient.ensureQueryData(agentQuery(params.id));
+  },
+  component: Agent,
+});
