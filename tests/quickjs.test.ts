@@ -204,6 +204,7 @@ test("calls wait when a program starts too many at once", async () => {
 test("calls with large arguments wait too, and one that is too large fails", async () => {
   let open = 0;
   let most = 0;
+  const two = Promise.withResolvers<void>();
   const result = await run(
     `const s = "x".repeat(900_000);
      await Promise.all(Array.from({ length: 4 }, (_, a) => tools.math.add({ a, b: 1, s })));
@@ -211,6 +212,9 @@ test("calls with large arguments wait too, and one that is too large fails", asy
     async (call) => {
       open += 1;
       most = Math.max(most, open);
+      // On a slow machine, the first call would be over before the second one is there.
+      if (open === 2) two.resolve();
+      await two.promise;
       await new Promise((resolve) => setTimeout(resolve, 5));
       open -= 1;
       return add(call);
