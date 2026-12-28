@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 /** The server that `pnpm dev` in the root starts. */
-const server = "http://localhost:3000";
+const server = `http://127.0.0.1:${process.env["PORT"] ?? 3000}`;
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },

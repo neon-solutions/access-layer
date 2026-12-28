@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { setupTokenFor } from "../src/core/keyring.ts";
 import { guardedFetch, isInternalAddress } from "../src/downstream/network.ts";
-import { createAccessLayer } from "../src/index.ts";
+import { type AuditEvent, createAccessLayer } from "../src/index.ts";
 import { browser, OWNER, SECRET, startApp, type TestApp } from "./support/app.ts";
 import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 import { listen } from "./support/downstream.ts";
@@ -98,6 +98,43 @@ describe("data at rest", () => {
       const rows = await database.query(`select * from "${name}"`);
       expect(JSON.stringify(rows)).not.toContain("plain-value-1");
     }
+  });
+
+  it("makes no change that the audit log cannot record", async () => {
+    const sent: Array<AuditEvent> = [];
+    const storage = await emptyDatabase();
+    const { owner, createAgent, close } = await startApp({
+      storage: storage.storage,
+      auditSinks: [{ write: async (event) => void sent.push(event) }],
+    });
+    const agent = await createAgent([{ capability: "secrets.read.default.OLD" }]);
+    await owner("POST", "/api/v1/secrets", { project: "default", name: "OLD", value: "first" });
+    expect(sent.at(-1)).toMatchObject({ action: "secret.create", target: "default/OLD" });
+    const read = async () => ({
+      secrets: (await owner("GET", "/api/v1/secrets")).body,
+      servers: (await owner("GET", "/api/v1/servers")).body,
+      agent: (await owner("GET", `/api/v1/agents/${agent.id}`)).body,
+    });
+    const before = await read();
+    const entries = sent.length;
+
+    await storage.query("alter table al_audit add constraint full_disk check (seq < 0) not valid");
+    for (const [method, path, body] of [
+      ["POST", "/secrets", { project: "default", name: "NEW", value: "x" }],
+      ["PATCH", "/secrets/default/OLD", { value: "second" }],
+      ["DELETE", "/secrets/default/OLD", undefined],
+      ["POST", "/servers", { slug: "x", name: "X", url: "https://example.com", auth: "oauth" }],
+      ["POST", `/agents/${agent.id}/grants`, { capability: "secrets.read.*" }],
+      ["DELETE", `/agents/${agent.id}`, undefined],
+    ] as const) {
+      expect((await owner(method, `/api/v1${path}`, body)).status, `${method} ${path}`).toBe(503);
+    }
+    await storage.query("alter table al_audit drop constraint full_disk");
+
+    expect(await read()).toEqual(before);
+    expect((await agent.call("GET", "/secrets/default/OLD")).body.value).toBe("first");
+    expect(sent.slice(entries).map(({ action }) => action)).toEqual(["secret.read"]);
+    await close();
   });
 
   it("notices when somebody edits, moves or deletes audit entries", async () => {

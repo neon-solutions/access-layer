@@ -163,16 +163,18 @@ export class Approvals extends Context.Service<
           value: JSON.stringify(call.arguments),
           context: `approval/${id}`,
         });
-        const inserted = yield* sql<{ id: string }>`insert into al_approval
-          (id, org_id, agent_id, grant_id, capability, args_hash, call_ref, arguments, created_at,
-            expires_at)
-          values (${id}, ${agent.organizationId}, ${agent.agentId}, ${call.grantId}, ${capability},
-            ${argsHash}, ${callRef}, ${encrypted}, ${at}, ${new Date(now + OPEN_MINUTES * 60_000)})
-          on conflict (agent_id, capability, args_hash, call_ref)
-            where status in ('pending', 'approved') do nothing returning id`.pipe(
-          orUnavailable("Asking for approval"),
-        );
-        if (inserted[0]) {
+        const asked = yield* Effect.gen(function* () {
+          const [inserted] = yield* sql<{ id: string }>`insert into al_approval
+            (id, org_id, agent_id, grant_id, capability, args_hash, call_ref, arguments,
+              created_at, expires_at)
+            values (${id}, ${agent.organizationId}, ${agent.agentId}, ${call.grantId},
+              ${capability}, ${argsHash}, ${callRef}, ${encrypted}, ${at},
+              ${new Date(now + OPEN_MINUTES * 60_000)})
+            on conflict (agent_id, capability, args_hash, call_ref)
+              where status in ('pending', 'approved') do nothing returning id`.pipe(
+            orUnavailable("Asking for approval"),
+          );
+          if (!inserted) return false;
           yield* audit.record({
             organizationId: agent.organizationId,
             actor: agentActor(agent),
@@ -181,8 +183,9 @@ export class Approvals extends Context.Service<
             outcome: "pending",
             detail: { approvalId: id },
           });
-          return { approved: false, approvalId: id };
-        }
+          return true;
+        }).pipe(audit.together);
+        if (asked) return { approved: false, approvalId: id };
         const [open] = yield* sql<{ id: string }>`select id from al_approval
           where ${same} and status in ('pending', 'approved')`.pipe(
           orUnavailable("Reading the approval"),
@@ -241,7 +244,7 @@ export class Approvals extends Context.Service<
           },
         });
         return approval;
-      }),
+      }, audit.together),
     });
   });
 

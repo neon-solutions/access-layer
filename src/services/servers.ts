@@ -190,24 +190,26 @@ export class Servers extends Context.Service<
           clientSecret: oauthConfig.clientSecret,
         });
         const id = newId("srv");
-        const created = yield* sql`insert into al_server
-          (id, org_id, slug, name, url, auth, headers, oauth, status)
-          values (${id}, ${input.organizationId}, ${input.slug}, ${input.name}, ${input.url},
-            ${input.auth}, ${jsonb(sql, headers)}, ${jsonb(sql, oauthConfig)},
-            ${input.auth === "oauth" ? "needs_auth" : "unknown"})
-          on conflict (org_id, slug) do nothing returning id`.pipe(
-          orUnavailable("Saving the server"),
-        );
-        if (created.length === 0) {
-          return yield* new Conflict({ message: `A server named ${input.slug} exists already` });
-        }
-        yield* audit.record({
-          organizationId: input.organizationId,
-          actor: input.actor,
-          action: "server.create",
-          target: input.slug,
-          detail: { url: input.url, auth: input.auth, headers: Object.keys(headers) },
-        });
+        yield* Effect.gen(function* () {
+          const created = yield* sql`insert into al_server
+            (id, org_id, slug, name, url, auth, headers, oauth, status)
+            values (${id}, ${input.organizationId}, ${input.slug}, ${input.name}, ${input.url},
+              ${input.auth}, ${jsonb(sql, headers)}, ${jsonb(sql, oauthConfig)},
+              ${input.auth === "oauth" ? "needs_auth" : "unknown"})
+            on conflict (org_id, slug) do nothing returning id`.pipe(
+            orUnavailable("Saving the server"),
+          );
+          if (created.length === 0) {
+            return yield* new Conflict({ message: `A server named ${input.slug} exists already` });
+          }
+          yield* audit.record({
+            organizationId: input.organizationId,
+            actor: input.actor,
+            action: "server.create",
+            target: input.slug,
+            detail: { url: input.url, auth: input.auth, headers: Object.keys(headers) },
+          });
+        }).pipe(audit.together);
         const target = { organizationId: input.organizationId, id };
         if (input.auth === "oauth") return toServer(yield* Effect.orDie(find(target)));
         return yield* Effect.catchTag(check(target), "NotFound", Effect.die);
@@ -234,14 +236,19 @@ export class Servers extends Context.Service<
         yield* sql`update al_server set name = ${next.name}, url = ${next.url},
           auth = ${next.auth}, headers = ${jsonb(sql, next.headers)},
           oauth = ${jsonb(sql, next.oauth)}, enabled = ${next.enabled}, revision = revision + 1
-          where id = ${current.id}`.pipe(orUnavailable("Saving the server"));
-        yield* audit.record({
-          organizationId: target.organizationId,
-          actor,
-          action: "server.update",
-          target: current.slug,
-          detail: { changed: Object.keys(changes) },
-        });
+          where id = ${current.id}`.pipe(
+          orUnavailable("Saving the server"),
+          Effect.andThen(
+            audit.record({
+              organizationId: target.organizationId,
+              actor,
+              action: "server.update",
+              target: current.slug,
+              detail: { changed: Object.keys(changes) },
+            }),
+          ),
+          audit.together,
+        );
         if (!next.enabled) return toServer(yield* find(target));
         return yield* check(target);
       }),
@@ -250,13 +257,16 @@ export class Servers extends Context.Service<
         yield* oauth.disconnect(server);
         yield* sql`delete from al_server where id = ${server.id}`.pipe(
           orUnavailable("Deleting the server"),
+          Effect.andThen(
+            audit.record({
+              organizationId: target.organizationId,
+              actor,
+              action: "server.delete",
+              target: server.slug,
+            }),
+          ),
+          audit.together,
         );
-        yield* audit.record({
-          organizationId: target.organizationId,
-          actor,
-          action: "server.delete",
-          target: server.slug,
-        });
       }),
       check,
       connect: Effect.fn("servers.connect")(function* ({ userId, ...target }) {
@@ -272,13 +282,16 @@ export class Servers extends Context.Service<
         const server = yield* find(target);
         yield* sql`update al_server set revision = revision + 1 where id = ${serverId}`.pipe(
           orUnavailable("Saving the server"),
+          Effect.andThen(
+            audit.record({
+              organizationId,
+              actor,
+              action: "server.connect",
+              target: server.slug,
+            }),
+          ),
+          audit.together,
         );
-        yield* audit.record({
-          organizationId,
-          actor,
-          action: "server.connect",
-          target: server.slug,
-        });
         return yield* check(target);
       }),
       disconnect: Effect.fn("servers.disconnect")(function* ({ actor, ...target }) {
@@ -286,13 +299,18 @@ export class Servers extends Context.Service<
         yield* oauth.disconnect(server);
         yield* sql`update al_server set status = 'needs_auth', revision = revision + 1,
           status_message = 'Nobody has signed in to this server yet'
-          where id = ${server.id}`.pipe(orUnavailable("Saving the server"));
-        yield* audit.record({
-          organizationId: target.organizationId,
-          actor,
-          action: "server.disconnect",
-          target: server.slug,
-        });
+          where id = ${server.id}`.pipe(
+          orUnavailable("Saving the server"),
+          Effect.andThen(
+            audit.record({
+              organizationId: target.organizationId,
+              actor,
+              action: "server.disconnect",
+              target: server.slug,
+            }),
+          ),
+          audit.together,
+        );
         return toServer(yield* find(target));
       }),
       markNeedsAuth: Effect.fn("servers.mark_needs_auth")(function* ({ id, message }) {

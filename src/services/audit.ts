@@ -6,7 +6,7 @@ import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
 import { canonicalJson } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
 import { jsonb, orUnavailable } from "../db/helpers.ts";
-import type { Unavailable } from "../api/errors.ts";
+import { Unavailable } from "../api/errors.ts";
 
 class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
   cause: Schema.Defect(),
@@ -79,11 +79,29 @@ export interface AuditVerification {
 
 const VERIFY_PAGE = 1000;
 
+/** The entries of an open transaction. The sinks get them after the commit. */
+const Uncommitted = Context.Reference<Array<AuditEvent> | undefined>(
+  "access-layer/Audit/Uncommitted",
+  { defaultValue: () => undefined },
+);
+
+/** Keeps the failure of a change apart from a failure of its transaction. */
+class ChangeFailed<E> {
+  readonly error: E;
+  constructor(error: E) {
+    this.error = error;
+  }
+}
+
 /** The append-only log. A failed write fails the operation it describes. */
 export class Audit extends Context.Service<
   Audit,
   {
     readonly record: (input: AuditInput) => Effect.Effect<void, Unavailable>;
+    /** Commits a change and its entries together, or neither. Keep network calls out of it. */
+    readonly together: <A, E, R>(
+      change: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | Unavailable, R>;
     readonly list: (filter: AuditFilter) => Effect.Effect<ReadonlyArray<AuditEntry>, Unavailable>;
     readonly verify: (input: {
       readonly organizationId: string;
@@ -126,25 +144,51 @@ export class Audit extends Context.Service<
         return { ...event, hash: entryHash } satisfies AuditEvent;
       }, sql.withTransaction);
 
+      /** The database has the entries already, so a sink that is down only logs an error. */
+      const send = Effect.fn("audit.send")(function* (events: ReadonlyArray<AuditEvent>) {
+        yield* Effect.forEach(
+          options.sinks,
+          (sink) =>
+            Effect.forEach(
+              events,
+              (event) =>
+                Effect.tryPromise({
+                  try: () => sink.write(event),
+                  catch: (cause) => new SinkFailed({ cause }),
+                }).pipe(
+                  Effect.timeout("5 seconds"),
+                  Effect.tapCause((cause) =>
+                    Effect.logError(`An audit sink did not take entry ${event.seq}`, cause),
+                  ),
+                  Effect.ignore,
+                ),
+              { discard: true },
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+      });
+
       return Audit.of({
         record: Effect.fn("audit.record")(function* (input) {
           const event = yield* append(input).pipe(orUnavailable("Writing the audit log"));
-          // The database has the entry already, so a sink that is down only logs an error.
-          yield* Effect.forEach(
-            options.sinks,
-            (sink) =>
-              Effect.tryPromise({
-                try: () => sink.write(event),
-                catch: (cause) => new SinkFailed({ cause }),
-              }).pipe(
-                Effect.timeout("5 seconds"),
-                Effect.tapCause((cause) =>
-                  Effect.logError(`An audit sink did not take entry ${event.seq}`, cause),
-                ),
-                Effect.ignore,
-              ),
-            { concurrency: "unbounded", discard: true },
+          const uncommitted = yield* Uncommitted;
+          if (uncommitted) uncommitted.push(event);
+          else yield* send([event]);
+        }),
+        together: Effect.fn("audit.together")(function* <A, E, R>(change: Effect.Effect<A, E, R>) {
+          const events: Array<AuditEvent> = [];
+          const result = yield* change.pipe(
+            Effect.provideService(Uncommitted, events),
+            Effect.mapError((error) => new ChangeFailed(error)),
+            sql.withTransaction,
+            Effect.catch((error): Effect.Effect<never, E | Unavailable> =>
+              error instanceof ChangeFailed
+                ? Effect.fail(error.error)
+                : Effect.fail(error).pipe(orUnavailable("Saving the change")),
+            ),
           );
+          yield* send(events);
+          return result;
         }),
         list: Effect.fn("audit.list")(function* (filter) {
           const rows = yield* sql<AuditRow>`select * from al_audit where ${sql.and([

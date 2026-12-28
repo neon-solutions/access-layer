@@ -1,0 +1,39 @@
+# Security
+
+Report a vulnerability through [GitHub](https://github.com/neon-solutions/access-layer/security/advisories/new).
+
+## Encryption
+
+Secret values, downstream OAuth tokens and signing keys are encrypted with AES-256-GCM before they reach the database. The key comes from `ACCESS_LAYER_SECRET`, and each ciphertext is bound to its row. Tokens of agents are stored as hashes. Whoever has both the database and `ACCESS_LAYER_SECRET` can read every secret, so keep them apart, or put the values into a store of your own with `secretStore`.
+
+Names, notes and tags of secrets are not encrypted. Don't write a password into a note.
+
+## How agents sign in
+
+| Way                                         | For                                 | Credential                                    |
+| ------------------------------------------- | ----------------------------------- | --------------------------------------------- |
+| OAuth 2.1                                   | MCP clients with a browser          | Access tokens that expire, and refresh tokens |
+| [Agent Auth](https://agentauthprotocol.com) | The CLI, and agents that support it | A key on the machine that signs every request |
+| Token `alt_…`                               | CI and programs                     | A bearer token with an optional expiry        |
+
+All three end at an agent, and its grants decide what it may do. access-layer reads the grants for every call, so a revoked grant ends access immediately.
+
+## What agents see
+
+- MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
+- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters. It cannot find a value that a server encodes differently.
+- `access-layer run` gives the value to the program. An agent that controls the program can print it in another encoding. Grant `secrets.read` only when an agent may know the value, and use an MCP server with a reference otherwise.
+
+## Code mode
+
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+
+## Requests to MCP servers
+
+access-layer refuses private, loopback and link-local addresses, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
+
+## Audit log
+
+Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+
+The log has the arguments of tool calls, without known secrets. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.

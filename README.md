@@ -1,0 +1,177 @@
+# access-layer
+
+Agents need API keys and MCP servers, and usually they get all of them, forever. access-layer is a self-hosted server that holds the secrets and the MCP connections of a team and gives each agent only the part that you granted, for as long as you granted it.
+
+- **Vault.** Secrets with a project, tags, a note and an expiry. Agents see that context, and they use a value through the CLI, so it stays out of the chat.
+- **MCP gateway.** One MCP endpoint in front of all your MCP servers. access-layer injects the API keys, refreshes OAuth sign-ins and checks every server.
+- **Code mode.** Agents find tools with `search` and call them from JavaScript with `execute`, so 200 tools cost five tool definitions in the context.
+- **Fine-grained, temporary access.** For example three secrets to read, four tools of one server and two of another, for one hour.
+- **Approvals.** A grant can require that a person approves every call.
+- **Audit log.** Every read, call, grant and denial, in a hash chain that shows later changes.
+
+![An approval request with the exact arguments of the call](docs/images/approval.png)
+
+## Quick start
+
+Node.js 22.18 or newer is the only requirement. Without `DATABASE_URL`, the data goes to `~/.access-layer`.
+
+```bash
+npx access-layer serve
+```
+
+```text
+access-layer is ready: http://localhost:3000
+Set it up: http://localhost:3000/setup
+```
+
+Open the link, create the first account and your organization, and invite your team. Then:
+
+1. **Add a secret**, such as `GITHUB_TOKEN` in the project `github`.
+2. **Add an MCP server** that uses it: the URL `https://api.githubcopilot.com/mcp/` and the header `Authorization: Bearer ${secrets.github.GITHUB_TOKEN}`. Servers with OAuth need only the URL and a click on Connect.
+3. **Connect an agent** and grant it what it needs.
+
+To share one server with a team, [host it](docs/hosting.md). On Neon it is one command.
+
+## Connect an agent
+
+### Over MCP
+
+Add `<your server>/mcp` to any MCP client. The client opens the browser, where you sign in and choose which agent it is:
+
+```bash
+claude mcp add --transport http access-layer https://access.example.com/mcp
+```
+
+For agents without a browser, create a token on the page of the agent and send it as `Authorization: Bearer alt_…`.
+
+| Tool             | What it does                                                                 |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `search`         | Finds tools that this agent may call and returns their TypeScript types      |
+| `execute`        | Runs JavaScript in a sandbox that can call those tools                       |
+| `resume`         | Continues a program after a person approved a call                           |
+| `request_access` | Asks an administrator for more access, with a reason and a duration          |
+| `list_secrets`   | Names, notes, tags and expiry of the secrets, and the command that uses them |
+
+An agent that wants to close stale issues runs this:
+
+```js
+const issues = await tools.github.list_issues({ owner: "acme", repo: "api", state: "open" });
+const stale = issues.filter((issue) => issue.updated_at < "2026-01-01");
+for (const { number } of stale) {
+  await tools.github.update_issue({
+    owner: "acme",
+    repo: "api",
+    issue_number: number,
+    state: "closed",
+  });
+}
+return stale.length;
+```
+
+When `update_issue` needs approval, `execute` answers with a link for the user and an execution ID. After the approval, `resume` continues the program without repeating the calls that finished.
+
+### Over the CLI
+
+Values of secrets are never part of an MCP answer. The CLI passes them to a program instead:
+
+```bash
+npx access-layer login https://access.example.com --request 'secrets.read.billing.*'
+
+access-layer secrets list
+access-layer run --secret billing/STRIPE_KEY -- node sync.js
+openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --note "Signs sessions" --expires 90d
+access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h
+```
+
+`login` creates a key on the machine, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`.
+
+### From code
+
+```ts
+import { createAgentClient } from "access-layer/client";
+
+const agent = createAgentClient({ baseUrl: "https://access.example.com", token });
+const key = await agent.readSecret("billing/STRIPE_KEY");
+const issue = await agent.callTool("github", "get_issue", {
+  owner: "acme",
+  repo: "api",
+  issue_number: 7,
+});
+```
+
+The client uses the REST API, which `/api/v1/openapi.json` describes.
+
+## Access
+
+A grant is a capability, an optional expiry, and whether a person approves each call. An agent without grants can do nothing.
+
+| Capability                        | Allows                              |
+| --------------------------------- | ----------------------------------- |
+| `secrets.read.billing.STRIPE_KEY` | Reading one secret                  |
+| `secrets.write.billing.*`         | Creating and changing secrets there |
+| `tools.github.create_issue`       | Calling one tool of one server      |
+| `tools.github.*`                  | Calling every tool of one server    |
+
+A tool call uses the secrets of its server without giving them to the agent. An agent that may call `tools.github.*` cannot read `GITHUB_TOKEN`, and access-layer removes the value when a server repeats it in an answer.
+
+A grant for a tool can also limit the arguments. This one allows `create_issue` in two repositories:
+
+```json
+{ "repo": { "in": ["acme/api", "acme/web"] } }
+```
+
+People have one of three roles. Members connect their own agents and answer the approval requests of those agents. Administrators also manage secrets, servers, grants and the team, and owners can appoint other owners.
+
+## Embed it
+
+`access-layer serve` is a small shell around one function that answers web requests, so it also runs in a serverless function or inside your own server:
+
+```ts
+import { createAccessLayer } from "access-layer";
+import { postgres } from "access-layer/storage/postgres";
+import { ui } from "access-layer/ui";
+
+const accessLayer = createAccessLayer({
+  baseUrl: "https://access.example.com",
+  storage: postgres({ url: process.env.DATABASE_URL }),
+  secret: process.env.ACCESS_LAYER_SECRET,
+  ui,
+});
+
+await accessLayer.migrate();
+export default { fetch: accessLayer.fetch };
+```
+
+Each part is an adapter:
+
+| Option        | Default                                      | Replace it to                                  |
+| ------------- | -------------------------------------------- | ---------------------------------------------- |
+| `storage`     | `postgres({ url })` or `pglite({ dataDir })` | Choose where the data lives                    |
+| `secretStore` | AES-256-GCM in the database                  | Keep values in AWS Secrets Manager or similar  |
+| `codeRuntime` | `quickJsRuntime()`                           | Run agent code in another sandbox              |
+| `email`       | None. Administrators share the links.        | Send invitations, for example with `resend()`  |
+| `auditSinks`  | None                                         | Copy the audit log to your logging service     |
+| `ui`          | None                                         | Serve the web app, or leave it to another host |
+
+An adapter is an object with plain async functions:
+
+```ts
+import type { SecretStore } from "access-layer";
+
+const secretStore: SecretStore = {
+  get: async ({ organizationId, key }) => …,
+  put: async ({ organizationId, key, value }) => …,
+  remove: async ({ organizationId, key }) => …,
+};
+```
+
+## Documentation
+
+- [Hosting](docs/hosting.md): Neon, containers, and the web app on Vercel, Netlify or Cloudflare
+- [Configuration](docs/configuration.md): environment variables, email, social sign-in, key rotation
+- [Security](docs/security.md): what is encrypted, how agents sign in, and the limits of the design
+- [Contributing](CONTRIBUTING.md)
+
+## License
+
+[MIT](LICENSE)

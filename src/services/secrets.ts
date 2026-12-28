@@ -204,7 +204,7 @@ export class Secrets extends Context.Service<
           target: input.slug,
         });
         return toProject(row);
-      }),
+      }, audit.together),
       updateProject: Effect.fn("secrets.update_project")(function* (input) {
         yield* sql`update al_project set
           name = coalesce(${input.name ?? null}::text, name),
@@ -223,7 +223,7 @@ export class Secrets extends Context.Service<
           target: input.slug,
         });
         return toProject(row);
-      }),
+      }, audit.together),
       removeProject: Effect.fn("secrets.remove_project")(function* (input) {
         const [row] = yield* sql<ProjectRow>`${projectRows(input.organizationId)}
           and p.slug = ${input.slug}`.pipe(orUnavailable("Reading the project"));
@@ -244,7 +244,7 @@ export class Secrets extends Context.Service<
           action: "project.delete",
           target: input.slug,
         });
-      }),
+      }, audit.together),
       list: Effect.fn("secrets.list")(function* ({ organizationId }) {
         const rows = yield* sql<SecretRow>`select * from al_secret
           where org_id = ${organizationId} order by project, name`.pipe(
@@ -265,7 +265,7 @@ export class Secrets extends Context.Service<
           if (!inserted) return undefined;
           yield* store.put({ organizationId, key: secretKey(inserted.id), value: input.value });
           return inserted;
-        }).pipe(sql.withTransaction, orUnavailable("Writing the secret"));
+        }).pipe(orUnavailable("Writing the secret"));
         if (!row) {
           return yield* new Conflict({ message: `${secretPath(project, name)} exists already` });
         }
@@ -277,7 +277,7 @@ export class Secrets extends Context.Service<
           detail: { version: row.version, expiresAt: isoDateOrNull(row.expires_at) },
         });
         return toSecret(row, yield* usage(organizationId));
-      }),
+      }, audit.together),
       update: Effect.fn("secrets.update")(function* (input) {
         const { organizationId, project, name, value } = input;
         const changed = [
@@ -304,7 +304,7 @@ export class Secrets extends Context.Service<
             yield* store.put({ organizationId, key: secretKey(updated.id), value });
           }
           return updated;
-        }).pipe(sql.withTransaction, orUnavailable("Writing the secret"));
+        }).pipe(orUnavailable("Writing the secret"));
         if (!row) return yield* missing(input);
         yield* audit.record({
           organizationId,
@@ -314,7 +314,7 @@ export class Secrets extends Context.Service<
           detail: { changed, version: row.version, expiresAt: isoDateOrNull(row.expires_at) },
         });
         return toSecret(row, yield* usage(organizationId));
-      }),
+      }, audit.together),
       value: Effect.fn("secrets.value")(function* (input) {
         const row = yield* find(input);
         const now = yield* Clock.currentTimeMillis;
@@ -381,7 +381,7 @@ export class Secrets extends Context.Service<
           action: "secret.delete",
           target: path,
         });
-      }),
+      }, audit.together),
     });
   });
 

@@ -5,3 +5,5 @@ packages:
 onlyBuiltDependencies:
   - esbuild
 ignoreWorkspaceRootCheck: true
+# The example names a published version, so that it also works outside this repository.
+linkWorkspacePackages: true

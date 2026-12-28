@@ -202,7 +202,7 @@ export class Grants extends Context.Service<
             values (${row.id}, ${row.agentId}, ${row.capability}, ${row.approval},
               ${row.constraints}, 'active', ${row.reason}, ${row.grantedBy}, ${row.expiresAt},
               ${row.createdAt}, ${row.createdAt})`;
-        }).pipe(sql.withTransaction, orUnavailable("Saving the grant"));
+        }).pipe(orUnavailable("Saving the grant"));
         yield* audit.record({
           organizationId: input.organizationId,
           actor: input.actor,
@@ -217,7 +217,7 @@ export class Grants extends Context.Service<
           },
         });
         return toGrant(row, now);
-      }),
+      }, audit.together),
       revoke: Effect.fn("grants.revoke")(function* (input) {
         const now = new Date(yield* Clock.currentTimeMillis);
         const [row] = yield* sql<{ capability: string }>`update "agentCapabilityGrant"
@@ -240,7 +240,7 @@ export class Grants extends Context.Service<
             .map(({ capability }) => capability)
             .filter((capability) => covers(capability, row.capability)),
         };
-      }),
+      }, audit.together),
       request: Effect.fn("grants.request")(function* (input) {
         const now = yield* Clock.currentTimeMillis;
         const at = new Date(now);
@@ -264,7 +264,6 @@ export class Grants extends Context.Service<
             const [row] = yield* sql<PendingRow>`${pending} where g.id = ${id}`;
             return row;
           }).pipe(
-            sql.withTransaction,
             orUnavailable("Saving the request"),
             Effect.tap(() =>
               audit.record({
@@ -279,6 +278,7 @@ export class Grants extends Context.Service<
                 },
               }),
             ),
+            audit.together,
           ),
         ).pipe(Effect.map((rows) => rows.flatMap((row) => (row ? [toRequest(row)] : []))));
       }),
@@ -331,7 +331,7 @@ export class Grants extends Context.Service<
               : {}),
           },
         });
-      }),
+      }, audit.together),
     });
   });
 

@@ -260,7 +260,6 @@ export class Agents extends Context.Service<
               "publicKey", "activatedAt", "createdAt", "updatedAt")
             values (${id}, ${input.name}, ${input.description}, ${input.organizationId},
               ${input.userId}, ${hostId}, 'active', 'delegated', '', ${now}, ${now}, ${now})`),
-          sql.withTransaction,
           orUnavailable("Saving the agent"),
         );
         yield* audit.record({
@@ -273,7 +272,7 @@ export class Agents extends Context.Service<
         return yield* get({ organizationId: input.organizationId, agentId: id }).pipe(
           Effect.catchTag("NotFound", Effect.die),
         );
-      }),
+      }, audit.together),
       update: Effect.fn("agents.update")(function* ({ actor, name, description, ...target }) {
         const agent = yield* get(target);
         yield* sql`update agent set name = coalesce(${name ?? null}::text, name),
@@ -287,7 +286,7 @@ export class Agents extends Context.Service<
           detail: { agentId: agent.id },
         });
         return yield* get(target);
-      }),
+      }, audit.together),
       remove: Effect.fn("agents.remove")(function* ({ actor, ...target }) {
         const agent = yield* get(target);
         yield* Effect.gen(function* () {
@@ -298,7 +297,7 @@ export class Agents extends Context.Service<
           yield* sql`delete from al_agent_token where agent_id = ${agent.id}`;
           yield* sql`update al_approval set status = 'expired'
             where agent_id = ${agent.id} and status in ('pending', 'approved')`;
-        }).pipe(sql.withTransaction, orUnavailable("Removing the agent"));
+        }).pipe(orUnavailable("Removing the agent"));
         yield* audit.record({
           organizationId: target.organizationId,
           actor,
@@ -306,7 +305,7 @@ export class Agents extends Context.Service<
           target: agent.name,
           detail: { agentId: agent.id },
         });
-      }),
+      }, audit.together),
       tokens: Effect.fn("agents.tokens")(function* (input) {
         const rows = yield* sql<TokenRow>`select t.*, u.name as creator from al_agent_token t
           left join "user" u on u.id = t.created_by
@@ -348,7 +347,7 @@ export class Agents extends Context.Service<
           },
         });
         return { ...toToken(row), token };
-      }),
+      }, audit.together),
       revokeToken: Effect.fn("agents.revoke_token")(function* ({ actor, tokenId, ...target }) {
         const agent = yield* get(target);
         const [row] = yield* sql<{ prefix: string }>`delete from al_agent_token
@@ -363,7 +362,7 @@ export class Agents extends Context.Service<
           target: agent.name,
           detail: { agentId: agent.id, token: row.prefix },
         });
-      }),
+      }, audit.together),
       fromToken: Effect.fn("agents.from_token")(function* ({ token }) {
         const now = yield* Clock.currentTimeMillis;
         const [row] = yield* sql<{
@@ -413,7 +412,7 @@ export class Agents extends Context.Service<
           yield* sql`update "agentHost" set status = 'active', "activatedAt" = ${now},
             "updatedAt" = ${now} where id = ${row.host_id}`;
           return true;
-        }).pipe(sql.withTransaction, orUnavailable("Saving the agent"));
+        }).pipe(orUnavailable("Saving the agent"));
         if (!accepted) {
           return yield* new NotFound({ message: "This request was answered already" });
         }
@@ -426,7 +425,7 @@ export class Agents extends Context.Service<
           detail: { agentId: agent.id, host: row.host_name, asksFor: capabilities },
         });
         return agent;
-      }),
+      }, audit.together),
       rejectClaim: Effect.fn("agents.reject_claim")(function* (input) {
         const row = yield* findClaim(input);
         yield* sql`update "approvalRequest" set status = 'denied', "updatedAt" = now()
