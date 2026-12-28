@@ -80,6 +80,7 @@
     "@oxlint/plugins": "1.96.0",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
+    "esbuild": "0.28.1",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "pg": "8.23.1",

@@ -3,6 +3,8 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
+import { build } from "esbuild";
+
 const root = join(import.meta.dirname, "..");
 const client = join(root, "web/dist/client");
 
@@ -63,11 +65,35 @@ writeFileSync(
   `export const assets = ${JSON.stringify(assets)};\n`,
 );
 
+/** A bundle of a serverless host has no files next to it, so the worker is part of the code. */
+const worker = await build({
+  entryPoints: [join(root, "dist/adapters/quickjs-worker.js")],
+  bundle: true,
+  write: false,
+  minify: true,
+  format: "esm",
+  platform: "node",
+  target: "node22",
+  // QuickJS makes a `require` from its address, and a data URL is not a valid one for that.
+  define: { "import.meta.url": "workerAddress" },
+  banner: {
+    js: 'import { pathToFileURL } from "node:url"; const workerAddress = pathToFileURL("worker.js").href;',
+  },
+});
+const [bundle] = worker.outputFiles;
+if (!bundle) throw new Error("esbuild wrote no worker");
+writeFileSync(
+  join(root, "dist/adapters/quickjs-worker-source.js"),
+  `export const workerSource = ${JSON.stringify(Buffer.from(bundle.contents).toString("base64"))};\n`,
+);
+
 const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 writeFileSync(
   join(root, "dist/version.js"),
   `export const VERSION = ${JSON.stringify(version)};\n`,
 );
 
+const kilobytes = (bytes: number) => `${Math.round(bytes / 1024)} kB`;
 const size = Object.values(assets).reduce((total, { body }) => total + body.length, 0);
-console.log(`Embedded ${Object.keys(assets).length} files, ${Math.round(size / 1024)} kB`);
+console.log(`Embedded ${Object.keys(assets).length} files, ${kilobytes(size)}`);
+console.log(`Embedded the worker, ${kilobytes(bundle.contents.length)}`);

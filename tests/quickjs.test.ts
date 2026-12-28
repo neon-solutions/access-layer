@@ -106,6 +106,29 @@ test("limits end a program that loops, waits forever, or uses too much memory", 
   expect(await run(`return 1`)).toMatchObject({ type: "completed", value: 1 });
 });
 
+test("a built-in function that never returns ends too, and blocks nobody", async () => {
+  let ticks = 0;
+  const timer = setInterval(() => (ticks += 1), 10);
+  const endless = run("return Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 1)");
+  const [stopped, other] = await Promise.all([endless, run("return 1")]);
+  clearInterval(timer);
+  expect(stopped).toMatchObject({
+    type: "failed",
+    error: "The program computed for more than 0.5 seconds",
+  });
+  expect(other).toMatchObject({ type: "completed", value: 1 });
+  expect(ticks).toBeGreaterThan(20);
+});
+
+test("a program stops when its caller goes away", async () => {
+  const caller = new AbortController();
+  const waiting = run("return await tools.math.add({})", () => new Promise(() => {}), {
+    signal: caller.signal,
+  });
+  setTimeout(() => caller.abort(), 50);
+  expect(await waiting).toMatchObject({ type: "failed", error: "The program was stopped" });
+});
+
 test("the sandbox has no network, file system or host process", async () => {
   const result = await run(
     `return ["fetch", "process", "require", "XMLHttpRequest", "WebSocket", "__callTool", "__log", "Buffer", "setTimeout"]

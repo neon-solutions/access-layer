@@ -100,15 +100,25 @@ describe("an agent with its own key", () => {
       .setAudience(`${server.url}/api/auth`)
       .setExpirationTime("60s")
       .sign(privateKey);
-    const byUrl = await post("/agent/register", { name: "x", mode: "delegated" }, token);
-    expect(byUrl.status).toBe(400);
-    expect(await byUrl.text()).toContain("Key URLs do not work");
+    // Better Auth reads the token with anything behind it, so the check has to do the same.
+    for (const suffix of ["", " x", ", x"]) {
+      const registration = { name: "x", mode: "delegated" };
+      const byUrl = await post("/agent/register", registration, `${token}${suffix}`);
+      expect(byUrl.status).toBe(400);
+      expect(await byUrl.text()).toContain("Key URLs do not work");
+    }
     const logout = await post("/oauth2/register", {
       redirect_uris: ["https://example.com/callback"],
       backchannel_logout_uri: "http://169.254.169.254/",
     });
     expect(logout.status).toBe(400);
-    for (const path of ["/agent/request-capability", "/agent/revoke", "/agent/reactivate"]) {
+    for (const path of [
+      "/agent/request-capability",
+      "/agent/revoke",
+      "/agent/reactivate",
+      "/oauth2/create-client",
+      "/oauth2/update-client",
+    ]) {
       expect([path, (await post(path, {})).status]).toEqual([path, 404]);
     }
   });

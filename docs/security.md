@@ -20,6 +20,10 @@ All three end at an agent, and its grants decide what it may do. access-layer re
 
 Agent Auth and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
 
+## Sign-ins to MCP servers
+
+An MCP server names the service that people sign in to, and a hostile one can name a service that it does not belong to. access-layer sends the code of a sign-in only to the address that the service itself publishes. A service that publishes nothing cannot be checked this way, so look at the address of the sign-in page before you confirm, as with every OAuth app.
+
 ## What agents see
 
 - MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
@@ -28,7 +32,7 @@ Agent Auth and OAuth also allow registrations with a URL for keys or for logout 
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for two seconds, and waiting for tools does not count. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for two seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
 
 ## Requests to MCP servers
 
@@ -38,4 +42,4 @@ access-layer refuses private, loopback and link-local addresses, and it connects
 
 Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
 
-The log has the arguments of tool calls. access-layer replaces the values of secrets that the agent has read, and it cannot recognize a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
+The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.

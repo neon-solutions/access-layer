@@ -353,6 +353,9 @@ export class Secrets extends Context.Service<
         if (value === undefined) {
           return yield* new NotFound({ message: `${path} has no value` });
         }
+        // Another store can change a value without a new version.
+        const { organizationId } = input;
+        yield* Cache.set(known, { organizationId, id: row.id, version: row.version }, value);
         return { secret: toSecret(row, yield* usage(input.organizationId)), value };
       }),
       markSeen: Effect.fn("secrets.mark_seen")(function* ({ agentId, secretId }) {

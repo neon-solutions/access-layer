@@ -118,12 +118,12 @@ describe("members", () => {
     const created = await app.owner("POST", "/api/v1/servers", {
       slug: "api",
       name: "API",
-      url: "https://127.0.0.1:1/mcp",
+      url: "https://127.0.0.1:1/mcp/pasted-key?key=pasted",
       auth: "headers",
       headers: { authorization: "Bearer pasted-instead-of-a-reference" },
     });
     expect(created.body.headers.authorization).toContain("pasted");
-    const hidden = { headers: { authorization: "(hidden)" } };
+    const hidden = { url: "https://127.0.0.1:1", headers: { authorization: "(hidden)" } };
     expect((await user("GET", "/api/v1/servers")).body).toMatchObject([hidden]);
     const path = `/api/v1/servers/${created.body.id}`;
     expect((await user("GET", path)).body).toMatchObject(hidden);

@@ -16,10 +16,11 @@ const RequestedCapabilities = Schema.Struct({
 });
 
 const claimsOf = (headers: Headers) => {
-  const token = /^Bearer\s+(\S+)$/iu.exec(headers.get("authorization") ?? "")?.[1];
-  if (token === undefined) return {};
+  const authorization = headers.get("authorization");
+  if (authorization === null) return {};
   try {
-    return decodeJwt(token);
+    // The same reading as in Better Auth, which ignores what follows the signature.
+    return decodeJwt(authorization.replace(/^Bearer\s+/iu, ""));
   } catch {
     // Better Auth refuses it with its own message.
     return {};

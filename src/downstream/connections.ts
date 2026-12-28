@@ -25,6 +25,14 @@ const CONNECT_TIMEOUT = "20 seconds";
 const CALL_TIMEOUT = "2 minutes";
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 
+/** Keys that somebody put into a header instead of a reference to the vault. */
+const pastedKeys = (headers: Readonly<Record<string, string>>) =>
+  Object.entries(headers).flatMap(([name, value]) =>
+    /auth|cookie|key|password|secret|token/iu.test(name) && secretReferences([value]).length === 0
+      ? [value.replace(/^(?:Basic|Bearer|Token)\s+/iu, "")]
+      : [],
+  );
+
 /** The server ran the tool, and the tool reported a failure. */
 export class ToolFailed extends Schema.TaggedError<ToolFailed>()("ToolFailed", {
   message: Schema.String,
@@ -113,7 +121,11 @@ export class Connections extends Context.Service<
       return {
         headers,
         url: fillReferences(server.url, available),
-        sensitive: [...available.values(), ...(accessToken === undefined ? [] : [accessToken])],
+        sensitive: [
+          ...available.values(),
+          ...pastedKeys(server.headers),
+          ...(accessToken === undefined ? [] : [accessToken]),
+        ],
         accessToken,
       } satisfies Credentials;
     });

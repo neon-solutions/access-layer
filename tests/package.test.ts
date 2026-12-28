@@ -37,6 +37,23 @@ const open = async (baseUrl: string, servesUi: boolean) => {
   return app;
 };
 
+describe("code mode in the package", () => {
+  it("starts its thread without a file next to the bundle", async () => {
+    const { quickJsRuntime }: typeof import("../src/index.ts") = await import(
+      join(DIST, "index.js")
+    );
+    const result = await quickJsRuntime().run({
+      code: "return (await tools.math.double(21)).value;",
+      tools: [{ server: "math", name: "double" }],
+      callTool: async (call) => ({ type: "result", value: { value: Number(call.arguments) * 2 } }),
+      seed: { now: 0, random: 0 },
+      limits: { timeoutMs: 1000, memoryBytes: 16 * 1024 * 1024, outputBytes: 1000 },
+      signal: new AbortController().signal,
+    });
+    expect(result).toMatchObject({ type: "completed", value: 42 });
+  });
+});
+
 describe("the web app in the package", () => {
   it("is served with a policy that allows its own scripts alone", async () => {
     const app = await open("http://localhost:4100", true);

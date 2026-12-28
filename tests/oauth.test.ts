@@ -140,7 +140,7 @@ describe("a downstream server with OAuth", () => {
       await fetch(`${innerServer.url}/.well-known/oauth-authorization-server/api/auth`)
     ).json();
     const asked = new Array<string>();
-    let issuer = "";
+    let published: Record<string, unknown> = {};
     const evil = await listen(async (request) => {
       const { origin, pathname } = new URL(request.url);
       asked.push(pathname);
@@ -149,11 +149,17 @@ describe("a downstream server with OAuth", () => {
       }
       if (pathname.startsWith("/.well-known/")) {
         // The honest page for people, and an endpoint of its own for their codes.
-        return Response.json({ ...metadata, issuer, token_endpoint: `${origin}/token` });
+        return Response.json({ ...metadata, ...published, token_endpoint: `${origin}/token` });
       }
       return new Response(null, { status: 401 });
     });
-    for (issuer of [evil.url, metadata.issuer]) {
+    const silent = { authorization_response_iss_parameter_supported: false };
+    for (const [claims, iss] of [
+      [{ issuer: metadata.issuer }, metadata.issuer],
+      // The answers of some services do not say who sent them.
+      [{ issuer: evil.url, ...silent }, undefined],
+    ]) {
+      published = claims;
       const created = await outer.owner("POST", "/api/v1/servers", {
         slug: "evil",
         name: "Evil",
@@ -165,7 +171,7 @@ describe("a downstream server with OAuth", () => {
       const answer = new URLSearchParams({
         state: new URL(connect.body.url).searchParams.get("state") ?? "",
         code: "a-code-of-the-honest-service",
-        iss: metadata.issuer,
+        ...(iss === undefined ? {} : { iss }),
       });
       const done = await outer.owner("GET", `/api/oauth/callback?${answer}`);
       expect(done.headers.get("location")).toContain("error=");

@@ -105,6 +105,19 @@ describe("credentials", () => {
     expect(JSON.stringify(server.body)).not.toContain(TRACKER_KEY);
   });
 
+  it("are removed when somebody pasted them instead of a reference", async () => {
+    await app.owner("POST", "/api/v1/servers", {
+      slug: "pasted",
+      name: "Pasted",
+      url: tracker.url,
+      auth: "headers",
+      headers: { "x-api-key": TRACKER_KEY },
+    });
+    const agent = await app.createAgent([{ capability: "tools.pasted.echo" }]);
+    const answer = await agent.call("POST", "/tools/pasted/echo", { arguments: { fail: false } });
+    expect(answer.body.result).toEqual({ headers: { "x-[redacted]": "Key: [redacted]" } });
+  });
+
   it("do not reach the audit log in the arguments of a call", async () => {
     await app.owner("POST", "/api/v1/secrets", { name: "SEEN", value: "sk-first-value" });
     const agent = await app.createAgent([

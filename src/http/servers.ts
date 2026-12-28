@@ -6,9 +6,10 @@ import type { McpServer } from "../api/schema.ts";
 import { Servers } from "../services/servers.ts";
 import { admin, member } from "./session.ts";
 
-/** A header can contain a key instead of a reference, so members see only the names. */
+/** People also paste keys instead of references, so members see only where a server is. */
 const forMember = (server: McpServer): McpServer => ({
   ...server,
+  url: server.url.replace(/^(https?:\/\/)(?:[^/?#]*@)?([^/?#]*)[^]*$/u, "$1$2"),
   headers: Object.fromEntries(Object.keys(server.headers).map((name) => [name, "(hidden)"])),
 });
 

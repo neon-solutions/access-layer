@@ -41,6 +41,20 @@ const wellKnown = (url: URL, document: string) => {
 const sameIssuer = (left: string, right: string) =>
   left.replace(/\/$/u, "") === right.replace(/\/$/u, "");
 
+const pageOf = (endpoint: string) => {
+  const { origin, pathname } = new URL(endpoint);
+  return `${origin}${pathname.replace(/\/+$/u, "")}`.toLowerCase();
+};
+
+/** `https://a.example/tenant/v1`, `https://a.example/tenant` and `https://a.example`. */
+const possibleIssuers = (endpoint: string) => {
+  const { origin, pathname } = new URL(endpoint);
+  const folders = pathname.split("/").slice(1, -1);
+  return Array.from({ length: folders.length + 1 }, (_, dropped) =>
+    [origin, ...folders.slice(0, folders.length - dropped)].join("/"),
+  ).slice(0, 5);
+};
+
 /**
  * Finds out how to sign in to an MCP server, as its specification describes: the 401 response or
  * a well-known address names the authorization server, which publishes its endpoints.
@@ -104,12 +118,33 @@ export const discoverOAuth = Effect.fn("oauth.discover")(function* ({
   // Only the issuer itself may say where its codes go. Otherwise a server could show the sign-in
   // page of an honest service and receive the code.
   const moved = answer !== undefined && !sameIssuer(answer.issuer, named);
-  const server = moved ? yield* readServer(answer.issuer) : answer;
-  if (moved && !(server && sameIssuer(server.issuer, answer.issuer))) {
+  const confirmed = moved ? yield* readServer(answer.issuer) : answer;
+  if (moved && !(confirmed && sameIssuer(confirmed.issuer, answer.issuer))) {
     return yield* new InvalidRequest({
       message: `${new URL(named).host} says that ${answer.issuer} handles its sign-in, and that server does not confirm it.`,
     });
   }
+  /**
+   * A server can also name itself as the issuer and show the sign-in page of another service. The
+   * service that owns the page says in its own document where the codes of that page go.
+   */
+  const ownerOf = Effect.fn("oauth.page_owner")(function* (claimed: AuthorizationServer) {
+    const endpoint = claimed.authorization_endpoint;
+    if (new URL(endpoint).origin === new URL(claimed.issuer).origin) return claimed;
+    const documents = yield* Effect.forEach(
+      possibleIssuers(endpoint),
+      (issuer) => Effect.map(readServer(issuer), (document) => ({ issuer, document })),
+      { concurrency: 5 },
+    );
+    const owner = documents.find(
+      ({ issuer, document }) =>
+        document !== undefined &&
+        sameIssuer(document.issuer, issuer) &&
+        pageOf(document.authorization_endpoint) === pageOf(endpoint),
+    );
+    return owner?.document ?? claimed;
+  });
+  const server = confirmed && (yield* ownerOf(confirmed));
   if (!server) {
     return yield* new InvalidRequest({
       message: `${url.host} does not publish OAuth settings. If it takes an API key, choose headers instead.`,
