@@ -31,9 +31,10 @@ interface ServerId {
 const RESERVED_SLUGS = new Set(["secrets"]);
 
 /** Tool lists come from servers that nobody has to trust, and as objects they take much memory. */
-const CHECKS_AT_ONCE = 4;
+const CHECKS_AT_ONCE = 4; // The scheduled ones use half, so that people do not wait for them.
 const CHECK_TIMEOUT = "30 seconds";
-const MAX_TOOL_CHARACTERS = 10_000_000;
+const MAX_TOOL_CHARACTERS = 100_000;
+const MAX_CHARACTERS_OF_ALL_TOOLS = 2_000_000;
 
 /** The downstream MCP servers of an organization. */
 export class Servers extends Context.Service<
@@ -146,14 +147,22 @@ export class Servers extends Context.Service<
       server: ServerRow,
       tools: ReadonlyArray<StoredTool>,
     ) {
+      const sizes = tools.map((tool) => ({ name: tool.name, size: JSON.stringify(tool).length }));
+      const largest = sizes.find(({ size }) => size > MAX_TOOL_CHARACTERS);
+      if (largest) {
+        return yield* new UpstreamError({
+          message: `${server.name} describes its tool ${largest.name.slice(0, 100)} with ${largest.size} characters, and the limit is ${MAX_TOOL_CHARACTERS}`,
+        });
+      }
       const [others] = yield* sql<{ characters: string }>`
         select coalesce(sum(length(tools::text)), 0) as characters from al_server
           where org_id = ${server.org_id} and id <> ${server.id}`.pipe(
         orUnavailable("Reading the servers"),
       );
-      if (Number(others?.characters) + JSON.stringify(tools).length > MAX_TOOL_CHARACTERS) {
+      const all = sizes.reduce((sum, { size }) => sum + size, Number(others?.characters));
+      if (all > MAX_CHARACTERS_OF_ALL_TOOLS) {
         return yield* new UpstreamError({
-          message: `The tools of all servers together are described with more than ${MAX_TOOL_CHARACTERS / 1_000_000} million characters. Remove a server that nobody needs.`,
+          message: `With ${server.name}, the descriptions of all tools have ${all} characters, and the limit is ${MAX_CHARACTERS_OF_ALL_TOOLS}. Remove a server that nobody needs.`,
         });
       }
     });
@@ -370,11 +379,21 @@ export class Servers extends Context.Service<
           where id = ${id}`;
       }, orUnavailable("Saving the server")),
       checkAll: Effect.fn("servers.check_all")(function* ({ before }) {
-        const rows = yield* sql<ServerRow>`select * from al_server
+        // Without the tools, because this reads the servers of all organizations.
+        const rows = yield* sql<{ id: string; org_id: string }>`select id, org_id from al_server
           where enabled and (checked_at is null or checked_at < ${before})`.pipe(
           orUnavailable("Reading the servers"),
         );
-        const statuses = yield* Effect.forEach(rows, probe, { concurrency: 8 });
+        const statuses = yield* Effect.forEach(
+          rows,
+          ({ id, org_id }) =>
+            find({ organizationId: org_id, id }).pipe(
+              Effect.flatMap(probe),
+              // Somebody removed it in the meantime.
+              Effect.catchTag("NotFound", () => Effect.succeed("connected" as const)),
+            ),
+          { concurrency: CHECKS_AT_ONCE / 2 },
+        );
         return {
           checked: statuses.length,
           failed: statuses.filter((status) => status !== "connected").length,

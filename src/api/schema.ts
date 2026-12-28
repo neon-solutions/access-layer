@@ -1,5 +1,15 @@
 import { Schema } from "effect";
 
+/** Lists load these texts for every entry, so none of them can be long. */
+export const Name = Schema.NonEmptyString.check(Schema.isMaxLength(80));
+export const Reason = Schema.String.check(Schema.isMaxLength(1000));
+export const Note = Schema.String.check(Schema.isMaxLength(4000));
+const Setting = Schema.String.check(Schema.isMaxLength(4000));
+/** For records, because a check on the keys drops the entries that fail it. */
+const isShort = Schema.makeFilter((value: object) =>
+  JSON.stringify(value).length <= 10_000 ? undefined : "Use at most 10000 characters",
+);
+
 /** Names used in capabilities, so no dots, slashes or wildcards. */
 export const SecretName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, {
@@ -34,6 +44,7 @@ export const Capability = Schema.String.check(
         "Expected secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
     },
   ),
+  Schema.isMaxLength(300),
 );
 
 const Primitive = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);
@@ -56,7 +67,7 @@ export const Constraints = Schema.Record(
       .check(Schema.isMinProperties(1))
       .annotate(strict),
   ]),
-);
+).check(isShort);
 export type Constraints = typeof Constraints.Type;
 
 export const Role = Schema.Literals(["owner", "admin", "member"]);
@@ -91,8 +102,8 @@ export type Project = typeof Project.Type;
 
 export const CreateProject = Schema.Struct({
   slug: ProjectSlug,
-  name: Schema.NonEmptyString,
-  note: Schema.optionalKey(Schema.String),
+  name: Name,
+  note: Schema.optionalKey(Note),
 });
 export type CreateProject = typeof CreateProject.Type;
 
@@ -133,7 +144,7 @@ export const Secret = Schema.Struct({
 export type Secret = typeof Secret.Type;
 
 const secretChanges = {
-  note: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4000))),
+  note: Schema.optionalKey(Note),
   tags: Schema.optionalKey(Schema.Array(Tag).check(Schema.isMaxLength(20))),
   /** `null` removes the expiry. */
   expiresAt: Schema.optionalKey(Schema.NullOr(Instant)),
@@ -173,10 +184,10 @@ export type ServerTool = typeof ServerTool.Type;
 
 export const OAuthClientConfig = Schema.Struct({
   /** A pre-registered client. Without one, access-layer registers itself dynamically. */
-  clientId: Schema.optionalKey(Schema.String),
+  clientId: Schema.optionalKey(Setting),
   /** The vault secret that holds the client secret. */
   clientSecret: Schema.optionalKey(SecretPath),
-  scope: Schema.optionalKey(Schema.String),
+  scope: Schema.optionalKey(Setting),
 });
 export type OAuthClientConfig = typeof OAuthClientConfig.Type;
 
@@ -200,23 +211,26 @@ export type McpServer = typeof McpServer.Type;
 
 const HttpUrl = Schema.String.check(
   Schema.isPattern(/^https?:\/\/\S+$/u, { message: "Enter an http(s) URL" }),
+  Schema.isMaxLength(4000),
 );
+
+const Headers = Schema.Record(Schema.String, Schema.String).check(isShort);
 
 export const CreateServer = Schema.Struct({
   slug: ServerSlug,
-  name: Schema.NonEmptyString,
+  name: Name,
   url: HttpUrl,
   auth: ServerAuth,
-  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  headers: Schema.optionalKey(Headers),
   oauth: Schema.optionalKey(OAuthClientConfig),
 });
 export type CreateServer = typeof CreateServer.Type;
 
 export const UpdateServer = Schema.Struct({
-  name: Schema.optionalKey(Schema.NonEmptyString),
+  name: Schema.optionalKey(Name),
   url: Schema.optionalKey(HttpUrl),
   auth: Schema.optionalKey(ServerAuth),
-  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  headers: Schema.optionalKey(Headers),
   oauth: Schema.optionalKey(OAuthClientConfig),
   enabled: Schema.optionalKey(Schema.Boolean),
 });
@@ -279,7 +293,7 @@ export const NewGrant = Schema.Struct({
   approval: Schema.optionalKey(ApprovalMode),
   constraints: Schema.optionalKey(Constraints),
   expiresInMinutes: Schema.optionalKey(Minutes),
-  reason: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Reason),
 });
 export type NewGrant = typeof NewGrant.Type;
 

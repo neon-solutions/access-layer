@@ -237,17 +237,18 @@ export class Executions extends Context.Service<
           return outcome;
         });
 
-        const available = yield* gateway.tools({ agent });
+        // Only the names, because the program can run for minutes and the descriptions are large.
+        const tools = (yield* gateway.tools({ agent })).map(({ server, tool }) => ({
+          server: server.slug,
+          name: tool.name,
+        }));
         const services = yield* Effect.context();
         const runCall = Effect.runPromiseWith(services);
         const result = yield* Effect.tryPromise({
           try: (signal) =>
             runtime.run({
               code: input.code,
-              tools: available.map(({ server, tool }) => ({
-                server: server.slug,
-                name: tool.name,
-              })),
+              tools,
               callTool: (call) => {
                 const outcome = runCall(callTool(call), { signal });
                 slot.calls.add(outcome);

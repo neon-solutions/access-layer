@@ -70,29 +70,51 @@ describe("a server on the internet", () => {
       }),
     );
     expect(mcp.status).toBe(413);
+    const stranger = { email: "ada@example.com", name: "x".repeat(70_000) };
+    expect((await visitor("POST", "/api/auth/sign-up/email", stranger)).status).toBe(413);
     await app.close();
   });
 
-  it("limits the arguments of the calls that wait for a person", async () => {
+  it("refuses a limit for arguments that is too long, and grants nothing", async () => {
+    const app = await startApp();
+    const { id } = await app.createAgent([]);
+    for (const constraints of [
+      { repo: { not_in: ["x".repeat(20_000)] } },
+      { ["x".repeat(20_000)]: "acme/api" },
+    ]) {
+      const grant = { capability: "tools.tracker.delete_repo", constraints };
+      const answer = await app.owner("POST", `/api/v1/agents/${id}/grants`, grant);
+      expect(answer.status).toBe(400);
+    }
+    const agent = await app.owner("GET", `/api/v1/agents/${id}`);
+    expect(agent.body).toMatchObject({ grants: [] });
+    await app.close();
+  });
+
+  it("limits the arguments of all calls that run", async () => {
     const app = await startApp();
     const tracker = await startTracker();
-    tracker.state.apiKey = "";
+    Object.assign(tracker.state, { apiKey: "", delayMs: 3000 });
     const server = { slug: "tracker", name: "Tracker", url: tracker.url, auth: "none" };
     await app.owner("POST", "/api/v1/servers", server);
-    const agent = await app.createAgent([
+    const remove = "/tools/tracker/delete_repo";
+    const agent = await app.createAgent([{ capability: "tools.tracker.delete_repo" }]);
+    const large = { arguments: { repo: "x".repeat(1_900_000) } };
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => agent.call("POST", remove, large)),
+    );
+    // 8 calls of 1.9 million characters are below the limit of 16 million.
+    expect(results.filter(({ status }) => status === 200)).toHaveLength(8);
+    expect(results.filter(({ status }) => status === 503)).toHaveLength(2);
+    tracker.state.delayMs = 0;
+    expect((await agent.call("POST", remove, large)).status).toBe(200);
+
+    const guarded = await app.createAgent([
       { capability: "tools.tracker.delete_repo", approval: "required" },
     ]);
-    const call = (repo: string, waitSeconds: number) =>
-      agent.call("POST", `/tools/tracker/delete_repo?waitSeconds=${waitSeconds}`, {
-        arguments: { repo },
-      });
-    const large = "x".repeat(1_900_000);
-    const waiting = Array.from({ length: 10 }, (_, index) => call(`${large}${index}`, 5));
-    const results = await Promise.all(waiting);
-    // 8 calls of 1.9 million characters are below the limit of 16 million.
-    expect(results.filter(({ body }) => body._tag === "ApprovalPending")).toHaveLength(8);
-    expect(results.filter(({ status }) => status === 503)).toHaveLength(2);
-    expect((await call(large, 0)).body._tag).toBe("ApprovalPending");
+    const refused = await guarded.call("POST", remove, large);
+    expect(refused.status).toBe(403);
+    expect(refused.body.message).toContain("nobody can read arguments");
     await app.close();
     await tracker.close();
   });
@@ -115,18 +137,16 @@ describe("a server on the internet", () => {
       if (method !== "tools/list") {
         return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown" } });
       }
-      const isEndless = new URL(request.url).pathname === "/endless";
       pages += 1;
-      return answer({
-        tools: [
-          {
-            name: `tool_${pages}`,
-            description: isEndless ? "" : "x".repeat(1_900_000),
-            inputSchema: { type: "object" },
-          },
-        ],
-        ...(isEndless ? { nextCursor: String(pages) } : {}),
+      const kind = new URL(request.url).pathname;
+      const tool = (name: string, characters: number) => ({
+        name,
+        description: "x".repeat(characters),
+        inputSchema: { type: "object" },
       });
+      if (kind === "/endless") return answer({ tools: [tool("a", 1)], nextCursor: String(pages) });
+      if (kind === "/long") return answer({ tools: [tool("long", 100_000)] });
+      return answer({ tools: Array.from({ length: 12 }, (_, i) => tool(`t${i}`, 90_000)) });
     });
     const add = async (slug: string, path: string) => {
       const url = `${server.url}/${path}`;
@@ -135,12 +155,14 @@ describe("a server on the internet", () => {
     };
     expect(await add("endless", "endless")).toMatchObject({ status: "error", tools: [] });
     expect(pages).toBe(10);
-    for (const slug of ["a", "b", "c", "d", "e"]) {
-      expect((await add(slug, "large")).status).toBe("connected");
-    }
-    expect(await add("f", "large")).toMatchObject({
+    expect(await add("long", "long")).toMatchObject({
       status: "error",
-      statusMessage: expect.stringContaining("more than 10 million characters"),
+      statusMessage: expect.stringContaining("describes its tool long with"),
+    });
+    expect((await add("first", "many")).status).toBe("connected");
+    expect(await add("second", "many")).toMatchObject({
+      status: "error",
+      statusMessage: expect.stringContaining("the limit is 2000000"),
     });
     await app.close();
     await server.close();

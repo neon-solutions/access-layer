@@ -90,7 +90,12 @@ export const startTracker = async (
   protocol: keyof Pick<typeof McpProtocol, "v2026_07_28" | "v2025_06_18"> = "v2025_06_18",
   port = 0,
 ) => {
-  const state = { apiKey: TRACKER_KEY, issues: new Array<string>(), seenKeys: new Set<string>() };
+  const state = {
+    delayMs: 0,
+    apiKey: TRACKER_KEY,
+    issues: new Array<string>(),
+    seenKeys: new Set<string>(),
+  };
   const toolkit = Toolkit.make(add, createIssue, deleteRepo, echo, readLog);
   const handlers = toolkit.toLayer({
     add: ({ a, b }) => Effect.succeed({ sum: a + b }),
@@ -98,7 +103,8 @@ export const startTracker = async (
       if (title === "invalid") return Effect.fail(new IssueError({ message: "Invalid title" }));
       return Effect.sync(() => ({ number: state.issues.push(title) }));
     },
-    delete_repo: ({ repo }) => Effect.succeed(`Deleted ${repo}`),
+    delete_repo: ({ repo }) =>
+      Effect.suspend(() => Effect.delay(Effect.succeed(`Deleted ${repo}`), state.delayMs)),
     read_log: ({ characters }) => Effect.succeed("x".repeat(characters)),
     echo: ({ fail }) =>
       fail

@@ -33,6 +33,9 @@ export const bodyLimit = HttpRouter.middleware(
   { global: true },
 );
 
+/** What Better Auth stores comes partly from people without an account. */
+const AUTH_BODY = ByteSize.kilobytes(64);
+
 /** Better Auth reads the body itself, so the limit has to apply before that. */
 const toLimitedRequest = Effect.fn("http.limited_request")(function* (
   request: HttpServerRequest.HttpServerRequest,
@@ -45,7 +48,9 @@ const toLimitedRequest = Effect.fn("http.limited_request")(function* (
   if (method === "GET" || method === "HEAD" || target === undefined) {
     return yield* HttpServerRequest.toWeb(request);
   }
-  const body = yield* request.arrayBuffer;
+  const body = yield* request.arrayBuffer.pipe(
+    Effect.provideService(HttpServerRequest.MaxBodySize, AUTH_BODY),
+  );
   // A request without a body has to stay one, because an empty text is not JSON.
   return new Request(target, { method, headers, body: body.byteLength === 0 ? null : body });
 });

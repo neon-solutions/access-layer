@@ -9,6 +9,7 @@ import { isoDate, isoDateOrNull, newId, orUnavailable } from "../db/helpers.ts";
 import { type Actor, Audit } from "./audit.ts";
 import { agentActor, type AgentIdentity } from "./agents.ts";
 
+const READABLE_CHARACTERS = 50_000;
 const OPEN_MINUTES = 60;
 /** How long an approved call may still be made. */
 const APPROVED_MINUTES = 60;
@@ -132,6 +133,12 @@ export class Approvals extends Context.Service<
         const { agent, capability, callRef } = call;
         const now = yield* Clock.currentTimeMillis;
         const at = new Date(now);
+        const text = JSON.stringify(call.arguments);
+        if (text.length > READABLE_CHARACTERS) {
+          return yield* new Forbidden({
+            message: `A person has to approve this call, and nobody can read arguments of ${text.length} characters. Send at most ${READABLE_CHARACTERS}.`,
+          });
+        }
         const argsHash = yield* hash(canonicalJson(call.arguments));
         const same = sql`agent_id = ${agent.agentId} and capability = ${capability}
           and args_hash = ${argsHash} and call_ref = ${callRef}`;
@@ -160,7 +167,7 @@ export class Approvals extends Context.Service<
         );
         const id = newId("apr");
         const encrypted = yield* keyring.encrypt({
-          value: JSON.stringify(call.arguments),
+          value: text,
           context: `approval/${id}`,
         });
         const asked = yield* Effect.gen(function* () {

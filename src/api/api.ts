@@ -13,7 +13,6 @@ import {
 import { AgentCredential, ReadableErrors, UserSession } from "./middleware.ts";
 import {
   AccessRequest,
-  Minutes,
   Agent,
   AgentAccess,
   AgentClaim,
@@ -28,9 +27,13 @@ import {
   CreateServer,
   Grant,
   McpServer,
+  Minutes,
+  Name,
   NewGrant,
+  Note,
   Overview,
   Project,
+  Reason,
   RequestAnswer,
   Role,
   Secret,
@@ -95,15 +98,16 @@ export const AuditVerification = Schema.Struct({
 export type AuditVerification = typeof AuditVerification.Type;
 
 export const SetupInput = Schema.Struct({
-  name: Schema.NonEmptyString,
+  name: Name,
   email: Schema.String.check(
+    Schema.isMaxLength(254),
     Schema.isPattern(/^[^\s@]+@[^\s@]+$/u, { message: "Enter an email address" }),
   ),
   password: Schema.String.check(
     Schema.isMinLength(10, { message: "Use at least 10 characters" }),
     Schema.isMaxLength(128),
   ),
-  organization: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
+  organization: Name,
   setupToken: Schema.optionalKey(Schema.String),
 });
 
@@ -144,8 +148,8 @@ class VaultGroup extends HttpApiGroup.make("vault")
     HttpApiEndpoint.patch("updateProject", "/projects/:slug", {
       params: { slug: Schema.String },
       payload: Schema.Struct({
-        name: Schema.optionalKey(Schema.NonEmptyString),
-        note: Schema.optionalKey(Schema.String),
+        name: Schema.optionalKey(Name),
+        note: Schema.optionalKey(Note),
       }),
       success: Project,
       error: [NotFound, Unavailable],
@@ -227,8 +231,8 @@ class ServersGroup extends HttpApiGroup.make("servers")
   .prefix("/servers") {}
 
 const NewAgent = Schema.Struct({
-  name: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
-  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+  name: Name,
+  description: Schema.optionalKey(Reason),
 });
 
 class AgentsGroup extends HttpApiGroup.make("agents")
@@ -261,7 +265,7 @@ class AgentsGroup extends HttpApiGroup.make("agents")
     HttpApiEndpoint.post("createToken", "/agents/:id/tokens", {
       params: byId,
       payload: Schema.Struct({
-        name: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
+        name: Name,
         expiresInDays: Schema.optionalKey(
           Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 3650 })),
         ),
@@ -296,7 +300,7 @@ class AgentsGroup extends HttpApiGroup.make("agents")
       payload: Schema.Struct({
         code: Schema.String,
         decision: Decision,
-        name: Schema.optionalKey(Schema.NonEmptyString),
+        name: Schema.optionalKey(Name),
       }),
       success: Done,
       error: [NotFound, Unavailable],
@@ -335,7 +339,7 @@ class AccessGroup extends HttpApiGroup.make("access")
       params: byId,
       payload: Schema.Struct({
         decision: Decision,
-        reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+        reason: Schema.optionalKey(Reason),
         /** Also lets the agent repeat this capability without asking for this long. */
         allowForMinutes: Schema.optionalKey(Minutes),
       }),
