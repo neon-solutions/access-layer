@@ -147,7 +147,7 @@ export const serve = Effect.fn("cli.serve")(function* ({
     yield* migrateAll;
     const maintenance = yield* Maintenance;
     yield* maintenance.run.pipe(
-      Effect.catch((error) => Effect.logError("Maintenance failed", error)),
+      Effect.catchCause((cause) => Effect.logError("Maintenance failed", cause)),
       Effect.repeat(Schedule.spaced(Duration.minutes(5))),
       Effect.forkScoped,
     );

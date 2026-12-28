@@ -160,7 +160,7 @@ describe("a server on the internet", () => {
     await app.close();
   });
 
-  it("saves the check of a server that sends characters that Postgres refuses", async () => {
+  it("saves the check of a server whose answer it cannot store or read", async () => {
     const app = await startApp();
     const server = await listen(async (request) => {
       if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -178,6 +178,14 @@ describe("a server on the internet", () => {
         const error = { code: -32000, message: "a\u0000b" };
         return Response.json({ jsonrpc: "2.0", id, error });
       }
+      if (new URL(request.url).pathname === "/nested") {
+        const nested = `${'{"a":'.repeat(20_000)}1${"}".repeat(20_000)}`;
+        const schema = `{"type":"object","properties":${nested}}`;
+        return new Response(
+          `{"jsonrpc":"2.0","id":${id},"result":{"tools":[{"name":"t","inputSchema":${schema}}]}}`,
+          { headers: { "content-type": "application/json" } },
+        );
+      }
       const tool = { name: "t", description: "a\u0000b", inputSchema: { type: "object" } };
       return answer({ tools: [tool] });
     });
@@ -193,6 +201,7 @@ describe("a server on the internet", () => {
       status: "connected",
       tools: [{ name: "t", description: "a\uFFFDb" }],
     });
+    expect(await add("nested")).toMatchObject({ status: "error", tools: [] });
     await app.close();
     await server.close();
   });

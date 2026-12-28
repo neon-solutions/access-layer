@@ -183,7 +183,22 @@ export class Servers extends Context.Service<
               ),
           }),
           Effect.tap(({ tools }) => requireRoom(server, tools)),
-          Effect.map((found) => ({ status: "connected" as const, message: null, ...found })),
+          Effect.map(({ protocol, tools }) => ({
+            status: "connected" as const,
+            message: null,
+            protocol,
+            tools: mapStrings(tools, storable),
+          })),
+          // Such as a list that is nested too deeply for the functions that read it.
+          Effect.catchDefect((defect) =>
+            Effect.logError(`Reading the tools of ${server.id} failed`, defect).pipe(
+              Effect.andThen(
+                new UpstreamError({
+                  message: `access-layer cannot read the tools of ${server.name}`,
+                }),
+              ),
+            ),
+          ),
           Effect.catchTags({
             SignInRequired: ({ message }) =>
               Effect.succeed({ status: "needs_auth" as const, message: statusMessage(message) }),
@@ -196,7 +211,7 @@ export class Servers extends Context.Service<
         const saved = yield* (
           result.status === "connected"
             ? sql`update al_server set status = 'connected', status_message = null,
-              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, mapStrings(result.tools, storable))}
+              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
               where id = ${server.id} and revision = ${server.revision} returning id`
             : sql`update al_server set status = ${result.status},
               status_message = ${result.message}, checked_at = ${now}
@@ -394,12 +409,12 @@ export class Servers extends Context.Service<
           ({ id, org_id }) =>
             find({ organizationId: org_id, id }).pipe(
               Effect.flatMap(probe),
-              Effect.catchTags({
-                // Somebody removed it in the meantime.
-                NotFound: () => Effect.succeed("connected" as const),
-                // The log has the cause. The servers of other organizations still need their check.
-                Unavailable: () => Effect.succeed("error" as const),
-              }),
+              // Somebody removed it in the meantime.
+              Effect.catchTag("NotFound", () => Effect.succeed("connected" as const)),
+              // The servers of other organizations still need their check.
+              Effect.catchCause((cause) =>
+                Effect.as(Effect.logError(`Checking ${id} failed`, cause), "error" as const),
+              ),
             ),
           { concurrency: CHECKS_AT_ONCE / 2 },
         );
