@@ -65,6 +65,9 @@ describe("operating a server", () => {
     expect(
       (await cli(["reset-password", "no@example.com"], { ACCESS_LAYER_SECRET: NEW })).code,
     ).toBe(1);
+    expect((await cli(["setup-link"], { ACCESS_LAYER_SECRET: NEW })).output).toBe(
+      `The first owner exists. Sign in on ${BASE_URL}\n`,
+    );
 
     const after = open(NEW);
     const visitor = browser(after.fetch);
@@ -85,12 +88,16 @@ describe("operating a server", () => {
   });
 
   it("prints a setup link that only the operator can make", async () => {
-    const env = { ACCESS_LAYER_SECRET: NEW, ACCESS_LAYER_URL: "https://access.example.com" };
-    const { output } = await cli(["setup-link"], env);
+    const empty = {
+      ACCESS_LAYER_SECRET: NEW,
+      ACCESS_LAYER_URL: "https://access.example.com",
+      ACCESS_LAYER_DATA_DIR: join(directory, "empty"),
+    };
+    await cli(["migrate"], empty);
+    const { output } = await cli(["setup-link"], empty);
     expect(output).toMatch(/^https:\/\/access\.example\.com\/setup\?token=[\w-]{24}\n$/u);
-    expect((await cli(["setup-link"], { ...env, ACCESS_LAYER_SECRET: OLD })).output).not.toBe(
-      output,
-    );
+    const other = await cli(["setup-link"], { ...empty, ACCESS_LAYER_SECRET: OLD });
+    expect(other.output).not.toBe(output);
     const short = await cli(["migrate"], { ACCESS_LAYER_SECRET: "short" });
     expect(short).toMatchObject({ code: 1 });
     expect(short.output).toContain("at least 32 characters");

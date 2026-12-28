@@ -166,13 +166,13 @@ export const migrate = Effect.fn("cli.migrate")(function* () {
 });
 
 export const printSetupLink = Effect.fn("cli.setup_link")(function* () {
-  const env = process.env;
-  const baseUrl = env["ACCESS_LAYER_URL"];
-  const secret = env["ACCESS_LAYER_SECRET"];
-  if (!baseUrl || !secret) {
-    return yield* new CliFailure({ message: "Set ACCESS_LAYER_URL and ACCESS_LAYER_SECRET" });
-  }
-  yield* Console.log(yield* setupLink({ baseUrl: new URL(baseUrl).origin, secret }));
+  const options = yield* loadOptions(yield* portConfig);
+  const needsSetup = yield* withServices(Effect.flatMap(Auth, (auth) => auth.needsSetup));
+  yield* Console.log(
+    needsSetup
+      ? yield* setupLink(options)
+      : `The first owner exists. Sign in on ${options.baseUrl}`,
+  );
 });
 
 export const generateKey = Effect.fn("cli.generate_key")(function* () {

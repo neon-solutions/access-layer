@@ -100,10 +100,11 @@ export class Auth extends Context.Service<
       const services = yield* Effect.context();
       const run = Effect.runPromiseWith(services);
 
+      const dialect = sqlClientDialect(sql, services);
       const auth = createAuth({
         baseUrl: settings.baseUrl,
         secret: options.secret,
-        dialect: sqlClientDialect(sql, services),
+        dialect,
         signups: settings.signups,
         socialProviders: options.socialProviders,
         email: options.email,
@@ -146,6 +147,13 @@ export class Auth extends Context.Service<
             }),
           ),
       });
+      // The database closes after this, and Better Auth may still be saving its settings.
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(async () => {
+          await Promise.allSettled([auth.started()]);
+          await dialect.idle();
+        }),
+      );
 
       const call = <A>(work: () => Promise<A>) =>
         Effect.tryPromise({ try: work, catch: (cause) => new AuthFailed({ cause }) });

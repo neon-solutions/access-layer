@@ -1,8 +1,7 @@
-import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { pglite } from "../src/adapters/pglite.ts";
 import { browser, type Browser, startApp, type TestApp } from "./support/app.ts";
+import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 import { listen, startTracker } from "./support/downstream.ts";
 import { mcpClient } from "./support/mcp.ts";
 
@@ -12,23 +11,20 @@ import { mcpClient } from "./support/mcp.ts";
  */
 let inner: TestApp;
 let innerServer: Awaited<ReturnType<typeof listen>>;
-let innerDatabase: PGlite;
 let tracker: Awaited<ReturnType<typeof startTracker>>;
 let outer: TestApp;
-let outerDatabase: PGlite;
+let outerDatabase: TestDatabase;
 let agentId: string;
 
 beforeAll(async () => {
   let handle: (request: Request) => Promise<Response> = async () => new Response(null);
   innerServer = await listen((request) => handle(request));
-  innerDatabase = new PGlite();
-  outerDatabase = new PGlite();
+  outerDatabase = await emptyDatabase();
   inner = await startApp({
     baseUrl: innerServer.url,
-    storage: pglite({ client: innerDatabase }),
   });
   handle = inner.fetch;
-  outer = await startApp({ storage: pglite({ client: outerDatabase }) });
+  outer = await startApp({ storage: outerDatabase.storage });
   tracker = await startTracker();
   tracker.state.apiKey = "";
   await inner.owner("POST", "/api/v1/servers", {
@@ -98,14 +94,14 @@ describe("a downstream server with OAuth", () => {
   });
 
   it("stores the tokens encrypted and refreshes them before they expire", async () => {
-    const stored = await outerDatabase.query<{ value: string }>(
+    const stored = await outerDatabase.query(
       "select value from al_secret_value where key like 'server-tokens/%'",
     );
-    expect(stored.rows[0]?.value).toMatch(/^v1\./u);
+    expect(stored[0]?.value).toMatch(/^v1\./u);
     const expiry = async () =>
       (
-        await outerDatabase.query<{ expires_at: Date }>("select expires_at from al_server_oauth")
-      ).rows[0]?.expires_at.getTime() ?? 0;
+        await outerDatabase.query("select expires_at from al_server_oauth")
+      )[0]?.expires_at.getTime() ?? 0;
     await outerDatabase.query(
       "update al_server_oauth set expires_at = now() - interval '1 minute'",
     );

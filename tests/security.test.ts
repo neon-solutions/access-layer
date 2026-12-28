@@ -1,11 +1,10 @@
-import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { pglite } from "../src/adapters/pglite.ts";
 import { setupTokenFor } from "../src/core/keyring.ts";
 import { guardedFetch, isInternalAddress } from "../src/downstream/network.ts";
 import { createAccessLayer } from "../src/index.ts";
 import { browser, OWNER, SECRET, startApp, type TestApp } from "./support/app.ts";
+import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 import { listen } from "./support/downstream.ts";
 
 describe("requests to servers that a user configured", () => {
@@ -58,7 +57,8 @@ describe("requests to servers that a user configured", () => {
 describe("a server on the internet", () => {
   it("lets only its operator create the first owner", async () => {
     const baseUrl = "https://access.example.com";
-    const app = createAccessLayer({ baseUrl, storage: pglite(), secret: SECRET });
+    const { storage } = await emptyDatabase();
+    const app = createAccessLayer({ baseUrl, storage, secret: SECRET });
     await app.migrate();
     const visitor = browser(app.fetch, baseUrl);
     expect((await visitor("GET", "/api/v1/setup")).body).toMatchObject({
@@ -78,24 +78,24 @@ describe("a server on the internet", () => {
 });
 
 describe("data at rest", () => {
-  let database: PGlite;
+  let database: TestDatabase;
   let app: TestApp;
 
   beforeAll(async () => {
-    database = await PGlite.create();
-    app = await startApp({ storage: pglite({ client: database }) });
+    database = await emptyDatabase();
+    app = await startApp({ storage: database.storage });
     await app.owner("POST", "/api/v1/secrets", { name: "KEY", value: "plain-value-1" });
   });
   afterAll(async () => {
-    await database.close();
+    await app.close();
   });
 
   it("stores no secret in plain text", async () => {
-    const { rows: tables } = await database.query<{ name: string }>(
+    const tables = await database.query(
       "select table_name as name from information_schema.tables where table_schema = 'public'",
     );
     for (const { name } of tables) {
-      const { rows } = await database.query(`select * from "${name}"`);
+      const rows = await database.query(`select * from "${name}"`);
       expect(JSON.stringify(rows)).not.toContain("plain-value-1");
     }
   });
@@ -103,9 +103,7 @@ describe("data at rest", () => {
   it("notices when somebody edits, moves or deletes audit entries", async () => {
     const verify = async () => (await app.owner("GET", "/api/v1/audit/verify")).body;
     expect(await verify()).toMatchObject({ valid: true, brokenAt: null });
-    const { rows } = await database.query<{ seq: number; actor_name: string }>(
-      "select seq, actor_name from al_audit order by seq limit 1",
-    );
+    const rows = await database.query("select seq, actor_name from al_audit order by seq limit 1");
     const [first] = rows;
     await database.query("update al_audit set actor_name = 'Eve' where seq = $1", [first?.seq]);
     expect(await verify()).toMatchObject({ valid: false, brokenAt: Number(first?.seq) });
@@ -120,9 +118,7 @@ describe("data at rest", () => {
 
   it("refuses a ciphertext that was copied to another secret", async () => {
     await app.owner("POST", "/api/v1/secrets", { name: "OTHER", value: "other-value-2" });
-    const { rows } = await database.query<{ key: string; value: string }>(
-      "select key, value from al_secret_value",
-    );
+    const rows = await database.query("select key, value from al_secret_value");
     const [one, two] = rows;
     await database.query("update al_secret_value set value = $1 where key = $2", [
       one?.value,

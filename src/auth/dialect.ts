@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+
 import { type Context, Effect, Exit, Predicate, Scope } from "effect";
 import type { SqlClient, SqlConnection } from "effect/sql";
 import {
@@ -27,8 +29,18 @@ export const sqlClientDialect = (
   sql: SqlClient.SqlClient,
   // oxlint-disable-next-line anti-slop-effect/no-service-parameters -- Better Auth calls the dialect from promises, outside of any Effect.
   services: Context.Context<never>,
-): Dialect => {
-  const run = Effect.runPromiseWith(services);
+): Dialect & { readonly idle: () => Promise<void> } => {
+  const runEffect = Effect.runPromiseWith(services);
+  const pending = new Set<Promise<unknown>>();
+  const run = async <A, E>(effect: Effect.Effect<A, E>) => {
+    const result = runEffect(effect);
+    pending.add(result);
+    try {
+      return await result;
+    } finally {
+      pending.delete(result);
+    }
+  };
   const connect = (): EffectConnection => {
     const connection: EffectConnection = {
       executeQuery: async (query) => {
@@ -58,6 +70,13 @@ export const sqlClientDialect = (
     );
   };
   return {
+    /** Resolves when no query runs and none follows. Better Auth starts some in the background. */
+    idle: async () => {
+      while (pending.size > 0) {
+        await Promise.allSettled(pending);
+        await setImmediate();
+      }
+    },
     createAdapter: () => new PostgresAdapter(),
     createIntrospector: (db) => new PostgresIntrospector(db),
     createQueryCompiler: () => new PostgresQueryCompiler(),

@@ -13,6 +13,9 @@ const asCliFailure = Effect.mapError(
   ({ message }: { readonly message: string }) => new CliFailure({ message }),
 );
 
+const count = (items: ReadonlyArray<unknown>, one: string) =>
+  `${items.length} ${one}${items.length === 1 ? "" : "s"}`;
+
 export const login = Command.make(
   "login",
   {
@@ -85,7 +88,7 @@ export const whoami = Command.make(
     yield* Console.log(
       json
         ? JSON.stringify({ server: baseUrl, ...agent }, null, 2)
-        : `${agent.name} in ${agent.organization} on ${baseUrl}\n${secrets.length} secrets, ${tools.length} tools`,
+        : `${agent.name} in ${agent.organization} on ${baseUrl}\n${count(secrets, "secret")}, ${count(tools, "tool")}`,
     );
   }),
 ).pipe(Command.withDescription("Show which agent this machine is"));

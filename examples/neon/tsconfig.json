@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noPropertyAccessFromIndexSignature": false },
+  "include": ["neon.ts", "functions/**/*.ts", "scripts/**/*.ts"]
+}

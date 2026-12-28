@@ -1,5 +1,5 @@
 import { createAccessLayer, type AccessLayerOptions } from "../../src/index.ts";
-import { pglite } from "../../src/adapters/pglite.ts";
+import { emptyDatabase } from "./database.ts";
 
 export const BASE_URL = "http://localhost:4100";
 export const SECRET = "test-secret-with-more-than-32-characters";
@@ -94,7 +94,7 @@ export const OWNER = {
 export const startApp = async (options: Partial<AccessLayerOptions> = {}) => {
   const app = createAccessLayer({
     baseUrl: BASE_URL,
-    storage: pglite(),
+    storage: options.storage ?? (await emptyDatabase()).storage,
     secret: SECRET,
     allowPrivateNetwork: true,
     ...options,

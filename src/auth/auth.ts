@@ -118,6 +118,8 @@ export interface AccessLayerAuth {
     readonly expiresAt: Date;
   }) => Promise<void>;
   readonly migrate: () => Promise<void>;
+  /** Resolves when Better Auth has started. It starts on its own. */
+  readonly started: () => Promise<void>;
 }
 
 export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
@@ -312,6 +314,9 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
         value: userId,
         expiresAt,
       });
+    },
+    started: async () => {
+      await auth.$context;
     },
     migrate: async () => {
       const { runMigrations } = await getMigrations(auth.options, { throwOnUnsafe: true });

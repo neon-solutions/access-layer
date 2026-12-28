@@ -198,6 +198,18 @@ export class Agents extends Context.Service<
       };
     });
 
+    /** The access that an agent asks for. */
+    const wanted = Effect.fn("agents.wanted")(function* ({
+      agentId,
+    }: {
+      readonly agentId: string;
+    }) {
+      const grants = yield* sql<{ capability: string }>`select capability
+        from "agentCapabilityGrant" where "agentId" = ${agentId} and status = 'pending'
+        order by capability`;
+      return grants.map(({ capability }) => capability);
+    }, orUnavailable("Reading the request"));
+
     const findClaim = Effect.fn("agents.find_claim")(function* ({ agentId, code }: ClaimKey) {
       const letters = code.replaceAll(/[^A-Za-z0-9]/gu, "").toUpperCase();
       const codeHash = yield* hash(`${letters.slice(0, 4)}-${letters.slice(4)}`);
@@ -376,19 +388,17 @@ export class Agents extends Context.Service<
       }),
       claim: Effect.fn("agents.claim")(function* (input) {
         const row = yield* findClaim(input);
-        const grants = yield* sql<{ capability: string }>`select capability
-          from "agentCapabilityGrant" where "agentId" = ${input.agentId} and status = 'pending'
-          order by capability`.pipe(orUnavailable("Reading the request"));
         return {
           agentId: input.agentId,
           name: row.name,
           hostName: row.host_name,
-          capabilities: grants.map(({ capability }) => capability),
+          capabilities: yield* wanted(input),
           expiresAt: isoDate(row.expiresAt),
         };
       }),
       acceptClaim: Effect.fn("agents.accept_claim")(function* (input) {
         const row = yield* findClaim(input);
+        const capabilities = yield* wanted(input);
         const now = new Date(yield* Clock.currentTimeMillis);
         const accepted = yield* Effect.gen(function* () {
           const updated = yield* sql`update "approvalRequest"
@@ -413,7 +423,7 @@ export class Agents extends Context.Service<
           actor: input.actor,
           action: "agent.connect",
           target: agent.name,
-          detail: { agentId: agent.id, host: row.host_name },
+          detail: { agentId: agent.id, host: row.host_name, asksFor: capabilities },
         });
         return agent;
       }),

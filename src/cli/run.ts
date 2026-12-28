@@ -104,7 +104,7 @@ export const run = Command.make(
   }, Effect.scoped),
 ).pipe(
   Command.withDescription(
-    "Run a program with secrets in its environment. Their values are replaced by *** in its output.",
+    "Run a program with secrets in its environment. In its output, *** replaces every value of 6 or more characters.",
   ),
   Command.withExamples([
     { command: "access-layer run --secret billing/STRIPE_KEY -- node sync.js" },
