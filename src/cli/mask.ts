@@ -7,6 +7,8 @@ import { SHORTEST_SECRET } from "../core/references.ts";
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
 
+const isLong = (value: string) => value.length >= SHORTEST_SECRET;
+
 /** How programs usually print a value. */
 const forms = (value: string) => {
   const bytes = Buffer.from(value, "utf8");
@@ -21,7 +23,10 @@ const forms = (value: string) => {
     // Programs put JSON into URLs.
     JSON.stringify(value).slice(1, -1),
     // Programs print keys and certificates line by line.
-    ...value.split(/\r?\n/u).map((line) => line.trim()),
+    ...value
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(isLong),
   ];
 };
 
@@ -63,8 +68,8 @@ export interface Masker {
 export const makeMasker = (values: ReadonlyArray<string>): Masker => {
   const find = finderOf(
     values
+      .filter(isLong)
       .flatMap(forms)
-      .filter((form) => form.length >= SHORTEST_SECRET)
       .map(toBytes)
       // A password in a URL keeps a `%` as it is, so its `%23` reads as `#` like all others.
       .flatMap((form) => [form, form.replaceAll(/%[\da-f]{2}/giu, decoded)]),

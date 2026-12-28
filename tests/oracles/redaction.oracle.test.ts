@@ -43,7 +43,7 @@ import {
   secretReferences,
 } from "../../src/core/references.ts";
 import { inJsonWith, JSON_WRITERS, type JsonWriter } from "./json-text.ts";
-import { attempt, byCheckpoint } from "./support.ts";
+import { almostEscapes, attempt, byCheckpoint } from "./support.ts";
 
 const MARKER = "[redacted]";
 const SHORTEST = 6;
@@ -233,7 +233,10 @@ const leaf: fc.Arbitrary<Leaf> = fc.oneof(
   fc.record({ as: fc.constant("two keys" as const) }),
   fc.record({
     as: fc.constant("other" as const),
-    value: fc.constantFrom("words", "", 1234567, 1.5, true, false, null, "__proto__"),
+    value: fc.oneof(
+      fc.constantFrom("words", "", 1234567, 1.5, true, false, null, "__proto__"),
+      almostEscapes,
+    ),
   }),
 );
 const { answer } = fc.letrec<{ answer: Answer }>((tie) => ({
@@ -268,7 +271,7 @@ const build = (plan: Answer, show: (secret: string) => string): unknown => {
   const text = show(HIDDEN[at.secret] ?? "");
   switch (at.as) {
     case "text":
-      return `it is ${text}.`;
+      return `it is ${text} in C:\\Temp\\New\\Users.txt.`;
     case "key":
       return { [text]: 1 };
     case "part of a key":

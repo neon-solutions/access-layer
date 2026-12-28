@@ -31,7 +31,7 @@ import fc from "fast-check";
 
 import { makeMasker, maskStream } from "../../src/cli/mask.ts";
 import { inJsonWith, JSON_WRITERS } from "./json-text.ts";
-import { attempt, attemptAsync, byCheckpoint } from "./support.ts";
+import { almostEscapes, attempt, attemptAsync, byCheckpoint } from "./support.ts";
 
 const SHORTEST = 6;
 
@@ -271,9 +271,18 @@ const SECRETS = [
   "demo@123%a",
   "é/<🔑>&'c:\\users'",
   "clé:\\keys\\",
+  "12345",
+  "first line\nab\nlast line",
 ] as const;
 /** What the program prints after a value. After nothing, the end of a value can look unfinished. */
-const ENDINGS = [" done\n", ""] as const;
+const endings = fc.oneof(
+  fc.constantFrom(" done\n", "", " in C:\\Temp\\Users.txt\n"),
+  almostEscapes.map(
+    (text) => ` ${text}\n`,
+    // For fast-check, to make a failing history smaller.
+    (ending) => String(ending).slice(1, -1),
+  ),
+);
 const SPELLINGS = [
   "as it is",
   "Base64",
@@ -296,7 +305,7 @@ const SPELLINGS = [
 interface Print {
   readonly secret: number;
   readonly spelling: (typeof SPELLINGS)[number];
-  readonly ending: (typeof ENDINGS)[number];
+  readonly ending: string;
   readonly cut: number;
 }
 
@@ -378,7 +387,7 @@ oracleProperty<Print, string>({
   owns: ["src/cli/mask.ts", "src/core/readings.ts"],
   law: {
     statement:
-      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line. The text after it does not wait for more output.",
+      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line. The text after it does not wait for more output. Values and lines with fewer than 6 characters stay, and so do their spellings.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
     limits:
@@ -388,7 +397,7 @@ oracleProperty<Print, string>({
     arbitrary: fc.record({
       secret: fc.nat({ max: SECRETS.length - 1 }),
       spelling: fc.constantFrom(...SPELLINGS),
-      ending: fc.constantFrom(...ENDINGS),
+      ending: endings,
       cut: fc.nat({ max: 60 }),
     }),
     runs: 100,
@@ -403,7 +412,27 @@ oracleProperty<Print, string>({
           return { ...print, ending: " done\n", cut: `key=${spell(print)}`.length + more };
         },
       })),
+      {
+        name: "a value before a path of Windows",
+        enters: ["as it is"],
+        build: (): Print => ({
+          secret: 4,
+          spelling: "as it is",
+          ending: " in C:\\Temp\\Users.txt\n",
+          cut: 0,
+        }),
+      },
+      {
+        name: "a value with a short line, line by line",
+        enters: ["line by line"],
+        build: (): Print => ({ secret: 13, spelling: "line by line", ending: " done\n", cut: 0 }),
+      },
       ...SPELLINGS.flatMap((spelling) => [
+        {
+          name: `a value of five characters ${spelling}`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 12, spelling }),
+        },
         {
           name: `a key ${spelling}`,
           enters: [spelling],
@@ -434,8 +463,13 @@ oracleProperty<Print, string>({
   },
   reached: ({ spelling }) => [spelling],
   model: ({ secret, spelling, ending }) => {
-    const lines = spelling === "line by line" ? (SECRETS[secret] ?? "").split("\n").length : 1;
-    return `key=${Array.from({ length: lines }, () => "***").join("\r\n   ")}${ending}`;
+    const value = SECRETS[secret] ?? "";
+    const parts = spelling === "line by line" ? value.split("\n") : [value];
+    const shownAs = (part: string) => {
+      if (part.length >= SHORTEST) return "***";
+      return parts.length === 1 ? spell({ secret, spelling }) : part;
+    };
+    return `key=${parts.map(shownAs).join("\r\n   ")}${ending}`;
   },
   driver: (plan, observe) => {
     const bytes = Buffer.from(`key=${spell(plan)}${plan.ending}`);
@@ -482,7 +516,7 @@ interface Numbers {
   readonly keepsPercent: boolean;
   readonly small: boolean;
   readonly space: " " | "+";
-  readonly ending: (typeof ENDINGS)[number];
+  readonly ending: string;
   readonly cuts: ReadonlyArray<number>;
 }
 
@@ -519,7 +553,7 @@ oracleProperty<Numbers, string>({
       keepsPercent: fc.boolean(),
       small: fc.boolean(),
       space: fc.constantFrom(" " as const, "+" as const),
-      ending: fc.constantFrom(...ENDINGS),
+      ending: endings,
       cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
     }),
     runs: 300,
@@ -617,7 +651,8 @@ oracleProperty<Numbers, string>({
       ...(/%.?$/u.test(`${text}${ending}`) ? ["ends like an unfinished number"] : []),
     ];
   },
-  model: ({ ending }) => `key=***${ending}`,
+  model: (plan) =>
+    `key=${(SECRETS[plan.secret] ?? "").length < SHORTEST ? written(plan) : "***"}${plan.ending}`,
   driver: (plan, observe) => {
     attempt(observe, () => {
       const masker = makeMasker([SECRETS[plan.secret] ?? ""]);

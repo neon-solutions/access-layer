@@ -44,8 +44,8 @@ export const readAs = (
 
 /** Libraries disagree about the characters that they escape in a JSON string. */
 export const JSON_STRING: Notation = {
-  // Two numbers together can stand for one character.
+  // Two numbers together can stand for one character. Only their digits can be capital letters.
   escapes:
-    /\\ud[89ab][\da-f]{2}\\ud[c-f][\da-f]{2}|((?:\\ud[89ab][\da-f]{2})?\\(?:u[\da-f]{0,3})?$|\\ud[89ab][\da-f]{2}$)|\\u[\da-f]{4}|\\["\\/bfnrt]/giu,
+    /\\u[dD][89abAB][\da-fA-F]{2}\\u[dD][c-fC-F][\da-fA-F]{2}|((?:\\u[dD][89abAB][\da-fA-F]{2})?\\(?:u[\da-fA-F]{0,3})?$|\\u[dD][89abAB][\da-fA-F]{2}$)|\\u[\da-fA-F]{4}|\\["\\/bfnrt]/gu,
   meaningOf: (escape) => String(JSON.parse(`"${escape}"`)),
 };

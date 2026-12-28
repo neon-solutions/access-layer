@@ -1,4 +1,5 @@
 import type { Observation } from "@tanstack/oracles";
+import fc from "fast-check";
 
 export type Observe = (checkpoint: string, value: unknown) => void;
 
@@ -21,3 +22,25 @@ export const attemptAsync = async (observe: Observe, run: () => Promise<void>) =
 
 export const byCheckpoint = (observations: ReadonlyArray<Observation>) =>
   new Map(observations.map(({ checkpoint, value }) => [checkpoint, value]));
+
+/** Text that often looks like the start of an escape in JSON or in a URL, and has no secret. */
+export const almostEscapes = fc.string({
+  unit: fc.constantFrom(
+    "\\",
+    "\\",
+    "%",
+    "+",
+    "u",
+    "U",
+    "T",
+    "n",
+    '"',
+    "/",
+    "d",
+    "D",
+    "8",
+    "3",
+    " ",
+  ),
+  maxLength: 12,
+});
