@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
-import { makeGuardedFetch, type NetworkOptions } from "./network.ts";
+import { guardedFetch, type NetworkOptions } from "./network.ts";
 
 export class RequestFailed extends Schema.TaggedError<RequestFailed>()("RequestFailed", {
   message: Schema.String,
@@ -27,7 +27,7 @@ export class DownstreamHttp extends Context.Service<
   static readonly make = (options: NetworkOptions) =>
     Effect.gen(function* () {
       const guarded = yield* Effect.acquireRelease(
-        Effect.sync(() => makeGuardedFetch(options)),
+        Effect.sync(() => guardedFetch(options)),
         ({ close }) => Effect.promise(close),
       );
       const fetchClient = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
@@ -68,7 +68,9 @@ export class DownstreamHttp extends Context.Service<
               duration: "15 seconds",
               orElse: () =>
                 Effect.fail(
-                  new RequestFailed({ message: `${new URL(url).host} did not answer in 15 seconds` }),
+                  new RequestFailed({
+                    message: `${new URL(url).host} did not answer in 15 seconds`,
+                  }),
                 ),
             }),
           );

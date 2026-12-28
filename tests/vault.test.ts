@@ -24,7 +24,10 @@ describe("setup", () => {
 
 describe("secrets", () => {
   it("keeps a secret with its project, note, tags and expiry", async () => {
-    const project = await app.owner("POST", "/api/v1/projects", { slug: "billing", name: "Billing" });
+    const project = await app.owner("POST", "/api/v1/projects", {
+      slug: "billing",
+      name: "Billing",
+    });
     expect(project.status).toBe(200);
     const created = await app.owner("POST", "/api/v1/secrets", {
       project: "billing",

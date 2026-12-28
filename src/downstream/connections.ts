@@ -1,15 +1,10 @@
 import { Context, Effect, Layer, RcMap, Ref, Schema } from "effect";
-import {
-  McpClient,
-  McpClientError,
-  McpProtocol,
-  McpSchema,
-} from "effect/ai";
+import { McpClient, McpClientError, McpProtocol, McpSchema } from "effect/ai";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { SqlClient } from "effect/sql";
 
 import { type Unavailable, UpstreamError } from "../api/errors.ts";
-import { VERSION } from "../config.ts";
+import { VERSION } from "../version.ts";
 import { fillReferences, redactValues, secretReferences } from "../core/references.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Secrets } from "../services/secrets.ts";
@@ -78,7 +73,9 @@ const toolErrorText = (result: McpSchema.CallToolResult) =>
 export class Connections extends Context.Service<
   Connections,
   {
-    readonly listTools: (server: ServerTarget) => Effect.Effect<
+    readonly listTools: (
+      server: ServerTarget,
+    ) => Effect.Effect<
       { readonly protocol: string; readonly tools: ReadonlyArray<StoredTool> },
       SignInRequired | UpstreamError | Unavailable
     >;

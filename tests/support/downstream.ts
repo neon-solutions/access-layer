@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 
 import { Effect, Layer, Schema } from "effect";
@@ -7,6 +6,11 @@ import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter, HttpServer } from "effect/http";
 
 /** Serves a web handler on a free port. */
+async function* chunksOf(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  for (let next = await reader.read(); !next.done; next = await reader.read()) yield next.value;
+}
+
 export const listen = async (fetch: (request: Request) => Promise<Response>, port = 0) => {
   const server = createServer(async (incoming, outgoing) => {
     const headers = new Headers();
@@ -27,13 +31,14 @@ export const listen = async (fetch: (request: Request) => Promise<Response>, por
       if (name !== "set-cookie") outgoing.setHeader(name, value);
     }
     outgoing.setHeader("set-cookie", response.headers.getSetCookie());
-    if (response.body) Readable.fromWeb(response.body as never).pipe(outgoing);
+    if (response.body) Readable.from(chunksOf(response.body)).pipe(outgoing);
     else outgoing.end();
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
-  const { port: actual } = server.address() as AddressInfo;
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("The server has no port");
   return {
-    url: `http://127.0.0.1:${actual}`,
+    url: `http://127.0.0.1:${address.port}`,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
@@ -91,9 +96,7 @@ export const startTracker = async (
   const server = await listen(async (request) => {
     const key = request.headers.get("x-api-key") ?? "";
     state.seenKeys.add(key);
-    return key === state.apiKey
-      ? web.handler(request)
-      : new Response("wrong key", { status: 401 });
+    return key === state.apiKey ? web.handler(request) : new Response("wrong key", { status: 401 });
   });
   return {
     state,

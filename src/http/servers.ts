@@ -27,7 +27,9 @@ export const serversHandlers = HttpApiBuilder.group(
           servers.remove({ ...params, organizationId, actor }),
         ),
       check: ({ params }) =>
-        Effect.flatMap(member, ({ organizationId }) => servers.check({ ...params, organizationId })),
+        Effect.flatMap(member, ({ organizationId }) =>
+          servers.check({ ...params, organizationId }),
+        ),
       connect: ({ params }) =>
         Effect.flatMap(admin, ({ organizationId, userId }) =>
           servers.connect({ ...params, organizationId, userId }),

@@ -21,5 +21,3 @@ export class Features extends Context.Service<
     readonly socialProviders: ReadonlyArray<string>;
   }
 >()("access-layer/Features") {}
-
-export const VERSION = "0.1.0";

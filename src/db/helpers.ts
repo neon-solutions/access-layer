@@ -19,5 +19,7 @@ export const orUnavailable =
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Unavailable, R> =>
     effect.pipe(
       Effect.tapCause((cause) => Effect.logError(`${what} failed`, cause)),
-      Effect.mapError(() => new Unavailable({ message: `${what} failed. The server log has the cause.` })),
+      Effect.mapError(
+        () => new Unavailable({ message: `${what} failed. The server log has the cause.` }),
+      ),
     );

@@ -4,8 +4,9 @@ import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "e
 
 import { CurrentAgent } from "../api/middleware.ts";
 import { Auth } from "../auth/service.ts";
-import { Settings, VERSION } from "../config.ts";
+import { Settings } from "../config.ts";
 import { accessToolkit, accessToolkitLayer } from "./tools.ts";
+import { VERSION } from "../version.ts";
 
 export const MCP_PATH = "/mcp";
 const SESSION_HEADER = "mcp-session-id";
@@ -50,7 +51,7 @@ const withoutSessions = Effect.fn("mcp.without_sessions")(function* <E>(
       new Response(response.body, { status: response.status, headers }),
     );
   };
-  const message = Schema.decodeUnknownOption(Message)(body);
+  const message = Schema.decodeOption(Message)(body);
   if (Option.isSome(message) && message.value.method === "initialize") {
     return answer(yield* send(body));
   }
@@ -95,7 +96,9 @@ const signIn = HttpRouter.middleware<{ provides: CurrentAgent }>()(
               HttpServerResponse.jsonUnsafe({ error: "unavailable", message }, { status: 503 }),
             ),
           HttpServerError: () =>
-            Effect.succeed(HttpServerResponse.jsonUnsafe({ error: "bad_request" }, { status: 400 })),
+            Effect.succeed(
+              HttpServerResponse.jsonUnsafe({ error: "bad_request" }, { status: 400 }),
+            ),
         }),
       );
   }),

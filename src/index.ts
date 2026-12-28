@@ -2,13 +2,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { HttpRouter } from "effect/http";
 import type { BetterAuthOptions } from "better-auth";
 
-import type {
-  AuditSink,
-  CodeRuntime,
-  EmailSender,
-  SecretStore,
-  Ui,
-} from "./adapters/contracts.ts";
+import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
 import { quickJsRuntime } from "./adapters/quickjs.ts";
 import type { Storage } from "./adapters/storage.ts";
 import { httpLayer, type ResolvedOptions, servicesLayer } from "./app.ts";
@@ -89,7 +83,9 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
   }
   for (const secret of [options.secret, ...(options.previousSecrets ?? [])]) {
     if (secret.length < 32) {
-      throw new Error("secret needs at least 32 characters. `access-layer generate-key` makes one.");
+      throw new Error(
+        "secret needs at least 32 characters. `access-layer generate-key` makes one.",
+      );
     }
   }
   return {

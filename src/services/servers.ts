@@ -1,7 +1,13 @@
 import { Clock, Context, Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { Conflict, InvalidRequest, NotFound, type Unavailable, UpstreamError } from "../api/errors.ts";
+import {
+  Conflict,
+  InvalidRequest,
+  NotFound,
+  type Unavailable,
+  UpstreamError,
+} from "../api/errors.ts";
 import type { CreateServer, McpServer, UpdateServer } from "../api/schema.ts";
 import { secretPath, secretReferences } from "../core/references.ts";
 import { jsonb, newId, orUnavailable } from "../db/helpers.ts";

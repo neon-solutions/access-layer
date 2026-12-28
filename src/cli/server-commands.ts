@@ -1,0 +1,49 @@
+import { Config, Effect } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
+
+export const portConfig = Config.Int("PORT").pipe(Config.withDefault(3000));
+
+/** Loading the server takes longer than most agent commands run, so only these commands do it. */
+const operate = Effect.promise(() => import("./operate.ts"));
+
+export const serve = Command.make(
+  "serve",
+  {
+    port: Flag.Int("port").pipe(Flag.withAlias("p"), Flag.withFallbackConfig(portConfig)),
+    host: Flag.String("host").pipe(
+      Flag.withDescription("Use 0.0.0.0 in a container"),
+      Flag.withFallbackConfig(Config.String("HOST").pipe(Config.withDefault("127.0.0.1"))),
+    ),
+  },
+  (input) => Effect.flatMap(operate, (commands) => commands.serve(input)),
+).pipe(
+  Command.withDescription(
+    "Run the server. It uses DATABASE_URL, or a database in ~/.access-layer without one.",
+  ),
+);
+
+export const migrate = Command.make("migrate", {}, () =>
+  Effect.flatMap(operate, (commands) => commands.migrate()),
+).pipe(Command.withDescription("Create or update the tables"));
+
+export const setupLink = Command.make("setup-link", {}, () =>
+  Effect.flatMap(operate, (commands) => commands.printSetupLink()),
+).pipe(Command.withDescription("Print the link that creates the first owner"));
+
+export const generateKey = Command.make("generate-key", {}, () =>
+  Effect.flatMap(operate, (commands) => commands.generateKey()),
+).pipe(Command.withDescription("Print a new value for ACCESS_LAYER_SECRET"));
+
+export const rotateKey = Command.make("rotate-key", {}, () =>
+  Effect.flatMap(operate, (commands) => commands.rotateKey()),
+).pipe(
+  Command.withDescription(
+    "Encrypt everything with the new ACCESS_LAYER_SECRET. Put the earlier value in ACCESS_LAYER_PREVIOUS_SECRETS first.",
+  ),
+);
+
+export const resetPassword = Command.make(
+  "reset-password",
+  { email: Argument.String("email") },
+  (input) => Effect.flatMap(operate, (commands) => commands.resetPassword(input)),
+).pipe(Command.withDescription("Print a link that sets a new password for a user"));

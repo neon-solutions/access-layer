@@ -29,7 +29,9 @@ const search = Tool.make("search", {
     query: Schema.optionalKey(
       Schema.String.annotate({ description: "What you want to do, such as `create github issue`" }),
     ),
-    server: Schema.optionalKey(Schema.String.annotate({ description: "Only tools of this server" })),
+    server: Schema.optionalKey(
+      Schema.String.annotate({ description: "Only tools of this server" }),
+    ),
     limit: Schema.optionalKey(
       Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 50 })),
     ),

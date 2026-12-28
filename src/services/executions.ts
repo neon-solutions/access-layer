@@ -128,7 +128,10 @@ export class Executions extends Context.Service<
           readonly arguments: unknown;
         }) {
           if (!Predicate.isReadonlyObject(call.arguments)) {
-            return { type: "error", message: "A tool takes one object with named arguments" } as const;
+            return {
+              type: "error",
+              message: "A tool takes one object with named arguments",
+            } as const;
           }
           const args: Readonly<Record<string, unknown>> = call.arguments;
           const digest = (yield* hash(canonicalJson(args))).slice(0, 16);
@@ -145,10 +148,12 @@ export class Executions extends Context.Service<
             } as const;
           }
           if (known !== undefined) {
-            return yield* keyring.decrypt({ value: known, context }).pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(StoredOutcome)),
-              orUnavailable("Reading the execution"),
-            );
+            return yield* keyring
+              .decrypt({ value: known, context })
+              .pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(StoredOutcome)),
+                orUnavailable("Reading the execution"),
+              );
           }
           const outcome = yield* gateway
             .callTool({
@@ -176,7 +181,8 @@ export class Executions extends Context.Service<
                     return { type: "suspend" };
                   }),
                 Forbidden: ({ message }) => Effect.succeed<ToolOutcome>({ type: "error", message }),
-                ToolFailed: ({ message }) => Effect.succeed<ToolOutcome>({ type: "error", message }),
+                ToolFailed: ({ message }) =>
+                  Effect.succeed<ToolOutcome>({ type: "error", message }),
                 UpstreamError: ({ message }) =>
                   Effect.succeed<ToolOutcome>({ type: "error", message }),
               }),
@@ -186,13 +192,16 @@ export class Executions extends Context.Service<
         });
 
         const available = yield* gateway.tools({ agent });
-        const services = yield* Effect.context<never>();
+        const services = yield* Effect.context();
         const runCall = Effect.runPromiseWith(services);
         const result = yield* Effect.tryPromise({
           try: (signal) =>
             runtime.run({
               code: input.code,
-              tools: available.map(({ server, tool }) => ({ server: server.slug, name: tool.name })),
+              tools: available.map(({ server, tool }) => ({
+                server: server.slug,
+                name: tool.name,
+              })),
               callTool: (call) => runCall(callTool(call), { signal }),
               seed: input.seed,
               limits: {
@@ -266,10 +275,12 @@ export class Executions extends Context.Service<
               and expires_at > ${new Date(now)}`.pipe(orUnavailable("Reading the execution"));
           if (!row) return yield* new NotFound({ message: "There is no such execution" });
           if (row.outcome !== null) {
-            return yield* keyring.decrypt({ value: row.outcome, context }).pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(StoredResult)),
-              orUnavailable("Reading the execution"),
-            );
+            return yield* keyring
+              .decrypt({ value: row.outcome, context })
+              .pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(StoredResult)),
+                orUnavailable("Reading the execution"),
+              );
           }
           const claimed = yield* sql`update al_execution
             set status = 'running', running_until = ${new Date(now + LEASE_MS)}
@@ -283,7 +294,7 @@ export class Executions extends Context.Service<
           const code = yield* keyring
             .decrypt({ value: row.code, context })
             .pipe(orUnavailable("Reading the execution"));
-          const seed = yield* Schema.decodeUnknownEffect(Seed)(row.seed).pipe(
+          const seed = yield* Schema.decodeEffect(Seed)(row.seed).pipe(
             orUnavailable("Reading the execution"),
           );
           return yield* perform({ agent, executionId, code, seed, waitMs });

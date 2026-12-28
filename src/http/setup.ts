@@ -30,7 +30,9 @@ export const setupHandlers = HttpApiBuilder.group(
           Effect.map((headers) => {
             const cookies = new Headers();
             for (const cookie of headers.getSetCookie()) cookies.append("set-cookie", cookie);
-            return HttpServerResponse.fromWeb(new Response(null, { status: 204, headers: cookies }));
+            return HttpServerResponse.fromWeb(
+              new Response(null, { status: 204, headers: cookies }),
+            );
           }),
         ),
       invitation: ({ params }) => team.invitation(params),

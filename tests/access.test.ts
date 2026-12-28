@@ -145,7 +145,9 @@ describe("the audit log", () => {
     await agent.call("GET", "/secrets/billing/STRIPE_KEY");
     await agent.call("GET", "/secrets/default/OPENAI_KEY");
     const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
-    expect(log.body.map((entry: Record<string, unknown>) => [entry["action"], entry["outcome"]])).toEqual([
+    expect(
+      log.body.map((entry: Record<string, unknown>) => [entry["action"], entry["outcome"]]),
+    ).toEqual([
       ["secret.access", "denied"],
       ["secret.read", "ok"],
     ]);

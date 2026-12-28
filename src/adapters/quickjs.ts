@@ -100,7 +100,10 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
   let suspended = false;
   let wake: (() => void) | undefined;
 
-  const settle = (deferred: QuickJSDeferredPromise, answer: { value?: unknown; error?: string }) => {
+  const settle = (
+    deferred: QuickJSDeferredPromise,
+    answer: { value?: unknown; error?: string },
+  ) => {
     if (!context.alive || !deferred.alive) return;
     const text = JSON.stringify(answer) ?? "{}";
     const handle = context.newString(text);
@@ -122,6 +125,7 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
           if (outcome.type === "suspend") suspended = true;
           else if (outcome.type === "error") settle(deferred, { error: outcome.message });
           else settle(deferred, { value: outcome.value ?? null });
+          return undefined;
         },
         (error: unknown) => settle(deferred, { error: describeError(error) }),
       )
@@ -135,7 +139,12 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
   const handles: Array<QuickJSHandle> = [];
   try {
     const callHandle = context.newFunction("__callTool", (server, name, args) =>
-      callTool(context, context.getString(server), context.getString(name), context.getString(args)),
+      callTool(
+        context,
+        context.getString(server),
+        context.getString(name),
+        context.getString(args),
+      ),
     );
     const logHandle = context.newFunction("__log", (line) => {
       const text = context.getString(line);
@@ -189,7 +198,11 @@ const execute = async (quickjs: QuickJSWASMModule, run: CodeRun): Promise<CodeRe
       if (run.signal.aborted) return { type: "failed", error: "The program was stopped", logs };
       if (running === 0) {
         if (suspended) return { type: "suspended", logs };
-        return { type: "failed", error: "The program waits for something that never happens", logs };
+        return {
+          type: "failed",
+          error: "The program waits for something that never happens",
+          logs,
+        };
       }
       await new Promise<void>((resolve) => {
         wake = resolve;

@@ -45,7 +45,9 @@ describe("an agent with its own key", () => {
       hostName: "laptop",
       capabilities: ["secrets.read.default.KEY"],
     });
-    expect((await app.owner("GET", `/api/v1/claims/${key.agentId}?code=AAAA-AAAA`)).status).toBe(404);
+    expect((await app.owner("GET", `/api/v1/claims/${key.agentId}?code=AAAA-AAAA`)).status).toBe(
+      404,
+    );
     const accepted = await app.owner("POST", `/api/v1/claims/${key.agentId}`, {
       code,
       decision: "approve",
@@ -62,7 +64,9 @@ describe("an agent with its own key", () => {
     // Connecting the agent gives it no access.
     expect((await read()).status).toBe(403);
     const { body: requests } = await app.owner("GET", "/api/v1/requests");
-    expect(requests).toMatchObject([{ agentName: "Codex", capability: "secrets.read.default.KEY" }]);
+    expect(requests).toMatchObject([
+      { agentName: "Codex", capability: "secrets.read.default.KEY" },
+    ]);
     await app.owner("POST", `/api/v1/requests/${requests[0].id}`, { decision: "approve" });
     expect((await read()).body.value).toBe("value");
   });

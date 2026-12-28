@@ -86,11 +86,16 @@ export class SignInRequired extends Schema.TaggedError<SignInRequired>()("SignIn
 }) {}
 
 const decodeJson = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, text: string) =>
-  Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(text);
+  Schema.decodeEffect(Schema.fromJsonString(schema))(text);
 
-const clientAuthFor = (secret: string | undefined, supported: ReadonlyArray<string> | undefined): ClientAuth => {
+const clientAuthFor = (
+  secret: string | undefined,
+  supported: ReadonlyArray<string> | undefined,
+): ClientAuth => {
   if (secret === undefined) return "none";
-  return supported && !supported.includes("client_secret_basic") && supported.includes("client_secret_post")
+  return supported &&
+    !supported.includes("client_secret_basic") &&
+    supported.includes("client_secret_post")
     ? "client_secret_post"
     : "client_secret_basic";
 };
@@ -284,7 +289,9 @@ export class ServerOAuth extends Context.Service<
           // Finishing the exchange matters more than a caller that went away.
         }).pipe(Effect.ensuring(unlock), Effect.uninterruptible);
       }
-      return yield* new UpstreamError({ message: "Another refresh of this sign-in takes too long" });
+      return yield* new UpstreamError({
+        message: "Another refresh of this sign-in takes too long",
+      });
     });
 
     return ServerOAuth.of({
@@ -296,9 +303,10 @@ export class ServerOAuth extends Context.Service<
         });
         if (problems.length > 0) return yield* new InvalidRequest({ message: problems.join(". ") });
         const configuredSecret = secretPath === undefined ? undefined : available.get(secretPath);
-        const found = yield* discoverOAuth(server.url).pipe(
-          Effect.provideService(DownstreamHttp, http),
-        );
+        const found = yield* discoverOAuth({
+          serverUrl: server.url,
+          send: http.send,
+        });
         const methods = found.server.token_endpoint_auth_methods_supported;
         const client = yield* Effect.gen(function* () {
           if (server.oauth.clientId) {

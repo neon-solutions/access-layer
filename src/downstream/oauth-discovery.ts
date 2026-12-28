@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 
 import { InvalidRequest, UpstreamError } from "../api/errors.ts";
-import { DownstreamHttp } from "./http.ts";
+import type { DownstreamHttp } from "./http.ts";
 
 const HttpUrl = Schema.String.check(Schema.isPattern(/^https?:\/\/[^\s/]+/u));
 
@@ -42,8 +42,13 @@ const wellKnown = (url: URL, document: string) => {
  * Finds out how to sign in to an MCP server, as its specification describes: the 401 response or
  * a well-known address names the authorization server, which publishes its endpoints.
  */
-export const discoverOAuth = Effect.fn("oauth.discover")(function* (serverUrl: string) {
-  const http = yield* DownstreamHttp;
+export const discoverOAuth = Effect.fn("oauth.discover")(function* ({
+  serverUrl,
+  send,
+}: {
+  readonly serverUrl: string;
+  readonly send: DownstreamHttp["Service"]["send"];
+}) {
   const url = new URL(serverUrl);
 
   const readFirst = <S extends Schema.ConstraintDecoder<unknown>>(
@@ -52,11 +57,11 @@ export const discoverOAuth = Effect.fn("oauth.discover")(function* (serverUrl: s
   ) =>
     Effect.gen(function* () {
       for (const address of new Set(addresses)) {
-        const response = yield* http
-          .send(address, { headers: { accept: "application/json" } })
-          .pipe(Effect.option);
+        const response = yield* send(address, { headers: { accept: "application/json" } }).pipe(
+          Effect.option,
+        );
         if (response._tag === "None" || response.value.status !== 200) continue;
-        const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(
+        const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(schema))(
           response.value.body,
         ).pipe(Effect.option);
         if (decoded._tag === "Some") return decoded.value;
@@ -64,16 +69,14 @@ export const discoverOAuth = Effect.fn("oauth.discover")(function* (serverUrl: s
       return undefined;
     });
 
-  const probe = yield* http
-    .send(serverUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-    })
-    .pipe(Effect.mapError((error) => new UpstreamError({ message: error.message })));
+  const probe = yield* send(serverUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+  }).pipe(Effect.mapError((error) => new UpstreamError({ message: error.message })));
   const challenge = parseChallenge(probe.headers.get("www-authenticate"));
   const announced = challenge.get("resource_metadata");
 

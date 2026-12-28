@@ -20,18 +20,23 @@ describe("masking program output", () => {
         "key=*** done\n",
       );
     }
-    expect(mask(["pässwört-123"], [...output].map((byte) => Uint8Array.of(byte)))).toBe(
-      "key=*** done\n",
-    );
+    expect(
+      mask(
+        ["pässwört-123"],
+        [...output].map((byte) => Uint8Array.of(byte)),
+      ),
+    ).toBe("key=*** done\n");
   });
 
   it("replaces the usual encodings and each line of a key", () => {
-    const value = "a/b+c d&\"secret\"";
+    const value = 'a/b+c d&"secret"';
     const encoded = Buffer.from(value).toString("base64");
-    expect(mask([value], [`${encoded} ${encodeURIComponent(value)} ${JSON.stringify(value)}`])).toBe(
-      '*** *** "***"',
+    expect(
+      mask([value], [`${encoded} ${encodeURIComponent(value)} ${JSON.stringify(value)}`]),
+    ).toBe('*** *** "***"');
+    expect(mask(["-----BEGIN-----\nMIIEvQ\nabcdef"], ["  MIIEvQ\r\n  abcdef"])).toBe(
+      "  ***\r\n  ***",
     );
-    expect(mask(["-----BEGIN-----\nMIIEvQ\nabcdef"], ["  MIIEvQ\r\n  abcdef"])).toBe("  ***\r\n  ***");
   });
 
   it("finds values that overlap or contain each other", () => {

@@ -132,7 +132,10 @@ export class Secrets extends Context.Service<
       return used;
     }, orUnavailable("Reading the servers"));
 
-    const toSecret = (row: SecretRow, used: ReadonlyMap<string, ReadonlyArray<string>>): Secret => ({
+    const toSecret = (
+      row: SecretRow,
+      used: ReadonlyMap<string, ReadonlyArray<string>>,
+    ): Secret => ({
       id: row.id,
       project: row.project,
       name: row.name,
@@ -211,7 +214,8 @@ export class Secrets extends Context.Service<
         );
         const [row] = yield* sql<ProjectRow>`${projectRows(input.organizationId)}
           and p.slug = ${input.slug}`.pipe(orUnavailable("Reading the project"));
-        if (!row) return yield* new NotFound({ message: `There is no project named ${input.slug}` });
+        if (!row)
+          return yield* new NotFound({ message: `There is no project named ${input.slug}` });
         yield* audit.record({
           organizationId: input.organizationId,
           actor: input.actor,
@@ -223,7 +227,8 @@ export class Secrets extends Context.Service<
       removeProject: Effect.fn("secrets.remove_project")(function* (input) {
         const [row] = yield* sql<ProjectRow>`${projectRows(input.organizationId)}
           and p.slug = ${input.slug}`.pipe(orUnavailable("Reading the project"));
-        if (!row) return yield* new NotFound({ message: `There is no project named ${input.slug}` });
+        if (!row)
+          return yield* new NotFound({ message: `There is no project named ${input.slug}` });
         if (Number(row.secrets) > 0) {
           return yield* new Conflict({
             message: `${row.name} still has ${Number(row.secrets)} secrets. Delete them first.`,
@@ -342,7 +347,9 @@ export class Secrets extends Context.Service<
                 return { path, problem: expiredMessage(path, row.expires_at) };
               }
               const value = yield* store.get({ organizationId, key: secretKey(row.id) });
-              return value === undefined ? { path, problem: `${path} has no value` } : { path, value };
+              return value === undefined
+                ? { path, problem: `${path} has no value` }
+                : { path, value };
             }),
           { concurrency: 8 },
         );

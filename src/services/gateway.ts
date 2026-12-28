@@ -109,7 +109,11 @@ export class Gateway extends Context.Service<
           : ({ allowed: false, violated: [] } as const);
     });
 
-    const approvalFor = (rules: ReadonlyArray<GrantRule>, capability: string, only?: ReadonlyArray<string>) => {
+    const approvalFor = (
+      rules: ReadonlyArray<GrantRule>,
+      capability: string,
+      only?: ReadonlyArray<string>,
+    ) => {
       if (only !== undefined && !only.some((limit) => covers(limit, capability))) return null;
       const matching = decide(
         rules.map((rule) => ({ ...rule, constraints: null })),
@@ -279,13 +283,20 @@ export class Gateway extends Context.Service<
           ),
         );
       }),
-      readSecret: Effect.fn("gateway.read_secret")(function* ({ agent, project, name, ...options }) {
+      readSecret: Effect.fn("gateway.read_secret")(function* ({
+        agent,
+        project,
+        name,
+        ...options
+      }) {
         const capability = secretCapability("read", project, name);
         const grant = yield* authorize({ agent, capability, arguments: {}, ...options });
         const all = yield* secrets.list({ organizationId: agent.organizationId });
         const secret = all.find((entry) => entry.project === project && entry.name === name);
         if (!secret) {
-          return yield* new NotFound({ message: `There is no secret ${secretPath(project, name)}` });
+          return yield* new NotFound({
+            message: `There is no secret ${secretPath(project, name)}`,
+          });
         }
         const value = yield* secrets.value({ organizationId: agent.organizationId, project, name });
         // Without this entry there is no value.
@@ -304,7 +315,10 @@ export class Gateway extends Context.Service<
           agent,
           capability: secretCapability("write", project, name),
           // The person who approves sees what changes, and never the value.
-          arguments: { ...changes, ...(changes.value === undefined ? {} : { value: "(new value)" }) },
+          arguments: {
+            ...changes,
+            ...(changes.value === undefined ? {} : { value: "(new value)" }),
+          },
           callRef,
           waitMs,
         });
@@ -315,13 +329,15 @@ export class Gateway extends Context.Service<
           actor: agentActor(agent),
         };
         const { value } = changes;
-        return yield* secrets.update({ ...target, ...changes }).pipe(
-          Effect.catchTag("NotFound", (error) =>
-            value === undefined
-              ? Effect.fail(error)
-              : secrets.create({ ...target, ...changes, value }),
-          ),
-        );
+        return yield* secrets
+          .update({ ...target, ...changes })
+          .pipe(
+            Effect.catchTag("NotFound", (error) =>
+              value === undefined
+                ? Effect.fail(error)
+                : secrets.create({ ...target, ...changes, value }),
+            ),
+          );
       }),
     });
   });

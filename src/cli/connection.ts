@@ -1,7 +1,7 @@
 import { Console, Context, Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { makeAgentApi, waitForApproval } from "../api/client.ts";
+import { agentApi, waitForApproval } from "../api/client.ts";
 import type { ApprovalPending } from "../api/errors.ts";
 import { signRequest } from "./agent-key.ts";
 import { Credentials } from "./credentials.ts";
@@ -9,7 +9,7 @@ import { CliFailure } from "./failure.ts";
 
 const DEFAULT_WAIT_SECONDS = 600;
 
-type AgentApi = Effect.Success<ReturnType<typeof makeAgentApi<never, never>>>;
+type AgentApi = Effect.Success<ReturnType<typeof agentApi>>;
 
 const askForApproval = ({ approvalUrl }: ApprovalPending) =>
   Console.error(`Waiting for approval: ${approvalUrl}`);
@@ -19,7 +19,9 @@ export class Connection extends Context.Service<
   Connection,
   {
     readonly baseUrl: string;
-    readonly call: <A, E>(use: (api: AgentApi) => Effect.Effect<A, E>) => Effect.Effect<A, CliFailure>;
+    readonly call: <A, E>(
+      use: (api: AgentApi) => Effect.Effect<A, E>,
+    ) => Effect.Effect<A, CliFailure>;
     /** Prints the approval link when the call needs a person, and waits for their answer. */
     readonly callWithApproval: <A, E>(
       use: (api: AgentApi, query: { readonly waitSeconds: number }) => Effect.Effect<A, E>,
@@ -30,12 +32,16 @@ export class Connection extends Context.Service<
   static readonly make = Effect.gen(function* () {
     const credential = yield* (yield* Credentials).find;
     const { baseUrl } = credential;
-    const api = yield* makeAgentApi({
+    const api = yield* agentApi({
       baseUrl,
       bearer:
         credential.type === "token"
           ? Effect.succeed(credential.token)
-          : signRequest({ baseUrl, key: credential.key }).pipe(Effect.map((token) => Redacted.make(token))),
+          : signRequest({ baseUrl, key: credential.key }).pipe(
+              Effect.map((token) => Redacted.make(token)),
+              // Our own key signs, so this only fails when the stored key was edited.
+              Effect.orDie,
+            ),
     });
 
     const explain = (error: unknown) => {
@@ -58,13 +64,13 @@ export class Connection extends Context.Service<
 
     return Connection.of({
       baseUrl,
-      call: (use) => use(api).pipe(Effect.mapError(explain)),
+      call: (use) => use(api).pipe(Effect.mapError(explain), Effect.withSpan("connection.call")),
       callWithApproval: (use, options) =>
         waitForApproval({
           waitSeconds: options?.waitSeconds ?? DEFAULT_WAIT_SECONDS,
           call: (query) => use(api, query),
           onWaiting: askForApproval,
-        }).pipe(Effect.mapError(explain)),
+        }).pipe(Effect.mapError(explain), Effect.withSpan("connection.call_with_approval")),
     });
   });
 

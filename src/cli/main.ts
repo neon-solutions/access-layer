@@ -3,7 +3,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import { Console, Effect } from "effect";
 import { Command } from "effect/cli";
 
-import { VERSION } from "../config.ts";
+import { VERSION } from "../version.ts";
 import { Connection } from "./connection.ts";
 import { Credentials } from "./credentials.ts";
 import { ExitWith } from "./exit.ts";
@@ -14,30 +14,29 @@ import {
   resetPassword,
   rotateKey,
   serve,
-  setupLinkCommand,
-} from "./operate.ts";
+  setupLink,
+} from "./server-commands.ts";
 import { run } from "./run.ts";
 import { secrets } from "./secrets.ts";
 
 const accessLayer = Command.make("access-layer").pipe(
   Command.withDescription("A vault for secrets and a gateway for MCP servers"),
   Command.withSubcommands([
-    { group: "Agents", commands: [
-      login.pipe(Command.provide(Credentials.layer)),
-      logout.pipe(Command.provide(Credentials.layer)),
-      whoami.pipe(Command.provide(Connection.layer)),
-      secrets.pipe(Command.provide(Connection.layer)),
-      run.pipe(Command.provide(Connection.layer)),
-      request.pipe(Command.provide(Connection.layer)),
-    ] },
-    { group: "Server", commands: [
-      serve,
-      migrate,
-      setupLinkCommand,
-      resetPassword,
-      generateKey,
-      rotateKey,
-    ] },
+    {
+      group: "Agents",
+      commands: [
+        login.pipe(Command.provide(Credentials.layer)),
+        logout.pipe(Command.provide(Credentials.layer)),
+        whoami.pipe(Command.provide(Connection.layer)),
+        secrets.pipe(Command.provide(Connection.layer)),
+        run.pipe(Command.provide(Connection.layer)),
+        request.pipe(Command.provide(Connection.layer)),
+      ],
+    },
+    {
+      group: "Server",
+      commands: [serve, migrate, setupLink, resetPassword, generateKey, rotateKey],
+    },
   ]),
 );
 

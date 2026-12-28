@@ -36,7 +36,7 @@ const Status = Schema.Struct({ status: Schema.String });
 
 type Key = Readonly<Record<string, string>>;
 
-const publicPart = ({ d: _, ...key }: Key): JWK => ({ ...key });
+const publicPart = ({ kty, crv, x, kid }: Key): JWK => ({ kty, crv, x, kid });
 
 const newKey = async (): Promise<Key> => {
   const { privateKey } = await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
@@ -67,11 +67,9 @@ const sign = async (input: {
 const failed = (cause: unknown) =>
   new LoginFailed({ message: cause instanceof Error ? cause.message : String(cause) });
 
-const request = Effect.fn("agent_key.request")(function* <S extends Schema.ConstraintDecoder<unknown>>(
-  url: string,
-  init: RequestInit,
-  schema: S,
-) {
+const request = Effect.fn("agent_key.request")(function* <
+  S extends Schema.ConstraintDecoder<unknown>,
+>(url: string, init: RequestInit, schema: S) {
   const response = yield* Effect.tryPromise({
     try: async () => {
       const answer = await fetch(url, init);
@@ -84,8 +82,10 @@ const request = Effect.fn("agent_key.request")(function* <S extends Schema.Const
       message: `${new URL(url).origin} answered ${response.status}: ${response.body.slice(0, 300)}`,
     });
   }
-  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(response.body).pipe(
-    Effect.mapError(() => new LoginFailed({ message: `${new URL(url).origin} is no access-layer` })),
+  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(response.body).pipe(
+    Effect.mapError(
+      () => new LoginFailed({ message: `${new URL(url).origin} is no access-layer` }),
+    ),
   );
 });
 
@@ -111,7 +111,11 @@ export const registerAgent = Effect.fn("agent_key.register")(function* (input: {
       }),
     catch: failed,
   });
-  const { agent_id: agentId, host_id: hostId, approval } = yield* request(
+  const {
+    agent_id: agentId,
+    host_id: hostId,
+    approval,
+  } = yield* request(
     `${input.baseUrl}/api/auth/agent/register`,
     {
       method: "POST",

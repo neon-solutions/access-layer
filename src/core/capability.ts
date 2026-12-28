@@ -41,7 +41,10 @@ export const violations = (
   args: Readonly<Record<string, unknown>>,
 ) =>
   Object.entries(constraints ?? {})
-    .filter(([key, constraint]) => !satisfies(constraint, Object.hasOwn(args, key) ? args[key] : undefined))
+    .filter(
+      ([key, constraint]) =>
+        !satisfies(constraint, Object.hasOwn(args, key) ? args[key] : undefined),
+    )
     .map(([key]) => key);
 
 export interface GrantRule {
@@ -72,7 +75,12 @@ export const decide = (
   const candidates = (
     exact.length > 0 ? exact : matching.filter((grant) => grant.capability.length === longest)
   ).toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  const grant = candidates.find((candidate) => violations(candidate.constraints, args).length === 0);
+  const grant = candidates.find(
+    (candidate) => violations(candidate.constraints, args).length === 0,
+  );
   if (grant) return { allowed: true, grant };
-  return { allowed: false, violated: candidates[0] ? violations(candidates[0].constraints, args) : [] };
+  return {
+    allowed: false,
+    violated: candidates[0] ? violations(candidates[0].constraints, args) : [],
+  };
 };

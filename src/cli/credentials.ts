@@ -91,7 +91,7 @@ export class Credentials extends Context.Service<
           });
         }
         return { type: "key", baseUrl, key } satisfies Credential;
-      }),
+      }).pipe(Effect.withSpan("credentials.find")),
       save: Effect.fn("credentials.save")(function* ({ baseUrl, key }) {
         const stored = yield* read;
         yield* write({ current: baseUrl, servers: { ...stored.servers, [baseUrl]: key } });
@@ -103,7 +103,7 @@ export class Credentials extends Context.Service<
         const [next] = Object.keys(others);
         yield* write({ ...(next === undefined ? {} : { current: next }), servers: others });
         return Option.some(current);
-      }),
+      }).pipe(Effect.withSpan("credentials.remove")),
     });
   });
 

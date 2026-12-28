@@ -111,10 +111,13 @@ describe("access-layer serve", () => {
     // `fetch` does not let anybody set the host.
     const { get } = await import("node:http");
     const status = await new Promise((resolve) => {
-      get({ host: "127.0.0.1", port, path: "/healthz", headers: { host: "evil.example" } }, (answer) => {
-        answer.resume();
-        resolve(answer.statusCode);
-      });
+      get(
+        { host: "127.0.0.1", port, path: "/healthz", headers: { host: "evil.example" } },
+        (answer) => {
+          answer.resume();
+          resolve(answer.statusCode);
+        },
+      );
     });
     expect(status).toBe(421);
   });
@@ -140,13 +143,26 @@ describe("an agent at the command line", () => {
     await approveRequests();
 
     const saved = await cli(
-      ["secrets", "set", "API_KEY", "--note", "From the console", "--tag", "ci", "--expires", "30d"],
+      [
+        "secrets",
+        "set",
+        "API_KEY",
+        "--note",
+        "From the console",
+        "--tag",
+        "ci",
+        "--expires",
+        "30d",
+      ],
       { input: "sk-test-value-1\n" },
     );
     expect(saved).toMatchObject({ code: 0, stdout: "Saved default/API_KEY, version 1\n" });
 
     // Writing does not allow reading.
-    expect(await cli(["secrets", "get", "API_KEY", "--reveal"])).toMatchObject({ code: 1, stdout: "" });
+    expect(await cli(["secrets", "get", "API_KEY", "--reveal"])).toMatchObject({
+      code: 1,
+      stdout: "",
+    });
     await cli(["request", "secrets.read.default.API_KEY", "--reason", "To test"]);
     await approveRequests();
 
@@ -155,7 +171,9 @@ describe("an agent at the command line", () => {
     expect(listed.stdout).toContain("in 30 days");
     expect(listed.stdout).toContain("From the console");
     expect(listed.stdout).not.toContain("sk-test");
-    expect(JSON.parse((await cli(["secrets", "list", "--tag", "other", "--json"])).stdout)).toEqual([]);
+    expect(JSON.parse((await cli(["secrets", "list", "--tag", "other", "--json"])).stdout)).toEqual(
+      [],
+    );
 
     const file = join(home, "key");
     expect(await cli(["secrets", "get", "API_KEY", "--output", file])).toMatchObject({
@@ -167,7 +185,14 @@ describe("an agent at the command line", () => {
     expect((await cli(["secrets", "get", "API_KEY", "--output", file])).stderr).toContain("exists");
     expect((await cli(["secrets", "get", "API_KEY"])).code).toBe(1);
 
-    const changed = await cli(["secrets", "set", "API_KEY", "--details-only", "--expires", "never"]);
+    const changed = await cli([
+      "secrets",
+      "set",
+      "API_KEY",
+      "--details-only",
+      "--expires",
+      "never",
+    ]);
     expect(changed.code).toBe(0);
     expect((await cli(["secrets", "list"])).stdout).not.toContain("expires");
   });
@@ -191,9 +216,16 @@ describe("an agent at the command line", () => {
       stdout: "*** 15 --flag|a b\ntoken: undefined\ntyped",
       stderr: "***\n",
     });
-    const project = await cli(
-      ["run", "--project", "default", "--no-mask", "--", "sh", "-c", 'echo "$API_KEY"; kill -TERM $$'],
-    );
+    const project = await cli([
+      "run",
+      "--project",
+      "default",
+      "--no-mask",
+      "--",
+      "sh",
+      "-c",
+      'echo "$API_KEY"; kill -TERM $$',
+    ]);
     expect(project).toMatchObject({ code: 143, stdout: "sk-test-value-1\n" });
     const missing = await cli(["run", "--secret", "API_KEY", "--", "no-such-program"]);
     expect(missing.code).toBe(1);

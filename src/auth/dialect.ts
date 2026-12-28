@@ -25,6 +25,7 @@ interface EffectConnection extends DatabaseConnection {
 /** Runs the queries of Better Auth on the same client as everything else. */
 export const sqlClientDialect = (
   sql: SqlClient.SqlClient,
+  // oxlint-disable-next-line anti-slop-effect/no-service-parameters -- Better Auth calls the dialect from promises, outside of any Effect.
   services: Context.Context<never>,
 ): Dialect => {
   const run = Effect.runPromiseWith(services);

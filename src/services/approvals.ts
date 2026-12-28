@@ -40,17 +40,14 @@ export interface CallToApprove {
 
 export type ApprovalCheck =
   /** The approval is spent now, and this call may go ahead. */
-  | { readonly approved: true }
-  | { readonly approved: false; readonly approvalId: string };
+  { readonly approved: true } | { readonly approved: false; readonly approvalId: string };
 
 /** Decisions of a person about single calls. */
 export class Approvals extends Context.Service<
   Approvals,
   {
     /** Spends an approval for exactly this call, or opens a request for one. */
-    readonly check: (
-      call: CallToApprove,
-    ) => Effect.Effect<ApprovalCheck, Forbidden | Unavailable>;
+    readonly check: (call: CallToApprove) => Effect.Effect<ApprovalCheck, Forbidden | Unavailable>;
     /** Waits until somebody answers, or until the time is over. */
     readonly wait: (input: {
       readonly approvalId: string;

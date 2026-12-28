@@ -23,7 +23,9 @@ export const agentHandlers = HttpApiBuilder.group(
       access: () => Effect.flatMap(CurrentAgent, (agent) => gateway.access({ agent })),
       readSecret: ({ params, query }) =>
         CurrentAgent.pipe(
-          Effect.flatMap((agent) => gateway.readSecret({ agent, ...params, waitMs: waitMs(query) })),
+          Effect.flatMap((agent) =>
+            gateway.readSecret({ agent, ...params, waitMs: waitMs(query) }),
+          ),
           Effect.map(({ secret, value }) => ({ ...secret, value })),
         ),
       writeSecret: ({ params, query, payload }) =>

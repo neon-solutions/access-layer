@@ -3,13 +3,7 @@ import { HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import type { BetterAuthOptions } from "better-auth";
 
-import type {
-  AuditSink,
-  CodeRuntime,
-  EmailSender,
-  SecretStore,
-  Ui,
-} from "./adapters/contracts.ts";
+import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
 import type { Storage } from "./adapters/storage.ts";
 import { AccessLayerApi } from "./api/api.ts";
 import { Auth } from "./auth/service.ts";
@@ -67,6 +61,7 @@ export const servicesLayer = (options: ResolvedOptions) => {
     options.storage.layer,
     Keyring.layer({ secret: options.secret, previousSecrets: options.previousSecrets }),
     DownstreamHttp.layer({ allowPrivateNetwork: options.allowPrivateNetwork }),
+    // oxlint-disable-next-line anti-slop-effect/require-service-make-layer -- Settings are the options with their defaults.
     Layer.effect(
       Settings,
       Effect.map(

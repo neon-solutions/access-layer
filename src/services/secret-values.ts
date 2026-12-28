@@ -20,6 +20,7 @@ class StoreFailed extends Schema.TaggedError<StoreFailed>()("StoreFailed", {
 }) {}
 
 /** Confidential values: vault secrets and the tokens of downstream servers. */
+// oxlint-disable-next-line anti-slop-effect/require-service-make-layer -- It has one layer per kind of store.
 export class SecretValues extends Context.Service<
   SecretValues,
   {

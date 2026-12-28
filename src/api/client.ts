@@ -12,16 +12,13 @@ import type { AccessRequest, AgentAccess, Secret, UpdateSecret } from "./schema.
 const WAIT_SECONDS = 25;
 
 /** The agent endpoints as Effects. `bearer` runs for every request, so it can sign each one. */
-export const makeAgentApi = Effect.fn("client.make_agent_api")(function* <E, R>(options: {
+export const agentApi = Effect.fn("client.make_agent_api")(function* (options: {
   readonly baseUrl: string;
-  readonly bearer: Effect.Effect<Redacted.Redacted, E, R>;
+  readonly bearer: Effect.Effect<Redacted.Redacted>;
 }) {
   const client = yield* HttpClient.HttpClient;
-  const context = yield* Effect.context<R>();
   const credential = HttpApiMiddleware.layerClient(AgentCredential, ({ next, request }) =>
     options.bearer.pipe(
-      Effect.provideContext(context),
-      Effect.orDie,
       Effect.flatMap((token) => next(HttpClientRequest.bearerToken(request, token))),
     ),
   );
@@ -95,7 +92,7 @@ export interface AgentClient {
 
 /** Lets a program read its own secrets at runtime. */
 export const createAgentClient = (options: AgentClientOptions): AgentClient => {
-  const api = makeAgentApi({
+  const api = agentApi({
     baseUrl: options.baseUrl,
     bearer: Effect.succeed(Redacted.make(options.token)),
   }).pipe(Effect.provide(FetchHttpClient.layer));
@@ -135,4 +132,3 @@ export const createAgentClient = (options: AgentClientOptions): AgentClient => {
     requestAccess: (payload) => run((agent) => agent.request({ payload })),
   };
 };
-

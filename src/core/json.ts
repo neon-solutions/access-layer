@@ -2,7 +2,8 @@ import { Predicate } from "effect";
 
 /** JSON with sorted keys, so equal values have equal text and equal hashes. */
 export const canonicalJson = (value: unknown): string => {
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item ?? null)).join(",")}]`;
+  if (Array.isArray(value))
+    return `[${value.map((item) => canonicalJson(item ?? null)).join(",")}]`;
   if (Predicate.isReadonlyObject(value)) {
     const entries = Object.entries(value)
       .filter(([, item]) => item !== undefined)

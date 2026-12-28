@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import type { AuditEntry } from "../api/schema.ts";
@@ -7,6 +7,10 @@ import { canonicalJson } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
 import { jsonb, orUnavailable } from "../db/helpers.ts";
 import type { Unavailable } from "../api/errors.ts";
+
+class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
+  cause: Schema.Defect(),
+}) {}
 
 export interface Actor {
   readonly type: "user" | "agent" | "system";
@@ -129,7 +133,10 @@ export class Audit extends Context.Service<
           yield* Effect.forEach(
             options.sinks,
             (sink) =>
-              Effect.tryPromise(() => sink.write(event)).pipe(
+              Effect.tryPromise({
+                try: () => sink.write(event),
+                catch: (cause) => new SinkFailed({ cause }),
+              }).pipe(
                 Effect.timeout("5 seconds"),
                 Effect.tapCause((cause) =>
                   Effect.logError(`An audit sink did not take entry ${event.seq}`, cause),

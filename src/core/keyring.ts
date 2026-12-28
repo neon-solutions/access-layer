@@ -36,7 +36,9 @@ export const authSecret = async (secret: string) =>
 
 /** Proves that whoever sets the server up also operates it. */
 export const setupTokenFor = async (secret: string) =>
-  Buffer.from(await deriveKey(secret, "setup")).subarray(0, 18).toString("base64url");
+  Buffer.from(await deriveKey(secret, "setup"))
+    .subarray(0, 18)
+    .toString("base64url");
 
 const loadKey = async (secret: string) => {
   const id = Buffer.from(await deriveKey(secret, "encryption key id"))

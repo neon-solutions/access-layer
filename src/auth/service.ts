@@ -99,7 +99,7 @@ export class Auth extends Context.Service<
       const settings = yield* Settings;
       const audit = yield* Audit;
       const agents = yield* Agents;
-      const services = yield* Effect.context<never>();
+      const services = yield* Effect.context();
       const run = Effect.runPromiseWith(services);
 
       const auth: AccessLayerAuth = createAuth({
@@ -263,7 +263,10 @@ export class Auth extends Context.Service<
             ? fromSignedToken(token)
             : fromAccessToken(token);
         }),
-        needsSetup: Effect.map(countUsers, (total) => total === 0),
+        needsSetup: countUsers.pipe(
+          Effect.map((total) => total === 0),
+          Effect.withSpan("auth.needs_setup"),
+        ),
         setup: Effect.fn("auth.setup")(function* (input) {
           if (settings.setupToken !== undefined && input.setupToken !== settings.setupToken) {
             return yield* new Forbidden({ message: "The setup token is wrong" });

@@ -85,7 +85,9 @@ test("time and random numbers repeat for the same seed", async () => {
   const code = `return [Date.now(), new Date().toISOString(), Math.random(), Math.random()];`;
   const first = await run(code);
   expect(first).toEqual(await run(code));
-  expect(first).toMatchObject({ value: [1_800_000_000_000, "2027-01-15T08:00:00.000Z", expect.any(Number), expect.any(Number)] });
+  expect(first).toMatchObject({
+    value: [1_800_000_000_000, "2027-01-15T08:00:00.000Z", expect.any(Number), expect.any(Number)],
+  });
   const other = await run(code, undefined, { seed: { now: 1, random: 8 } });
   expect(other).not.toEqual(first);
 });
@@ -96,7 +98,9 @@ test("limits end a program that loops, waits forever, or uses too much memory", 
     type: "failed",
     error: "The program waits for something that never happens",
   });
-  expect(await run(`const all = []; while (true) all.push("x".repeat(100000) + all.length);`)).toMatchObject({ type: "failed" });
+  expect(
+    await run(`const all = []; while (true) all.push("x".repeat(100000) + all.length);`),
+  ).toMatchObject({ type: "failed" });
   expect(await run(`return "x".repeat(20000)`)).toMatchObject({ type: "failed" });
   // The next program is not affected.
   expect(await run(`return 1`)).toMatchObject({ type: "completed", value: 1 });
@@ -108,12 +112,13 @@ test("the sandbox has no network, file system or host process", async () => {
        .filter((name) => name in globalThis)`,
   );
   expect(result).toMatchObject({ type: "completed", value: [] });
-  const escape = await run(
-    `return await tools.math.add.constructor("return typeof process")()`,
-  );
+  const escape = await run(`return await tools.math.add.constructor("return typeof process")()`);
   expect(escape).toMatchObject({ type: "completed", value: "undefined" });
 });
 
 test("a syntax error is reported", async () => {
-  expect(await run(`return (`)).toMatchObject({ type: "failed", error: expect.stringContaining("SyntaxError") });
+  expect(await run(`return (`)).toMatchObject({
+    type: "failed",
+    error: expect.stringContaining("SyntaxError"),
+  });
 });

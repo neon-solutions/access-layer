@@ -106,12 +106,16 @@ describe("a downstream server with OAuth", () => {
       (
         await outerDatabase.query<{ expires_at: Date }>("select expires_at from al_server_oauth")
       ).rows[0]?.expires_at.getTime() ?? 0;
-    await outerDatabase.query("update al_server_oauth set expires_at = now() - interval '1 minute'");
+    await outerDatabase.query(
+      "update al_server_oauth set expires_at = now() - interval '1 minute'",
+    );
     // Many calls at once share one refresh, because the refresh token works once.
     const checks = await Promise.all(
       Array.from({ length: 5 }, () => outer.owner("POST", `/api/v1/servers/${serverId}/check`)),
     );
-    expect(checks.map(({ body }) => body.status)).toEqual(new Array(5).fill("connected"));
+    expect(checks.map(({ body }) => body.status)).toEqual(
+      Array.from({ length: 5 }, () => "connected"),
+    );
     expect(await expiry()).toBeGreaterThan(Date.now() + 30 * 60_000);
   });
 

@@ -19,10 +19,15 @@ export const mcpClient = (app: Pick<TestApp, "fetch">, token: string, version = 
       }),
     );
     const text = await response.text();
-    const data = text.startsWith("event:") || text.startsWith("data:")
-      ? (/^data: (.*)$/mu.exec(text)?.[1] ?? "")
-      : text;
-    return { status: response.status, headers: response.headers, body: data ? JSON.parse(data) : null };
+    const data =
+      text.startsWith("event:") || text.startsWith("data:")
+        ? (/^data: (.*)$/mu.exec(text)?.[1] ?? "")
+        : text;
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: data ? JSON.parse(data) : null,
+    };
   };
   return {
     send,

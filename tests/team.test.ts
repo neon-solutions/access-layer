@@ -45,9 +45,9 @@ describe("invitations", () => {
     const user = await join("grace@example.com");
     const me = await user("GET", "/api/v1/me");
     expect(me.body.organization).toMatchObject({ name: "Acme", role: "member" });
-    expect(emails.some(({ to, text }) => to === "grace@example.com" && text.includes("/invite/"))).toBe(
-      true,
-    );
+    expect(
+      emails.some(({ to, text }) => to === "grace@example.com" && text.includes("/invite/")),
+    ).toBe(true);
     const log = await app.owner("GET", "/api/v1/audit");
     const actions = log.body.map((entry: { action: string }) => entry.action);
     expect(actions).toContain("member.invite");

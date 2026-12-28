@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
 
@@ -25,6 +25,7 @@ export const isForeignOrigin = (input: {
   !["GET", "HEAD", "OPTIONS"].includes(input.method) &&
   input.origin !== new URL(input.baseUrl).origin;
 
+// oxlint-disable-next-line anti-slop-effect/require-service-make-layer -- The class belongs to the API contract, which clients import.
 const userSession = Layer.effect(
   UserSession,
   Effect.gen(function* () {
@@ -45,6 +46,7 @@ const userSession = Layer.effect(
   }),
 );
 
+// oxlint-disable-next-line anti-slop-effect/require-service-make-layer -- The class belongs to the API contract, which clients import.
 const agentCredential = Layer.effect(
   AgentCredential,
   Effect.gen(function* () {

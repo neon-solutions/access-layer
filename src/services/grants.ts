@@ -35,7 +35,10 @@ const toRule = (row: GrantRow): GrantRule => ({
   createdAt: row.createdAt,
 });
 
-export const toGrant = (row: GrantRow & { granted_by_name: string | null }, now: number): Grant => ({
+export const toGrant = (
+  row: GrantRow & { granted_by_name: string | null },
+  now: number,
+): Grant => ({
   id: row.id,
   capability: row.capability,
   approval: row.approval,
@@ -228,10 +231,11 @@ export class Grants extends Context.Service<
         const now = new Date(yield* Clock.currentTimeMillis);
         return yield* Effect.forEach([...new Set<string>(input.capabilities)], (capability) =>
           Effect.gen(function* () {
-            const [existing] = yield* sql<PendingRow>`${pending} where g."agentId" = ${input.agentId}
+            const [existing] =
+              yield* sql<PendingRow>`${pending} where g."agentId" = ${input.agentId}
               and g.capability = ${capability} and g.status = 'pending'`.pipe(
-              orUnavailable("Reading the requests"),
-            );
+                orUnavailable("Reading the requests"),
+              );
             if (existing) return toRequest(existing);
             const id = newId("grt");
             yield* sql`insert into "agentCapabilityGrant"

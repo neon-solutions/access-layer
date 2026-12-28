@@ -15,12 +15,7 @@ const isObject = Predicate.isReadonlyObject;
 const union = (types: ReadonlyArray<string>) => [...new Set(types)].join(" | ") || "unknown";
 
 /** A TypeScript type for a JSON Schema. What it can't express becomes `unknown`. */
-export const typeOf = (
-  schema: unknown,
-  root: unknown = schema,
-  depth = 0,
-  indent = "",
-): string => {
+export const typeOf = (schema: unknown, root: unknown = schema, depth = 0, indent = ""): string => {
   if (!isObject(schema) || depth > MAX_DEPTH) return "unknown";
   if (typeof schema["$ref"] === "string") {
     const target = schema["$ref"]
@@ -34,7 +29,8 @@ export const typeOf = (
       );
     return typeOf(target, root, depth + 1, indent);
   }
-  if (Array.isArray(schema["enum"])) return union(schema["enum"].map((value) => JSON.stringify(value)));
+  if (Array.isArray(schema["enum"]))
+    return union(schema["enum"].map((value) => JSON.stringify(value)));
   if ("const" in schema) return JSON.stringify(schema["const"]);
   const variants = schema["anyOf"] ?? schema["oneOf"];
   if (Array.isArray(variants)) {
@@ -87,7 +83,10 @@ export const declareTool = (tool: DeclaredTool) => {
     ...(tool.needsApproval ? ["A person approves every call."] : []),
   ];
   const input = typeOf(tool.inputSchema);
-  const args = input === "unknown" || input === "Record<string, unknown>" ? `args?: ${input}` : `args: ${input}`;
+  const args =
+    input === "unknown" || input === "Record<string, unknown>"
+      ? `args?: ${input}`
+      : `args: ${input}`;
   const output = tool.outputSchema === undefined ? "unknown" : typeOf(tool.outputSchema);
   const call = memberAccess(memberAccess("tools", tool.server), tool.name);
   return `${notes.length > 0 ? `/** ${notes.join(" ")} */\n` : ""}${call}(${args}): Promise<${output}>`;
@@ -95,7 +94,10 @@ export const declareTool = (tool: DeclaredTool) => {
 
 /** Ranks by how many words of the query are in the name, then in the description. */
 export const matches = (query: string, name: string, description: string) => {
-  const words = query.toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
+  const words = query
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter(Boolean);
   const inName = name.toLowerCase();
   const inDescription = description.toLowerCase();
   return words.reduce(

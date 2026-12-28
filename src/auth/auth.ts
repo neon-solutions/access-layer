@@ -208,13 +208,16 @@ export const createAuth = (dependencies: AuthDependencies) => {
           // The page always asks which agent the client becomes.
           shouldRedirect: ({ isContinuation }) => !isContinuation,
           consentReferenceId: async ({ user, session }) => {
-            const agentId = session && "oauthAgentId" in session ? session["oauthAgentId"] : undefined;
+            const agentId =
+              session && "oauthAgentId" in session ? session["oauthAgentId"] : undefined;
             const agent =
               user && typeof agentId === "string"
                 ? await dependencies.permittedAgent({ userId: user.id, agentId })
                 : null;
             if (!agent) {
-              throw new APIError("BAD_REQUEST", { message: "Choose an agent for this client first" });
+              throw new APIError("BAD_REQUEST", {
+                message: "Choose an agent for this client first",
+              });
             }
             return agent;
           },

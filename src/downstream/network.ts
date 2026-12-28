@@ -21,7 +21,11 @@ for (const [network, prefix] of [
 }
 for (const [network, prefix] of [
   ["::", 127],
+  // These carry an IPv4 address inside.
   ["64:ff9b::", 96],
+  ["64:ff9b:1::", 48],
+  ["2001::", 32],
+  ["2002::", 16],
   ["fc00::", 7],
   ["fe80::", 10],
   ["ff00::", 8],
@@ -61,7 +65,7 @@ export interface NetworkOptions {
  * public addresses over HTTPS, and it never follows a redirect, because that could send an API key
  * to another host.
  */
-export const makeGuardedFetch = ({ allowPrivateNetwork }: NetworkOptions) => {
+export const guardedFetch = ({ allowPrivateNetwork }: NetworkOptions) => {
   const connect = buildConnector(
     allowPrivateNetwork ? { timeout: 10_000 } : { timeout: 10_000, lookup: publicLookup },
   );
@@ -72,7 +76,7 @@ export const makeGuardedFetch = ({ allowPrivateNetwork }: NetworkOptions) => {
       connect(options, callback);
     },
   });
-  const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+  const send: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (!allowPrivateNetwork && new URL(request.url).protocol !== "https:") {
       throw new Error(
@@ -105,5 +109,5 @@ export const makeGuardedFetch = ({ allowPrivateNetwork }: NetworkOptions) => {
       headers: [...response.headers],
     });
   };
-  return { fetch: guardedFetch, close: () => dispatcher.close() };
+  return { fetch: send, close: () => dispatcher.close() };
 };

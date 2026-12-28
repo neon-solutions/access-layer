@@ -329,7 +329,11 @@ export class Agents extends Context.Service<
           actor,
           action: "token.create",
           target: agent.name,
-          detail: { agentId: agent.id, token: row.prefix, expiresAt: isoDateOrNull(row.expires_at) },
+          detail: {
+            agentId: agent.id,
+            token: row.prefix,
+            expiresAt: isoDateOrNull(row.expires_at),
+          },
         });
         return { ...toToken(row), token };
       }),
