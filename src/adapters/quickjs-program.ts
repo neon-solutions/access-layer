@@ -7,12 +7,18 @@ import {
   type QuickJSWASMModule,
 } from "quickjs-emscripten-core";
 
-import type { CodeResult, CodeRun } from "./contracts.ts";
+import type { CodeResult, CodeRun, ToolOutcome } from "./contracts.ts";
 
 let loading: Promise<QuickJSWASMModule> | undefined;
 const loadModule = () => (loading ??= newQuickJSWASMModuleFromVariant(variant));
 
-export type Program = Pick<CodeRun, "code" | "tools" | "callTool" | "seed" | "limits"> & {
+export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
+  /** `json` has at most `MAX_ARGUMENT_CHARACTERS`. */
+  readonly callTool: (call: {
+    readonly server: string;
+    readonly name: string;
+    readonly json: string;
+  }) => Promise<ToolOutcome>;
   /** Runs before and after the program computes. It gets the time that is left. */
   readonly onCompute: (leftMs: number | undefined) => void;
 };
@@ -83,6 +89,14 @@ const describeError = (value: unknown): string => {
 /** The arguments of one call, and of all calls that are on their way. */
 export const MAX_ARGUMENT_CHARACTERS = 2_000_000;
 
+const checkSize = (args: string) => {
+  if (args.length > MAX_ARGUMENT_CHARACTERS) {
+    throw new Error(
+      `The arguments have ${args.length} characters, and the limit is ${MAX_ARGUMENT_CHARACTERS}`,
+    );
+  }
+};
+
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
@@ -149,18 +163,15 @@ export const runProgram = async (
 
   const callTool = (vm: QuickJSContext, server: string, name: string, args: string) => {
     // It throws at once. An error that came later could overtake an answer when the program resumes.
-    if (args.length > MAX_ARGUMENT_CHARACTERS) {
-      throw new Error(
-        `The arguments have ${args.length} characters, and the limit is ${MAX_ARGUMENT_CHARACTERS}`,
-      );
-    }
-    // It throws when the program replaced `JSON.stringify`, so it comes before the call counts.
-    const values: unknown = JSON.parse(args);
+    checkSize(args);
+    // A program can replace `JSON.stringify`, so this can throw, or `1e20` becomes 21 characters.
+    const json = JSON.stringify(JSON.parse(args));
+    checkSize(json);
     const deferred = vm.newPromise();
     waiting.add(deferred);
     running += 1;
     void run
-      .callTool({ server, name, arguments: values })
+      .callTool({ server, name, json })
       .catch((error: unknown) => ({ type: "error" as const, message: describeError(error) }))
       .then((outcome) => {
         // A suspended call never gets an answer in this run.

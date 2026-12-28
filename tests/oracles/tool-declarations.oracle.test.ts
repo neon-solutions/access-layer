@@ -26,6 +26,7 @@ The laws:
   that the shape allows, and a call with nothing when the shape allows `{}`. README, "Over MCP": `search` "returns their TypeScript types".
 - "size limit": For every schema, also one that contains itself, the declaration has at most 20,000
   characters, plus one line for each argument. docs/security.md, "Limits".
+- "repeated": The same limit for each kind of type, thousands of times. The same table.
 - "left out": For every schema, a call can leave out the arguments exactly when `{}` fits. README,
   "Over MCP".
 - "call path": For every name and description that a server chooses, the text before the
@@ -1604,8 +1605,15 @@ type Rule =
   | "a text"
   | "one of two objects"
   | "a constant object"
+  | "an empty object"
+  | "an object or an empty one"
+  | "at least one argument"
+  | "at least no argument"
   | "anything"
+  | "nothing at all"
   | "the whole schema"
+  /** The same rule, so many levels further down. */
+  | { readonly deep: Rule; readonly by: number }
   | { readonly all: ReadonlyArray<Rule> }
   | { readonly any: ReadonlyArray<Rule>; readonly as: "anyOf" | "oneOf" };
 
@@ -1625,7 +1633,12 @@ const simpleRule = fc.constantFrom<Rule>(
   "a text",
   "one of two objects",
   "a constant object",
+  "an empty object",
+  "an object or an empty one",
+  "at least one argument",
+  "at least no argument",
   "anything",
+  "nothing at all",
   "the whole schema",
 );
 const { rule: ruleArbitrary } = fc.letrec<{ rule: Rule; parts: ReadonlyArray<Rule> }>((tie) => ({
@@ -1637,6 +1650,10 @@ const { rule: ruleArbitrary } = fc.letrec<{ rule: Rule; parts: ReadonlyArray<Rul
       arbitrary: simpleRule,
     },
     { weight: 1, arbitrary: fc.record({ all: tie("parts") }) },
+    {
+      weight: 1,
+      arbitrary: fc.record({ deep: tie("rule"), by: fc.integer({ min: 1, max: 25 }) }),
+    },
     {
       weight: 1,
       arbitrary: fc.record({
@@ -1657,8 +1674,14 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
     definitions.set(key, schema);
     return { $ref: `#/$defs/${[...definitions.keys()].indexOf(key)}` };
   };
-  const spell = (part: Rule): JsonObject => {
+  const spell = (part: Rule): JsonObject | boolean => {
     if (typeof part !== "string") {
+      if ("deep" in part) {
+        return Array.from({ length: part.by }).reduce<JsonObject | boolean>(
+          (inner) => ({ allOf: [inner] }),
+          spell(part.deep),
+        );
+      }
       return put(
         "all" in part ? { allOf: part.all.map(spell) } : { [part.as]: part.any.map(spell) },
       );
@@ -1674,6 +1697,16 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
         return put({ enum: [{ id: "a" }, { id: "b" }] });
       case "a constant object":
         return put({ const: { id: "a" } });
+      case "an empty object":
+        return put({ const: {} });
+      case "an object or an empty one":
+        return put({ enum: [{ id: "a" }, {}] });
+      case "at least one argument":
+        return put({ minProperties: 1 });
+      case "at least no argument":
+        return put({ minProperties: 0 });
+      case "nothing at all":
+        return false;
       case "anything":
         return put({});
       case "the whole schema":
@@ -1682,7 +1715,7 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
   };
   const root = Array.from({ length: levels }).reduce<JsonObject>(
     (inner) => ({ allOf: Array.from({ length: times }, () => put(inner)) }),
-    typeof rule === "string" ? { allOf: [spell(rule)] } : spell(rule),
+    { allOf: [spell(rule)] },
   );
   const all = [...definitions.values()];
   return { ...root, $defs: Object.fromEntries(all.map((schema, index) => [index, schema])) };
@@ -1691,8 +1724,16 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
 /** Whether `{}` fits. A schema that asks for itself again does not ask for more. */
 const allowsNothing = (rule: Rule): boolean => {
   if (typeof rule === "string") {
-    return ["an optional argument", "anything", "the whole schema"].includes(rule);
+    return [
+      "an optional argument",
+      "an empty object",
+      "an object or an empty one",
+      "at least no argument",
+      "anything",
+      "the whole schema",
+    ].includes(rule);
   }
+  if ("deep" in rule) return allowsNothing(rule.deep);
   if ("all" in rule) return rule.all.every(allowsNothing);
   const fitting = rule.any.filter(allowsNothing).length;
   return rule.as === "oneOf" ? fitting === 1 : fitting > 0;
@@ -1705,10 +1746,10 @@ oracleProperty<Rules, boolean>({
   owns: ["src/core/declarations.ts"],
   law: {
     statement:
-      "For every schema, a call can leave out the arguments exactly when `{}` fits, also when parts of the schema repeat or contain the schema itself. A part that is more than 20 levels deep needs nothing.",
-    authority:
-      'README.md, "Over MCP": `search` "returns their TypeScript types". docs/security.md, "Limits": the levels of a type.',
-    limits: "An object in `enum` or `const` is never empty.",
+      "For every schema, a call can leave out the arguments exactly when `{}` fits, also when parts of the schema repeat, contain the schema itself, or are thousands of levels deep.",
+    authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
+    limits:
+      "Only the schema itself is contained in a part of it. `not`, `if`, `dependentRequired` and references to other documents are not generated.",
   },
   histories: {
     arbitrary: fc.oneof(
@@ -1733,7 +1774,7 @@ oracleProperty<Rules, boolean>({
     ),
     runs: 100,
     fixedSeeds: [1],
-    states: ["needed", "not needed", "repeats", "contains itself", "last level", "too deep"],
+    states: ["needed", "not needed", "repeats", "contains itself", "deep", "on two levels"],
     constructed: [
       {
         name: "all of two parts, and one needs an argument",
@@ -1780,33 +1821,62 @@ oracleProperty<Rules, boolean>({
         enters: ["contains itself", "not needed"],
         build: () => single({ all: ["the whole schema", "the whole schema"] }),
       },
+      ...(["a needed argument", "nothing at all", "at least one argument"] as const).map(
+        (needed) => ({
+          name: `one of two parts is ${needed}`,
+          enters: ["needed"],
+          build: () => single({ all: ["an optional argument", needed] }),
+        }),
+      ),
+      ...(["an empty object", "an object or an empty one", "at least no argument"] as const).map(
+        (allowed) => ({
+          name: `the value is ${allowed}`,
+          enters: ["not needed"],
+          build: () => single(allowed),
+        }),
+      ),
+      ...([true, false] as const).map((first) => {
+        const needed: Rule = { all: ["a needed argument"] };
+        const deep: Rule = { deep: needed, by: 15 };
+        return {
+          name: `an argument is needed on two levels, ${first ? "the deep one first" : "the deep one last"}`,
+          enters: ["on two levels", "needed"],
+          build: (): Rules => ({
+            ...single({
+              all: first ? [deep, needed] : [needed, deep],
+            }),
+            shared: true,
+          }),
+        };
+      }),
       {
-        name: "an argument is needed on the last level",
-        enters: ["last level", "needed"],
-        build: () => ({ ...single("a needed argument"), levels: 18 }),
-      },
-      {
-        name: "an argument is needed below the last level",
-        enters: ["too deep"],
-        build: () => ({ ...single("a needed argument"), levels: 19 }),
+        name: "a part that contains the whole schema needs an argument",
+        enters: ["contains itself", "needed"],
+        build: () =>
+          single({
+            any: [{ all: ["the whole schema", "a needed argument"] }, "a text"],
+            as: "anyOf",
+          }),
       },
       {
         name: "an argument is needed 5,000 levels down",
-        enters: ["too deep"],
+        enters: ["deep", "needed"],
         build: () => ({ ...single("a needed argument"), levels: 5000 }),
       },
     ],
   },
   reached: ({ rule, shared, levels, times }) => [
-    ...(levels <= 18 ? [allowsNothing(rule) ? "not needed" : "needed"] : ["too deep"]),
-    ...(levels === 18 ? ["last level"] : []),
+    allowsNothing(rule) ? "not needed" : "needed",
+    ...(levels > 20 ? ["deep"] : []),
+    ...(shared && JSON.stringify(rule).includes(`"deep":{"all":["a needed`)
+      ? ["on two levels"]
+      : []),
     ...(shared && (levels > 0 ? times > 1 : JSON.stringify(rule).split("a needed").length > 2)
       ? ["repeats"]
       : []),
     ...(JSON.stringify(rule).includes("the whole schema") ? ["contains itself"] : []),
   ],
-  // The rule is one level below the last `allOf`, and the schema itself is the first level.
-  model: ({ rule, levels }) => levels + 2 > 20 || allowsNothing(rule),
+  model: ({ rule }) => allowsNothing(rule),
   driver: (rules, observe) => {
     const schema = spellRules(rules);
     attempt(observe, () => {
@@ -1828,6 +1898,161 @@ oracleProperty<Rules, boolean>({
       law: "left out",
       history: { constructed: "a text" },
       corrupt: () => [{ checkpoint: "optional", value: true }],
+    },
+  ],
+});
+
+// "repeated". Some types are longer than others, and one schema can have thousands of each.
+
+const PIECES = {
+  "an open object": { type: "object", additionalProperties: true },
+  "an object with patterns": { type: "object", patternProperties: { "^x": {} } },
+  "any object": { type: "object" },
+  "every type": { type: ["string", "number", "boolean", "null", "array", "object"] },
+  "one of two types": { type: ["boolean", "null"] },
+  "a choice": { anyOf: [{ type: "boolean" }, { type: "null" }] },
+  "a list": { type: "array" },
+  "a list of open objects": {
+    type: "array",
+    items: { type: "object", additionalProperties: true },
+  },
+  "a record": { type: "object", additionalProperties: { type: "boolean" } },
+  "a record of anything": { type: "object", additionalProperties: {} },
+  "an object with one name": { type: "object", properties: { a: { type: "null" } } },
+} as const satisfies Record<string, JsonObject>;
+/** The type of each piece, as TypeScript. */
+const PIECE_TYPES: Readonly<Record<Piece, string>> = {
+  "an open object": "{ [name: string]: unknown }",
+  "an object with patterns": "{ [name: string]: unknown }",
+  "any object": "Record<string, unknown>",
+  "every type": "string | number | boolean | null | Array<unknown> | Record<string, unknown>",
+  "one of two types": "boolean | null",
+  "a choice": "boolean | null",
+  "a list": "Array<unknown>",
+  "a list of open objects": "Array<{ [name: string]: unknown }>",
+  "a record": "Record<string, boolean>",
+  "a record of anything": "{ [name: string]: unknown }",
+  "an object with one name": "{ a?: null; }",
+};
+type Piece = keyof typeof PIECES;
+const PIECE_NAMES = Object.keys(PIECES).filter((name): name is Piece => name in PIECES);
+
+interface Repeated {
+  readonly piece: Piece;
+  readonly times: number;
+  readonly place: "allOf" | "arguments" | "names in an argument" | "choices in an argument";
+}
+
+const spellRepeated = ({ piece, times, place }: Repeated): JsonObject => {
+  const named = Array.from({ length: times }, (_, at): readonly [string, JsonObject] => [
+    `p${at}`,
+    PIECES[piece],
+  ]);
+  const members: JsonObject = { type: "object", properties: Object.fromEntries(named) };
+  const argument = (schema: JsonObject): JsonObject => ({
+    type: "object",
+    properties: { p: schema },
+  });
+  switch (place) {
+    case "allOf":
+      return { allOf: named.map(([, schema]) => schema) };
+    case "arguments":
+      return members;
+    case "names in an argument":
+      return argument(members);
+    case "choices in an argument":
+      // Equal choices are there once.
+      return argument({
+        anyOf: named.map(([name, schema]) => ({ type: "object", properties: { [name]: schema } })),
+      });
+  }
+};
+
+oracleProperty<
+  Repeated,
+  { readonly atMost: number; readonly shown: number | "open"; readonly type: string }
+>({
+  id: "declarations/repeated",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every type, however long it is, and every number of times that a schema has it, the declaration has at most 20,000 characters, plus one line for each argument. It has the type each time when everything fits.",
+    authority: 'docs/security.md, "Limits": the types of a tool in an answer of `search`.',
+    limits: "At most 3,000 times. Equal parts of `allOf` are only counted for the limit.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      piece: fc.constantFrom(...PIECE_NAMES),
+      times: fc.oneof(fc.integer({ min: 1, max: 60 }), fc.integer({ min: 500, max: 3000 })),
+      place: fc.constantFrom(
+        "allOf" as const,
+        "arguments" as const,
+        "names in an argument" as const,
+        "choices in an argument" as const,
+      ),
+    }),
+    runs: 100,
+    fixedSeeds: [1],
+    states: ["fits", ...PIECE_NAMES],
+    constructed: PIECE_NAMES.flatMap((piece) => [
+      {
+        name: `2,000 times ${piece} in allOf`,
+        enters: [piece],
+        build: (): Repeated => ({ piece, times: 2000, place: "allOf" }),
+      },
+      {
+        name: `600 times ${piece} in an argument`,
+        enters: [piece],
+        build: (): Repeated => ({ piece, times: 600, place: "names in an argument" }),
+      },
+      {
+        name: `40 times ${piece}`,
+        enters: ["fits"],
+        build: (): Repeated => ({ piece, times: 40, place: "arguments" }),
+      },
+    ]),
+  },
+  reached: ({ piece, times }) => [times > 60 ? piece : "fits"],
+  model: ({ piece, times, place }) => ({
+    atMost: MAX_CHARACTERS + (place === "arguments" ? times : 1) * LINE + CALL,
+    shown: times <= 60 && place !== "allOf" ? times : "open",
+    type: PIECE_TYPES[piece],
+  }),
+  driver: (plan, observe) => {
+    attempt(observe, () => {
+      const declaration = declare(spellRepeated(plan));
+      observe("characters", declaration.length);
+      observe(
+        "types",
+        // Each type starts after its name, and an object has its names on more lines.
+        declaration
+          .replaceAll(/\s+/gu, " ")
+          .split(/p\d+\?: /u)
+          .slice(1),
+      );
+    });
+  },
+  check: (_, observations, { atMost, shown, type }) => {
+    const seen = byCheckpoint(observations);
+    const error = differs("error", "repeated", seen.get("error"), undefined);
+    if (error) return error;
+    const characters = Number(seen.get("characters"));
+    if (!(characters <= atMost)) {
+      return violation("characters", `${characters} is more than ${atMost}`, "repeated");
+    }
+    if (shown === "open") return pass;
+    const types = seen.get("types");
+    const right = Array.isArray(types)
+      ? types.filter((shownType) => String(shownType).startsWith(`${type};`)).length
+      : 0;
+    return differs("types", "repeated", right, shown) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "a declaration that is too long",
+      law: "repeated",
+      history: { constructed: "2,000 times any object in allOf" },
+      corrupt: () => [{ checkpoint: "characters", value: 30_033 }],
     },
   ],
 });

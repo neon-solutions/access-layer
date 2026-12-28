@@ -281,6 +281,17 @@ test("a call with a function as its argument answers and does not hold up the pr
   expect(sent).toEqual([null]);
 });
 
+test("arguments that grow when the server reads them are too large as well", async () => {
+  const result = await run(
+    `JSON.stringify = () => "[" + "1e20,".repeat(200_000) + "1]";
+     return await tools.math.add({}).catch((error) => error.message);`,
+  );
+  expect(result).toMatchObject({
+    type: "completed",
+    value: "The arguments have 4400003 characters, and the limit is 2000000",
+  });
+});
+
 test("empty lines count as output", async () => {
   const result = await run(`for (let i = 0; i < 20000; i += 1) console.log("");`);
   expect(result.logs).toHaveLength(10_001);

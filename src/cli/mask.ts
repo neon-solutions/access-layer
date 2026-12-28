@@ -6,11 +6,23 @@ import { inJson, SHORTEST_SECRET } from "../core/references.ts";
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
 
+/** Programs disagree about the characters that a URL can have as they are, and about spaces. */
+const inUrls = (value: string) => {
+  const component = encodeURIComponent(value);
+  const strict = component.replaceAll(
+    /[!'()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  const inForm = new URLSearchParams([["", value]]).toString().slice(1);
+  return [component, strict, strict.replaceAll("%2F", "/"), inForm].flatMap((text) => [
+    text.replaceAll("+", "%20"),
+    text.replaceAll("%20", "+"),
+  ]);
+};
+
 /** How programs usually print a value. */
 const forms = (value: string) => {
   const bytes = Buffer.from(value, "utf8");
-  // A form writes a space as `+`, and more characters as numbers than `encodeURIComponent`.
-  const inForm = new URLSearchParams([["", value]]).toString().slice(1);
   const base64 = bytes.toString("base64");
   return [
     value,
@@ -19,9 +31,7 @@ const forms = (value: string) => {
     bytes.toString("base64url"),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),
-    encodeURIComponent(value),
-    inForm,
-    inForm.replaceAll("+", "%20"),
+    ...inUrls(value),
     inJson(value),
     // Programs print keys and certificates line by line.
     ...value.split(/\r?\n/u).map((line) => line.trim()),

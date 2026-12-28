@@ -54,6 +54,8 @@ const TEXTS = [
   "x".repeat(5001),
   // The limit is in the middle of the emoji.
   `${"x".repeat(4999)}😀 and more`,
+  // It is cut to the same text as the one with 5,001 times `x`.
+  `${"x".repeat(5000)}y`,
 ] as const;
 const text = fc.oneof(
   { weight: 3, arbitrary: fc.constantFrom(...TEXTS) },
@@ -77,18 +79,13 @@ const shownText = (value: string) => {
     point === "\u0000" || /^[\uD800-\uDFFF]$/u.test(point) ? "\uFFFD" : point,
   ).join("");
 };
-/** Without keys that become equal in the log. */
-const isClear = (detail: Readonly<Record<string, unknown>>) =>
-  new Set(Object.keys(detail).map(shownText)).size === Object.keys(detail).length;
 const nested = fc.oneof(
   anyValue,
   fc.array(anyValue, { maxLength: 3 }),
-  fc
-    .dictionary(text, fc.oneof(anyValue, fc.array(anyValue, { maxLength: 2 }), fc.constant(null)), {
-      maxKeys: 2,
-      noNullPrototype: true,
-    })
-    .filter(isClear),
+  fc.dictionary(text, fc.oneof(anyValue, fc.array(anyValue, { maxLength: 2 }), fc.constant(null)), {
+    maxKeys: 2,
+    noNullPrototype: true,
+  }),
 );
 const recorded: fc.Arbitrary<Recorded> = fc.record({
   actor: fc.record({
@@ -100,12 +97,10 @@ const recorded: fc.Arbitrary<Recorded> = fc.record({
   target: text,
   outcome: fc.constantFrom(undefined, "ok" as const, "denied" as const),
   detail: fc.option(
-    fc
-      .dictionary(text, fc.oneof(text, fc.constant(undefined), nested), {
-        maxKeys: 3,
-        noNullPrototype: true,
-      })
-      .filter(isClear),
+    fc.dictionary(text, fc.oneof(text, fc.constant(undefined), nested), {
+      maxKeys: 3,
+      noNullPrototype: true,
+    }),
     { nil: undefined },
   ),
 });
@@ -126,11 +121,13 @@ const shownValue = (value: unknown): unknown => {
   if (typeof value === "string") return shownText(value);
   if (Array.isArray(value)) return value.map(shownValue);
   if (typeof value !== "object" || value === null) return value === 0 ? 0 : value;
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) =>
-      item === undefined ? [] : [[shownText(key), shownValue(item)]],
-    ),
-  );
+  const shown = new Map<string, unknown>();
+  for (const [key, item] of Object.entries(value)) {
+    const name = shownText(key);
+    const names = [name, ...Array.from({ length: 9 }, (_, at) => `${name} (${at + 2})`)];
+    shown.set(names.find((each) => !shown.has(each)) ?? "", shownValue(item));
+  }
+  return Object.fromEntries([...shown].filter(([, item]) => item !== undefined));
 };
 
 const plain: Recorded = {
@@ -153,10 +150,10 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
   owns: ["src/services/audit.ts"],
   law: {
     statement:
-      "For all entries, whatever their texts and details contain, the list shows what was recorded, the newest first, and only what the filter asks for. The log is valid.",
+      "For all entries, whatever their texts and details contain, the list shows what was recorded, the newest first, and only what the filter asks for. Keys that become equal get a number. The log is valid.",
     authority:
-      'docs/security.md, "Audit log", and "Limits": texts of an entry are cut after 5,000 characters.',
-    limits: "Details with at most two levels. Two keys that become equal are not generated.",
+      'docs/security.md, "Audit log", and "Limits": texts of an entry are cut after 5,000 characters, and keys that become equal get a number.',
+    limits: "Details with at most two levels.",
   },
   histories: {
     arbitrary: fc.record({
@@ -171,7 +168,7 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
     }),
     runs: 60,
     fixedSeeds: [1],
-    states: ["cut", "replaced", "filtered", "limited", "empty"],
+    states: ["cut", "replaced", "equal keys", "filtered", "limited", "empty"],
     constructed: [
       {
         name: "a long name and a NUL in the arguments",
@@ -180,6 +177,17 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
           entries: [
             { ...plain, target: TEXTS[6] },
             { ...plain, detail: { args: { [TEXTS[2]]: [TEXTS[3], 1e21] } } },
+          ],
+          filter: everything,
+        }),
+      },
+      {
+        name: "arguments whose names are equal in the log",
+        enters: ["equal keys"],
+        build: () => ({
+          entries: [
+            { ...plain, detail: { args: { [TEXTS[5]]: "first", [TEXTS[7]]: "second" } } },
+            { ...plain, detail: { "x\u0000": "a", "x\uFFFD (2)": "b", "x\uFFFD": "c" } },
           ],
           filter: everything,
         }),
@@ -210,6 +218,9 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
     return [
       ...(entries.some(({ target }) => target.length > 5000) ? ["cut"] : []),
       ...(all.includes("\\u0000") || all.includes("\\ud83d") ? ["replaced"] : []),
+      ...(JSON.stringify(shownValue(entries.map(({ detail }) => detail ?? {}))).includes(' (2)":')
+        ? ["equal keys"]
+        : []),
       ...(filter.action !== null && entries.some(({ action }) => action !== filter.action)
         ? ["filtered"]
         : []),

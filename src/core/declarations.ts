@@ -56,10 +56,20 @@ const fits = ({ budget }: Place, characters: number) => {
 
 const textOf = (type: Printed) => type.join(" | ");
 
+/** Every schema paid for a type as short as `unknown`. A longer one has to fit. */
+const longer = (type: Printed, place: Place) =>
+  fits(place, textOf(type).length - textOf(UNKNOWN).length) ? type : UNKNOWN;
+
 const unionOf = (parts: ReadonlyArray<Printed>): Printed => {
   const types = [...new Set(parts.flat())];
   return types.length === 0 ? UNKNOWN : types;
 };
+
+/** Next to another type, several alternatives need parentheses. */
+const choiceOf = (alternatives: ReadonlyArray<() => Printed>, place: Place) =>
+  alternatives.length < 2 || fits(place, "()".length)
+    ? unionOf(alternatives.map((printOne) => printOne()))
+    : UNKNOWN;
 
 const intersectionOf = (parts: ReadonlyArray<Printed>): Printed => {
   const known = parts.filter((type) => textOf(type) !== textOf(UNKNOWN));
@@ -72,7 +82,7 @@ const intersectionOf = (parts: ReadonlyArray<Printed>): Printed => {
 
 /** Puts a type inside another one, like `Array<` and `>`. */
 const wrap = (start: "Array<" | "Record<string, ", schema: unknown, place: Place): Printed =>
-  fits(place, start.length) ? [`${start}${textOf(print(schema, place))}>`] : UNKNOWN;
+  fits(place, `${start}>`.length) ? [`${start}${textOf(print(schema, place))}>`] : UNKNOWN;
 
 const decoded = (part: string) => {
   try {
@@ -130,8 +140,9 @@ const printObject = (schema: Readonly<Record<string, unknown>>, place: Place): P
   const open = others === true || isObject(others) || isObject(schema["patternProperties"]);
   const names = [...new Set([...Object.keys(properties), ...required])];
   if (names.length === 0) {
-    const values = isObject(others) ? wrap("Record<string, ", others, place) : ANY_OBJECT;
-    return open && textOf(values) === textOf(ANY_OBJECT) ? OPEN_OBJECT : values;
+    if (!isObject(others)) return longer(open ? OPEN_OBJECT : ANY_OBJECT, place);
+    const values = wrap("Record<string, ", others, place);
+    return textOf(values) === textOf(ANY_OBJECT) ? OPEN_OBJECT : values;
   }
   const indent = `${place.indent}  `;
   const comments = names.map((name) => descriptionOf(properties[name], indent));
@@ -199,49 +210,97 @@ const print = (schema: unknown, outer: Place): Printed => {
   const parts: ReadonlyArray<(at: Place) => Printed> = [
     ...(typeof reference === "string" ? [(at: Place) => printReference(reference, at)] : []),
     ...listOf(schema["allOf"]).map((part) => (at: Place) => print(part, at)),
-    ...[schema["anyOf"], schema["oneOf"]].map((variants) => (at: Place) => {
-      const [first, ...others] = listOf(variants);
-      return unionOf([
-        ...(first === undefined ? [] : [print(first, at)]),
-        ...others.map((variant) => print(variant, place)),
-      ]);
-    }),
+    ...[schema["anyOf"], schema["oneOf"]].map(
+      (variants) => (at: Place) =>
+        choiceOf(
+          listOf(variants).map((variant, index) => () => print(variant, index === 0 ? at : place)),
+          place,
+        ),
+    ),
   ];
   return intersectionOf([
-    unionOf(types.map((type) => printType(type, schema, place))),
+    choiceOf(
+      types.map(
+        (type, index) => () =>
+          index === 0 || fits(place, SHORT_TYPE) ? printType(type, schema, place) : UNKNOWN,
+      ),
+      place,
+    ),
     // Without a type of its own, the schema only leads to others.
     ...parts.map((part, index) => part({ ...place, paid: types.length === 0 && index === 0 })),
   ]);
 };
 
+const isEmptyObject = (value: unknown) => isObject(value) && Object.keys(value).length === 0;
+
+/** The schemas that say something about the same value as this one. */
+const partsOf = (schema: unknown, root: unknown): ReadonlyArray<unknown> => {
+  if (!isObject(schema)) return [];
+  const reference = schema["$ref"];
+  return [
+    ...(typeof reference === "string" ? [targetOf(reference, root)] : []),
+    ...["allOf", "anyOf", "oneOf"].flatMap((key) => listOf(schema[key])),
+  ];
+};
+
 /**
  * Whether `{}` fits, so that a program can leave the arguments out. This is about the schema: its
- * type can leave out what does not fit into the answer.
+ * type can leave out what does not fit into the answer. Each schema gets its answer after its
+ * parts, without recursion, because a schema can have thousands of levels.
  */
 const acceptsNothing = (root: unknown) => {
-  const known = new Map<unknown, boolean>();
-  const accepts = (schema: unknown, depth: number): boolean => {
-    if (!isObject(schema) || depth > MAX_DEPTH) return true;
-    const answer = known.get(schema);
-    if (answer !== undefined) return answer;
-    // A schema that contains itself asks for nothing more the second time.
-    known.set(schema, true);
+  const answers = new Map<unknown, boolean>();
+  // A schema that contains itself has no answer yet, and asks for nothing more the second time.
+  const fitsNothing = (part: unknown) => answers.get(part) ?? true;
+  const judge = (schema: unknown) => {
+    if (!isObject(schema)) return schema !== false;
     const types = typesOf(schema);
-    const fitsNothing = (part: unknown) => accepts(part, depth + 1);
     const reference = schema["$ref"];
     const [anyOf, oneOf] = [listOf(schema["anyOf"]), listOf(schema["oneOf"])];
-    const result =
-      !Array.isArray(schema["enum"]) &&
-      !("const" in schema) &&
-      (types.length === 0 || (types.includes("object") && requiredBy(schema).length === 0)) &&
+    return (
+      (!Array.isArray(schema["enum"]) || schema["enum"].some(isEmptyObject)) &&
+      (!("const" in schema) || isEmptyObject(schema["const"])) &&
+      (types.length === 0 || types.includes("object")) &&
+      requiredBy(schema).length === 0 &&
+      !(Number(schema["minProperties"]) > 0) &&
       (typeof reference !== "string" || fitsNothing(targetOf(reference, root))) &&
       listOf(schema["allOf"]).every(fitsNothing) &&
       (anyOf.length === 0 || anyOf.some(fitsNothing)) &&
-      (oneOf.length === 0 || oneOf.filter(fitsNothing).length === 1);
-    known.set(schema, result);
-    return result;
+      (oneOf.length === 0 || oneOf.filter(fitsNothing).length === 1)
+    );
   };
-  return accepts(root, 1);
+  interface Node {
+    readonly schema: unknown;
+    /** The parts without an answer. */
+    readonly waitsFor: Set<unknown>;
+    readonly users: Array<Node>;
+  }
+  const nodes = new Map<unknown, Node>();
+  const nodeOf = (schema: unknown) => {
+    const known = nodes.get(schema);
+    if (known) return known;
+    const node: Node = { schema, waitsFor: new Set(), users: [] };
+    nodes.set(schema, node);
+    return node;
+  };
+  nodeOf(root);
+  // These loops also visit what they add.
+  for (const node of nodes.values()) {
+    for (const part of partsOf(node.schema, root)) {
+      if (part === root) continue;
+      node.waitsFor.add(part);
+      nodeOf(part).users.push(node);
+    }
+  }
+  const ready = new Set([...nodes.values()].filter(({ waitsFor }) => waitsFor.size === 0));
+  for (const { schema, users } of ready) {
+    answers.set(schema, judge(schema));
+    for (const user of users) {
+      user.waitsFor.delete(schema);
+      if (user.waitsFor.size === 0) ready.add(user);
+    }
+  }
+  return judge(root);
 };
 
 /** TypeScript types for JSON Schemas. What they can't express becomes `unknown`. */

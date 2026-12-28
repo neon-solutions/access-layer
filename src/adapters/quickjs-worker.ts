@@ -70,9 +70,8 @@ port.on("message", async (message: ToWorker) => {
   const { result, intact: reusable } = await runProgram({
     ...message,
     onCompute: (leftMs) => send({ type: "computing", leftMs }),
-    callTool: ({ server, name, arguments: args }) =>
+    callTool: ({ server, name, json }) =>
       new Promise((resolve) => {
-        const json = JSON.stringify(args);
         calls += 1;
         queue.push({ message: { type: "call", id: calls, server, name, json }, answer: resolve });
         sendCalls();

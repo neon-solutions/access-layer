@@ -197,6 +197,7 @@ type Leaf =
   | { readonly as: "text" | "key" | "JSON in text" | "part of a key"; readonly secret: number }
   | { readonly as: "number" }
   | { readonly as: "negative number" }
+  | { readonly as: "two keys" }
   | { readonly as: "other"; readonly value: string | number | boolean | null };
 type Answer =
   | { readonly in: "leaf"; readonly leaf: Leaf }
@@ -214,6 +215,7 @@ const leaf: fc.Arbitrary<Leaf> = fc.oneof(
   }),
   fc.record({ as: fc.constant("number" as const) }),
   fc.record({ as: fc.constant("negative number" as const) }),
+  fc.record({ as: fc.constant("two keys" as const) }),
   fc.record({
     as: fc.constant("other" as const),
     value: fc.constantFrom("words", "", 1234567, 1.5, true, false, null, "__proto__"),
@@ -244,6 +246,10 @@ const build = (plan: Answer, show: (secret: string) => string): unknown => {
   if (at.as === "negative number") {
     return show(HIDDEN[1]) === MARKER ? `-${MARKER}` : -Number(HIDDEN[1]);
   }
+  if (at.as === "two keys") {
+    const [first, second] = [show(HIDDEN[0]), show(HIDDEN[2])];
+    return { [first]: 1, [first === second ? `${second} (2)` : second]: 2 };
+  }
   const text = show(HIDDEN[at.secret] ?? "");
   switch (at.as) {
     case "text":
@@ -266,7 +272,7 @@ oracleProperty<Answer, unknown>({
   owns: ["src/core/json.ts#mapStrings", "src/core/references.ts#redactor"],
   law: {
     statement:
-      "For every JSON answer, no secret is left in a string, in the key of an object, in a number, or in JSON inside of a string, and everything else is the same.",
+      "For every JSON answer, no secret is left in a string, in the key of an object, in a number, or in JSON inside of a string, and everything else is the same. Keys that become equal get a number, so each value is still there.",
     authority: 'docs/security.md, "Secrets".',
     limits: "Numbers that JavaScript rounds are not recognized.",
   },
@@ -274,12 +280,17 @@ oracleProperty<Answer, unknown>({
     arbitrary: answer,
     runs: 150,
     fixedSeeds: [1],
-    states: ["key", "number", "several lines in JSON", "nested"],
+    states: ["key", "two keys", "number", "several lines in JSON", "nested"],
     constructed: [
       {
         name: "a secret is the key of an object",
         enters: ["key"],
         build: () => inLeaf({ as: "key", secret: 0 }),
+      },
+      {
+        name: "two keys are secrets",
+        enters: ["two keys"],
+        build: () => inLeaf({ as: "two keys" }),
       },
       {
         name: "a secret of digits comes back as a number",
@@ -305,6 +316,7 @@ oracleProperty<Answer, unknown>({
     const leaves = leavesOf(plan);
     return [
       ...(leaves.some(({ as }) => as === "key") ? ["key"] : []),
+      ...(leaves.some(({ as }) => as === "two keys") ? ["two keys"] : []),
       ...(leaves.some(({ as }) => as === "number") ? ["number"] : []),
       ...(leaves.some((at) => at.as === "JSON in text" && at.secret === 2)
         ? ["several lines in JSON"]

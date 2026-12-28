@@ -255,6 +255,7 @@ const SECRETS = [
   "日本語の鍵です",
   "plain-token-1",
   "two words (and more)",
+  "a/b*c~d'e!(f) g=%é",
 ] as const;
 const SPELLINGS = [
   "as it is",
@@ -263,8 +264,11 @@ const SPELLINGS = [
   "Base64 for URLs",
   "hex",
   "hex in capital letters",
-  "in a URL",
-  "in a form",
+  "in a URL, with JavaScript",
+  "in a URL, with Python",
+  "in a path, with Python",
+  "in a form, with JavaScript",
+  "in a form, with Python",
   "in JSON",
   "line by line",
 ] as const;
@@ -274,6 +278,17 @@ interface Print {
   readonly spelling: (typeof SPELLINGS)[number];
   readonly cut: number;
 }
+
+/** Writes every byte as a number, except letters, digits and `kept`. */
+const percent = (bytes: ReadonlyArray<number>, kept: string) =>
+  bytes
+    .map((byte) => {
+      const character = String.fromCodePoint(byte);
+      return /[a-z\d]/iu.test(character) || kept.includes(character)
+        ? character
+        : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    })
+    .join("");
 
 const spell = ({ secret, spelling }: Print): string => {
   const value = SECRETS[secret] ?? "";
@@ -292,11 +307,21 @@ const spell = ({ secret, spelling }: Print): string => {
       return bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
     case "hex in capital letters":
       return spell({ secret, spelling: "hex", cut: 0 }).toUpperCase();
-    // A form has `+` instead of a space, and more characters in the other notation.
-    case "in a form":
-      return new URLSearchParams([["v", value]]).toString().slice(2);
-    case "in a URL":
-      return spell({ secret, spelling: "in a form", cut: 0 }).replaceAll("+", "%20");
+    // `encodeURIComponent`
+    case "in a URL, with JavaScript":
+      return percent(bytes, "-_.!~*'()");
+    // `urllib.parse.quote(value, safe="")`
+    case "in a URL, with Python":
+      return percent(bytes, "-_.~");
+    // `urllib.parse.quote(value)`
+    case "in a path, with Python":
+      return percent(bytes, "-_.~/");
+    // `URLSearchParams`
+    case "in a form, with JavaScript":
+      return percent(bytes, "-_.* ").replaceAll(" ", "+");
+    // `urllib.parse.quote_plus(value)`
+    case "in a form, with Python":
+      return percent(bytes, "-_.~ ").replaceAll(" ", "+");
     case "in JSON":
       return JSON.stringify([value]).slice(2, -2);
     case "line by line":
@@ -312,7 +337,8 @@ oracleProperty<Print, string>({
       "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
-    limits: "Base64 in lines of 76 characters, and Base64 of more than the value, are not found.",
+    limits:
+      "Base64 in lines of 76 characters, Base64 of more than the value, and URLs with numbers in small letters are not found.",
   },
   histories: {
     arbitrary: fc.record({
@@ -323,11 +349,18 @@ oracleProperty<Print, string>({
     runs: 100,
     fixedSeeds: [1],
     states: [...SPELLINGS],
-    constructed: SPELLINGS.map((spelling) => ({
-      name: `a key ${spelling}`,
-      enters: [spelling],
-      build: (base: Print) => ({ ...base, secret: 2, spelling }),
-    })),
+    constructed: SPELLINGS.flatMap((spelling) => [
+      {
+        name: `a key ${spelling}`,
+        enters: [spelling],
+        build: (base: Print) => ({ ...base, secret: 2, spelling }),
+      },
+      {
+        name: `a value with many signs ${spelling}`,
+        enters: [spelling],
+        build: (base: Print) => ({ ...base, secret: SECRETS.length - 1, spelling }),
+      },
+    ]),
   },
   reached: ({ spelling }) => [spelling],
   model: ({ secret, spelling }) => {

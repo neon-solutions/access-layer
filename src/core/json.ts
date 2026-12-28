@@ -20,9 +20,23 @@ export const truncate = (text: string, limit: number) =>
 /** Postgres stores neither NUL nor half of a surrogate pair. */
 export const storable = (text: string) => text.toWellFormed().replaceAll("\u0000", "\uFFFD");
 
+/** Makes keys different that `change` made equal, so that no value replaces another one. */
+const uniqueKeys = () => {
+  const taken = new Set<string>();
+  const counts = new Map<string, number>();
+  return (key: string) => {
+    let count = counts.get(key) ?? 1;
+    let unique = key;
+    while (taken.has(unique)) unique = `${key} (${(count += 1)})`;
+    counts.set(key, count);
+    taken.add(unique);
+    return unique;
+  };
+};
+
 /**
- * Applies `change` to every string in a JSON value, including the keys. A number becomes text when
- * `change` changes its digits.
+ * Applies `change` to every string in a JSON value, including the keys. Keys that become equal get
+ * a number. A number becomes text when `change` changes its digits.
  */
 export const mapStrings = (value: unknown, change: (text: string) => string): unknown => {
   if (typeof value === "string") return change(value);
@@ -33,7 +47,8 @@ export const mapStrings = (value: unknown, change: (text: string) => string): un
   }
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, change));
   if (!Predicate.isReadonlyObject(value)) return value;
+  const unique = uniqueKeys();
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [change(key), mapStrings(item, change)]),
+    Object.entries(value).map(([key, item]) => [unique(change(key)), mapStrings(item, change)]),
   );
 };
