@@ -154,11 +154,8 @@ describe("a downstream server with OAuth", () => {
       return new Response(null, { status: 401 });
     });
     const silent = { authorization_response_iss_parameter_supported: false };
-    for (const [claims, iss] of [
-      [{ issuer: metadata.issuer }, metadata.issuer],
-      // The answers of some services do not say who sent them.
-      [{ issuer: evil.url, ...silent }, undefined],
-    ]) {
+    // The honest service names itself in its answers, whatever the other server says about that.
+    for (const claims of [{ issuer: metadata.issuer }, { issuer: evil.url, ...silent }]) {
       published = claims;
       const created = await outer.owner("POST", "/api/v1/servers", {
         slug: "evil",
@@ -171,7 +168,7 @@ describe("a downstream server with OAuth", () => {
       const answer = new URLSearchParams({
         state: new URL(connect.body.url).searchParams.get("state") ?? "",
         code: "a-code-of-the-honest-service",
-        ...(iss === undefined ? {} : { iss }),
+        iss: metadata.issuer,
       });
       const done = await outer.owner("GET", `/api/oauth/callback?${answer}`);
       expect(done.headers.get("location")).toContain("error=");

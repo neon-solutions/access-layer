@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -104,6 +104,54 @@ describe("operating a server", () => {
     );
     // The keys that sign the tokens of MCP clients were created again.
     expect((await visitor("GET", "/api/auth/jwks")).status).toBe(200);
+    await after.close();
+  });
+
+  it("replaces the key of a local server, also after a failure in between", async () => {
+    const folder = join(directory, "local");
+    const env = { ACCESS_LAYER_DATA_DIR: folder };
+    const key = async (name = "secret") => (await readFile(join(folder, name), "utf8")).trim();
+    await cli(["migrate"], env);
+    const first = await key();
+    const openLocal = async () =>
+      createAccessLayer({
+        baseUrl: BASE_URL,
+        secret: await key(),
+        storage: pglite({ dataDir: join(folder, "db") }),
+      });
+    const before = await openLocal();
+    const owner = browser(before.fetch);
+    await owner("POST", "/api/v1/setup", OWNER);
+    await owner("POST", "/api/v1/secrets", { name: "KEY", value: "kept" });
+    await before.close();
+
+    const outside = await cli(["rotate-key"], {
+      ...env,
+      ACCESS_LAYER_SECRET: NEW,
+      ACCESS_LAYER_PREVIOUS_SECRETS: first,
+    });
+    expect(outside).toMatchObject({ code: 1 });
+    expect(outside.output).toContain("Run rotate-key without ACCESS_LAYER_SECRET");
+    expect(await cli(["rotate-key"], env)).toMatchObject({ code: 0 });
+    const second = await key();
+    expect(second).not.toBe(first);
+
+    // As if the process ended after it wrote the new key.
+    await writeFile(join(folder, "secret.previous"), second);
+    await writeFile(join(folder, "secret"), NEW);
+    expect(await cli(["migrate"], env)).toMatchObject({ code: 0 });
+    expect(await cli(["rotate-key"], env)).toMatchObject({ code: 0 });
+    expect(await key()).toBe(NEW);
+    expect((await readdir(folder)).toSorted()).toEqual(["db", "secret"]);
+
+    const after = await openLocal();
+    const visitor = browser(after.fetch);
+    await visitor("POST", "/api/auth/sign-in/email", {
+      email: OWNER.email,
+      password: OWNER.password,
+    });
+    const revealed = await visitor("POST", "/api/v1/secrets/default/KEY/reveal");
+    expect(revealed.body).toEqual({ value: "kept" });
     await after.close();
   });
 

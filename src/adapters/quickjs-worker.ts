@@ -33,8 +33,18 @@ const send = (message: FromWorker) => port.postMessage(message);
 type Outcome = Awaited<ReturnType<CodeRun["callTool"]>>;
 const waiting = new Map<number, (outcome: Outcome) => void>();
 let calls = 0;
+/** A program can start calls faster than the server answers them, so the others wait here. */
+const CALLS_AT_ONCE = 50;
+const queue = new Array<Extract<FromWorker, { type: "call" }>>();
+const sendCalls = () => {
+  const free = CALLS_AT_ONCE - (waiting.size - queue.length);
+  for (const call of queue.splice(0, Math.max(0, free))) send(call);
+};
 
-/** One program at a time. The thread that started this one takes care of that. */
+/**
+ * One program at a time. The thread that started this one takes care of that. A failure of QuickJS
+ * itself ends this thread, because its WebAssembly module can be broken after that.
+ */
 port.on("message", async (message: ToWorker) => {
   if (message.type !== "run") {
     const answer = waiting.get(message.id);
@@ -42,9 +52,8 @@ port.on("message", async (message: ToWorker) => {
     if (message.type === "value") answer?.({ type: "result", value: JSON.parse(message.json) });
     else if (message.type === "error") answer?.({ type: "error", message: message.message });
     else answer?.({ type: "suspend" });
-    return;
+    return sendCalls();
   }
-  waiting.clear();
   const result = await runProgram({
     ...message,
     onCompute: (leftMs) => send({ type: "computing", leftMs }),
@@ -52,12 +61,13 @@ port.on("message", async (message: ToWorker) => {
       new Promise((resolve) => {
         calls += 1;
         waiting.set(calls, resolve);
-        send({ type: "call", id: calls, server, name, json: JSON.stringify(args) });
+        queue.push({ type: "call", id: calls, server, name, json: JSON.stringify(args) });
+        sendCalls();
       }),
-  }).catch((cause: unknown): CodeResult => ({
-    type: "failed",
-    error: `The sandbox failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-    logs: [],
-  }));
+  });
+  // The next program can belong to another agent, so nothing of this one may be left. Late answers
+  // would otherwise send the calls that still wait.
+  waiting.clear();
+  queue.length = 0;
   send({ type: "done", result });
 });

@@ -64,7 +64,7 @@ const SignIn = () => {
             Forgot your password?
           </Link>
         ) : (
-          <span>An administrator can reset your password.</span>
+          <span>Whoever runs this server can reset your password.</span>
         )}
         {signups === "open" ? (
           <Link to="/sign-up" search={search} className="hover:text-foreground">

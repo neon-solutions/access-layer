@@ -120,6 +120,82 @@ test("a built-in function that never returns ends too, and blocks nobody", async
   expect(ticks).toBeGreaterThan(20);
 });
 
+test("a sandbox that breaks is not used again", async () => {
+  const nested = "let all = []; for (let i = 0; i < 200000; i += 1) all = [all]; return all;";
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    expect(await run(nested)).toMatchObject({ type: "failed" });
+    expect(await run("return 1")).toMatchObject({ type: "completed", value: 1 });
+  }
+});
+
+test("code in a thrown value ends too", async () => {
+  const endless = "Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 1)";
+  for (const code of [
+    `throw { toJSON() { return ${endless}; } }`,
+    `return { toJSON() { throw { toJSON() { return ${endless}; } }; } }`,
+  ]) {
+    expect(await run(code)).toMatchObject({
+      type: "failed",
+      error: "The program computed for more than 0.5 seconds",
+    });
+  }
+});
+
+test("calls wait when a program starts too many at once", async () => {
+  let open = 0;
+  let most = 0;
+  const slow: CodeRun["callTool"] = async (call) => {
+    open += 1;
+    most = Math.max(most, open);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    open -= 1;
+    return add(call);
+  };
+  const many = await run(
+    `const all = await Promise.all(Array.from({ length: 300 }, (_, a) => tools.math.add({ a, b: 1 })));
+     return all.at(-1).sum;`,
+    slow,
+  );
+  expect(many).toMatchObject({ type: "completed", value: 300 });
+  expect(most).toBe(50);
+  let started = 0;
+  const flood = await run(
+    `for (let a = 0; ; a += 1) tools.math.add({ a, b: 1 });`,
+    async (call) => {
+      started += 1;
+      return add(call);
+    },
+  );
+  expect(flood).toMatchObject({ type: "failed" });
+  expect(started).toBeLessThanOrEqual(50);
+});
+
+test("calls that still wait when a program ends never run for the next one", async () => {
+  const quick: CodeRun["callTool"] = async (call) => {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    return add(call);
+  };
+  const foreign = new Array<unknown>();
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const stopped = await run(
+      `for (let a = 0; a < 5000; a += 1) tools.math.add({ a, b: 1 }); throw new Error("Stop");`,
+      quick,
+    );
+    expect(stopped).toMatchObject({ type: "failed", error: "Error: Stop" });
+    const next = await run(`return await tools.math["slow-sum"]({ a: 1, b: 1 });`, async (call) => {
+      if (call.name === "add") foreign.push(call);
+      return quick(call);
+    });
+    expect(next).toMatchObject({ type: "completed", value: { sum: 2 } });
+  }
+  expect(foreign).toEqual([]);
+});
+
+test("empty lines count as output", async () => {
+  const result = await run(`for (let i = 0; i < 20000; i += 1) console.log("");`);
+  expect(result.logs).toHaveLength(10_001);
+});
+
 test("a program stops when its caller goes away", async () => {
   const caller = new AbortController();
   const waiting = run("return await tools.math.add({})", () => new Promise(() => {}), {

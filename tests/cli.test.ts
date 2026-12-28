@@ -110,16 +110,18 @@ describe("access-layer serve", () => {
     expect((await stat(join(home, ".access-layer/secret"))).mode & 0o777).toBe(0o600);
     // `fetch` does not let anybody set the host.
     const { get } = await import("node:http");
-    const status = await new Promise((resolve) => {
+    const answer = await new Promise<{ status?: number; text: string }>((resolve) => {
       get(
         { host: "127.0.0.1", port, path: "/healthz", headers: { host: "evil.example" } },
-        (answer) => {
-          answer.resume();
-          resolve(answer.statusCode);
+        (response) => {
+          let text = "";
+          response.on("data", (chunk) => (text += chunk));
+          response.on("end", () => resolve({ status: response.statusCode, text }));
         },
       );
     });
-    expect(status).toBe(421);
+    expect(answer.status).toBe(421);
+    expect(answer.text).toContain("Set ACCESS_LAYER_URL");
   });
 
   it("answers the running requests before it stops", async () => {

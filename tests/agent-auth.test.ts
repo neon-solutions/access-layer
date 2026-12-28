@@ -66,7 +66,7 @@ describe("an agent with its own key", () => {
     expect((await read()).status).toBe(403);
     const { body: requests } = await app.owner("GET", "/api/v1/requests");
     expect(requests).toMatchObject([
-      { agentName: "Codex", capability: "secrets.read.default.KEY" },
+      { agentName: "Codex", capability: "secrets.read.default.KEY", reason: null },
     ]);
     await app.owner("POST", `/api/v1/requests/${requests[0].id}`, { decision: "approve" });
     expect((await read()).body.value).toBe("value");

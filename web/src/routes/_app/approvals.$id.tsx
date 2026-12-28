@@ -3,7 +3,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 
 import { ApprovalButtons, ApprovalCall, ApprovalStatus } from "@/components/approval.tsx";
 import { Time } from "@/components/bits.tsx";
-import { Page } from "@/components/page.tsx";
+import { Centered, Page, PageError } from "@/components/page.tsx";
+import { ApiError } from "@/lib/api.ts";
 import { approvalQuery } from "@/lib/queries.ts";
 
 const Approval = () => {
@@ -35,5 +36,14 @@ const Approval = () => {
 
 export const Route = createFileRoute("/_app/approvals/$id")({
   loader: ({ context, params }) => context.queryClient.ensureQueryData(approvalQuery(params.id)),
+  errorComponent: (props) =>
+    props.error instanceof ApiError && props.error.code === "Forbidden" ? (
+      <Centered
+        title="An administrator has to answer this"
+        description="Send this link to an owner or an admin of your organization."
+      />
+    ) : (
+      <PageError {...props} />
+    ),
   component: Approval,
 });

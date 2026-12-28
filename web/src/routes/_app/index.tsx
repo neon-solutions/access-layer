@@ -85,8 +85,8 @@ const Overview = () => {
               </>
             ) : null}
             {isAdmin ? (
-              <Step done={data.agents > 0} to="/agents" title="Create an agent and grant access">
-                Choose the secrets it may read, the tools it may call, and for how long.
+              <Step done={data.agents > 0} to="/agents" title="Create an agent">
+                Then grant it the secrets it may read and the tools it may call.
               </Step>
             ) : (
               <Step done={data.agents > 0} to="/agents" title="Create an agent">

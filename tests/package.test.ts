@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -38,6 +38,16 @@ const open = async (baseUrl: string, servesUi: boolean) => {
 };
 
 describe("code mode in the package", () => {
+  it("names only files that exist, because bundlers follow the names", async () => {
+    const files = await readdir(DIST, { recursive: true });
+    for (const file of files.filter((name) => name.endsWith(".js"))) {
+      const code = await readFile(join(DIST, file), "utf8");
+      for (const [, name = ""] of code.matchAll(/new URL\(\s*"(\.[^"]+)",\s*import\.meta\.url/gu)) {
+        expect(existsSync(join(DIST, file, "..", name)), `${name} in ${file}`).toBe(true);
+      }
+    }
+  });
+
   it("starts its thread without a file next to the bundle", async () => {
     const { quickJsRuntime }: typeof import("../src/index.ts") = await import(
       join(DIST, "index.js")

@@ -87,6 +87,12 @@ writeFileSync(
   `export const workerSource = ${JSON.stringify(Buffer.from(bundle.contents).toString("base64"))};\n`,
 );
 
+// Bundlers follow this address, and TypeScript changes only the ones in imports.
+const runtimeFile = join(root, "dist/adapters/quickjs.js");
+const runtimeCode = readFileSync(runtimeFile, "utf8");
+if (!/quickjs-worker\.[jt]s/u.test(runtimeCode)) throw new Error("The worker has another name");
+writeFileSync(runtimeFile, runtimeCode.replaceAll("quickjs-worker.ts", "quickjs-worker.js"));
+
 const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 writeFileSync(
   join(root, "dist/version.js"),

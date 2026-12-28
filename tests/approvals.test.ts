@@ -92,6 +92,25 @@ describe("approvals", () => {
     expect(again.text).toBe(resumed.text);
   });
 
+  it("keeps an approved execution when its agent runs too many programs", async () => {
+    const { agent, client, execution, pending } = await askThenResume("approve");
+    const executionId = /executionId: (\S+)/u.exec((await execution).text)?.[1];
+    await app.owner("POST", `/api/v1/approvals/${pending.id}`, { decision: "approve" });
+    const code = `return await tools.tracker.delete_repo({ repo: "c/d" });`;
+    const others = Array.from({ length: 8 }, () => client.tool("execute", { code }));
+    let waiting = 0;
+    while (waiting < 8) {
+      const list = await app.owner("GET", "/api/v1/approvals?status=pending");
+      waiting = list.body.filter((entry: { agentId: string }) => entry.agentId === agent.id).length;
+    }
+    const refused = await client.tool("resume", { executionId });
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toContain("Too many programs");
+    await Promise.all(others);
+    const resumed = await client.tool("resume", { executionId });
+    expect(JSON.parse(resumed.text)).toMatchObject({ deleted: "Deleted a/b" });
+  });
+
   it("allows one call per approval, or every call for a while", async () => {
     const agent = await app.createAgent([
       { capability: "tools.tracker.delete_repo", approval: "required" },

@@ -22,7 +22,9 @@ Agent Auth and OAuth also allow registrations with a URL for keys or for logout 
 
 ## Sign-ins to MCP servers
 
-An MCP server names the service that people sign in to, and a hostile one can name a service that it does not belong to. access-layer sends the code of a sign-in only to the address that the service itself publishes. A service that publishes nothing cannot be checked this way, so look at the address of the sign-in page before you confirm, as with every OAuth app.
+An MCP server names the service that people sign in to, and a hostile one can name a service that it does not belong to. access-layer checks that the named service confirms its settings, and that the answer to a sign-in comes from that service when the service says who it is.
+
+Not every service says so. A hostile server can then show the sign-in page of another service and receive the code of that sign-in. Add only MCP servers that you trust, and do not confirm a sign-in when its page belongs to a service that has nothing to do with the server.
 
 ## What agents see
 
@@ -32,7 +34,7 @@ An MCP server names the service that people sign in to, and a hostile one can na
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for two seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. They have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for two seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. At most 8 programs of an agent and 16 of an organization run at the same time on one server, and the next one gets an error. A program has at most 50 calls open, and its other calls wait. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
 
 ## Requests to MCP servers
 

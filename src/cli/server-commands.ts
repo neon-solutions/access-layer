@@ -42,7 +42,7 @@ export const rotateKey = Command.make("rotate-key", {}, () =>
   Effect.flatMap(operate, (commands) => commands.rotateKey()),
 ).pipe(
   Command.withDescription(
-    "Encrypt everything with the new ACCESS_LAYER_SECRET. Put the earlier value in ACCESS_LAYER_PREVIOUS_SECRETS first.",
+    "Encrypt everything with a new key. A local server makes one. With DATABASE_URL, set ACCESS_LAYER_SECRET to the new value and ACCESS_LAYER_PREVIOUS_SECRETS to the current one first.",
   ),
 );
 

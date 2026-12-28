@@ -161,7 +161,8 @@ export const runProgram = async (run: Program): Promise<CodeResult> => {
     );
     const logHandle = context.newFunction("__log", (line) => {
       const text = context.getString(line);
-      logged += text.length;
+      // An empty line counts too, because each one takes memory.
+      logged += text.length + 1;
       if (logged <= run.limits.outputBytes) logs.push(text);
       else if (logs.at(-1) !== "(more output was cut)") logs.push("(more output was cut)");
     });
@@ -175,40 +176,32 @@ export const runProgram = async (run: Program): Promise<CodeResult> => {
     const stringify = context.getProp(json, "stringify");
     handles.push(json, stringify);
 
+    const outOfTime = () => computed >= run.limits.timeoutMs;
+    /** The program can put code into what it throws, so reading an error counts as computing. */
+    const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
+      const reason = slice(() => describeError(context.dump(thrown)));
+      thrown.dispose();
+      const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
+      return { type: "failed", error: error.slice(0, run.limits.outputBytes), logs };
+    };
+
     const started = slice(() =>
       context.evalCode(`(async () => {\n${run.code}\n})()`, "program.js"),
     );
-    if (started.error) {
-      const error = describeError(context.dump(started.error));
-      started.error.dispose();
-      return { type: "failed", error, logs };
-    }
+    if (started.error) return failed(started.error);
     const promise = started.value;
     handles.push(promise);
 
-    const outOfTime = () => computed >= run.limits.timeoutMs;
     for (;;) {
       const jobs = slice(() => runtime.executePendingJobs());
-      if (jobs.error) {
-        const error = describeError(jobs.error.context.dump(jobs.error));
-        jobs.error.dispose();
-        return { type: "failed", error: outOfTime() ? tooSlow(run.limits) : error, logs };
-      }
+      if (jobs.error) return failed(jobs.error);
       const state = context.getPromiseState(promise);
       if (state.type === "fulfilled") {
         const { value } = state;
         const written = slice(() => context.callFunction(stringify, context.undefined, value));
         if (value !== promise) value.dispose();
         if (written.error) {
-          const reason = describeError(context.dump(written.error));
-          written.error.dispose();
-          return {
-            type: "failed",
-            error: outOfTime()
-              ? tooSlow(run.limits)
-              : `Return a value that JSON can represent. ${reason}`,
-            logs,
-          };
+          return failed(written.error, "Return a value that JSON can represent. ");
         }
         // JSON has no text for `undefined` and for functions.
         const isText = context.typeof(written.value) === "string";
@@ -223,11 +216,7 @@ export const runProgram = async (run: Program): Promise<CodeResult> => {
         }
         return { type: "completed", value: JSON.parse(text), logs };
       }
-      if (state.type === "rejected") {
-        const error = describeError(context.dump(state.error));
-        state.error.dispose();
-        return { type: "failed", error: outOfTime() ? tooSlow(run.limits) : error, logs };
-      }
+      if (state.type === "rejected") return failed(state.error);
       if (running === 0) {
         if (suspended) return { type: "suspended", logs };
         return {

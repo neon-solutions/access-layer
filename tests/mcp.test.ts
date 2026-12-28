@@ -116,6 +116,19 @@ describe("credentials", () => {
     const agent = await app.createAgent([{ capability: "tools.pasted.echo" }]);
     const answer = await agent.call("POST", "/tools/pasted/echo", { arguments: { fail: false } });
     expect(answer.body.result).toEqual({ headers: { "x-[redacted]": "Key: [redacted]" } });
+
+    await app.owner("POST", "/api/v1/servers", {
+      slug: "address",
+      name: "Address",
+      url: `${tracker.url}?api_key=pasted-into-the-url`,
+      auth: "headers",
+      headers: { "x-api-key": TRACKER_KEY },
+    });
+    const other = await app.createAgent([{ capability: "tools.address.delete_repo" }]);
+    const repeated = await other.call("POST", "/tools/address/delete_repo", {
+      arguments: { repo: "pasted-into-the-url" },
+    });
+    expect(repeated.body.result).toBe("Deleted [redacted]");
   });
 
   it("do not reach the audit log in the arguments of a call", async () => {

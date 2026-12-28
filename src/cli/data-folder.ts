@@ -12,12 +12,25 @@ export const dataDirectory = Effect.gen(function* () {
   );
 });
 
+const keyFiles = Effect.fn("cli.key_files")(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const read = Effect.fnUntraced(function* (file: string) {
+    if (!(yield* fs.exists(file))) return undefined;
+    return (yield* fs.readFileString(file)).trim();
+  });
+  const file = path.join(directory, "secret");
+  /** The key before a rotation that has not finished. */
+  const previousFile = path.join(directory, "secret.previous");
+  return { file, previousFile, secret: yield* read(file), previous: yield* read(previousFile) };
+});
+
 /** Creates the key of a local server once. The database cannot be read without it. */
 export const localSecret = Effect.fn("cli.local_secret")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const file = path.join(directory, "secret");
-  if (yield* fs.exists(file)) return (yield* fs.readFileString(file)).trim();
+  const { file, secret: stored, previous } = yield* keyFiles(directory);
+  if (stored !== undefined) return { secret: stored, previous };
   if (yield* fs.exists(path.join(directory, "db"))) {
     return yield* new CliFailure({
       message: `${file} is missing, and the database in ${directory} needs it. Restore it or set ACCESS_LAYER_SECRET.`,
@@ -27,8 +40,47 @@ export const localSecret = Effect.fn("cli.local_secret")(function* (directory: s
   const secret = randomToken();
   yield* fs.writeFileString(file, secret, { mode: 0o600, flag: "wx" });
   yield* Console.error(`Created the encryption key ${file}. Back it up with the database.`);
-  return secret;
+  return { secret, previous };
 });
+
+/** Refuses a key from outside for a folder that has its own, because the next start uses that. */
+export const requireNoLocalSecret = Effect.fn("cli.require_no_local_secret")(function* (
+  directory: string,
+) {
+  const { file, secret } = yield* keyFiles(directory);
+  if (secret === undefined) return;
+  return yield* new CliFailure({
+    message: `This database has its key in ${file}. Run rotate-key without ACCESS_LAYER_SECRET, and it makes a new one there. If your server starts with ACCESS_LAYER_SECRET, move that file away first.`,
+  });
+});
+
+/**
+ * Runs `rotate` with a new key in the folder. The old key stays next to it until everything is
+ * encrypted again, so the server and a second attempt work after a failure in between.
+ */
+export const withNewLocalSecret = Effect.fn("cli.with_new_local_secret")(function* <A, E, R>(
+  directory: string,
+  rotate: Effect.Effect<A, E, R>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* lockDirectory(directory);
+  const { file, previousFile, secret, previous } = yield* keyFiles(directory);
+  if (secret === undefined) {
+    return yield* new CliFailure({ message: `There is no key in ${directory}` });
+  }
+  if (previous === undefined || previous === secret) {
+    // A renamed file is complete, also when the process ends in between.
+    const next = `${file}.next`;
+    const replace = (target: string, key: string) =>
+      Effect.andThen(fs.writeFileString(next, key, { mode: 0o600 }), fs.rename(next, target));
+    yield* replace(previousFile, secret);
+    yield* replace(file, randomToken());
+  }
+  const result = yield* rotate;
+  yield* fs.remove(previousFile, { force: true });
+  yield* Console.error(`The new key is in ${file}. Back it up with the database.`);
+  return result;
+}, Effect.scoped);
 
 const isRunning = (pid: number) => {
   // A container starts with the same process ID every time.

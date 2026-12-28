@@ -34,12 +34,16 @@ One process at a time can use the folder in `ACCESS_LAYER_DATA_DIR`. Stop `acces
 
 ## Replace the encryption key
 
+A local server keeps its key in the file `secret` of `ACCESS_LAYER_DATA_DIR`. Stop the server and run `access-layer rotate-key`, which puts a new key there and encrypts all stored values with it.
+
+With `ACCESS_LAYER_SECRET`:
+
 1. Create a value with `access-layer generate-key`.
-2. Set it as `ACCESS_LAYER_SECRET` and move the old one to `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart. With a local database, stop the server instead and start it after step 3.
-3. Run `access-layer rotate-key`, which encrypts all stored values with the new key.
+2. Set it as `ACCESS_LAYER_SECRET` and move the old one to `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart.
+3. Run `access-layer rotate-key` with the same variables.
 4. Remove `ACCESS_LAYER_PREVIOUS_SECRETS`. Deploy or restart.
 
-Everybody has to sign in again after step 2. Agent tokens and connected MCP servers continue to work. Run step 3 directly after it, because nobody can sign in in between.
+Run step 3 directly after step 2, because nobody can sign in in between. Everybody has to sign in again after it. Agent tokens and connected MCP servers continue to work.
 
 ## MCP servers
 

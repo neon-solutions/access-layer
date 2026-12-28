@@ -78,7 +78,7 @@ const parseConstraints = (value: string) => {
     return { constraints: Schema.decodeUnknownSync(Constraints)(JSON.parse(value)) };
   } catch {
     throw new Error(
-      'Write the argument limits as JSON, such as {"repo": "acme/website"} or {"amount": {"max": 100}}.',
+      'Write the argument limits as JSON, such as {"owner": "acme", "repo": {"in": ["api", "web"]}} or {"amount": {"max": 100}}.',
     );
   }
 };
@@ -200,7 +200,7 @@ const GrantForm = ({
           name="constraints"
           spellCheck={false}
           className="font-mono text-[0.8rem]"
-          placeholder='{"repo": {"in": ["acme/website"]}}'
+          placeholder='{"owner": "acme", "repo": {"in": ["api", "web"]}}'
           hint="Optional. JSON with allowed values, or eq, in, not_in, min and max for each argument."
         />
       ) : null}

@@ -7,8 +7,6 @@ import type { FromWorker, ToWorker } from "./quickjs-worker.ts";
 
 /** Threads that stay ready for the next program. */
 const IDLE_WORKERS = 4;
-/** Each one takes about 20 MB. */
-const MAX_WORKERS = 32;
 /** What a program gets to end by itself, before its thread is ended. */
 const GRACE_MS = 500;
 
@@ -77,35 +75,25 @@ const runOn = (worker: Worker, run: CodeRun) =>
  */
 export const quickJsRuntime = (): CodeRuntime => {
   const idle: Array<Worker> = [];
-  let running = 0;
   return {
     run: async (run) => {
-      if (running >= MAX_WORKERS) {
-        const error = "Too many programs run at the moment. Try again in a few seconds.";
-        return { type: "failed", error, logs: [] };
-      }
-      running += 1;
       const worker = idle.pop() ?? startWorker();
       worker.ref();
-      try {
-        const { result, reusable } = await runOn(worker, run);
-        if (reusable && idle.length < IDLE_WORKERS) {
-          // An idle thread does not keep the process alive, and one that ends is not used again.
-          worker.unref();
-          const forget = () => {
-            const at = idle.indexOf(worker);
-            if (at !== -1) idle.splice(at, 1);
-          };
-          worker.once("error", forget);
-          worker.once("exit", forget);
-          idle.push(worker);
-        } else {
-          void worker.terminate();
-        }
-        return result;
-      } finally {
-        running -= 1;
+      const { result, reusable } = await runOn(worker, run);
+      if (reusable && idle.length < IDLE_WORKERS) {
+        // An idle thread does not keep the process alive, and one that ends is not used again.
+        worker.unref();
+        const forget = () => {
+          const at = idle.indexOf(worker);
+          if (at !== -1) idle.splice(at, 1);
+        };
+        worker.once("error", forget);
+        worker.once("exit", forget);
+        idle.push(worker);
+      } else {
+        void worker.terminate();
       }
+      return result;
     },
   };
 };

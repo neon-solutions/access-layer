@@ -35,6 +35,14 @@ const toRule = (row: GrantRow): GrantRule => ({
   createdAt: row.createdAt,
 });
 
+/** What Better Auth stores for an agent that gave no reason. */
+const PLACEHOLDERS = new Set([
+  "Approval requested by agent",
+  "Capability not pre-authorized by host",
+]);
+const writtenReason = (reason: string | null) =>
+  reason !== null && PLACEHOLDERS.has(reason) ? null : reason;
+
 export const toGrant = (
   row: GrantRow & { granted_by_name: string | null },
   now: number,
@@ -49,7 +57,7 @@ export const toGrant = (
       : row.status === "active" && row.expiresAt !== null && row.expiresAt.getTime() <= now
         ? "expired"
         : row.status,
-  reason: row.reason,
+  reason: writtenReason(row.reason),
   grantedBy: row.granted_by_name,
   expiresAt: isoDateOrNull(row.expiresAt),
   createdAt: isoDate(row.createdAt),
@@ -155,7 +163,7 @@ export class Grants extends Context.Service<
       agentName: row.agent_name,
       capability: row.capability,
       constraints: readConstraints(row.constraints),
-      reason: row.reason,
+      reason: writtenReason(row.reason),
       expiresInMinutes:
         row.expires_at === null
           ? null

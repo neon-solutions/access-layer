@@ -27,7 +27,13 @@ import { Audit, operatorActor } from "../services/audit.ts";
 import { Maintenance } from "../services/maintenance.ts";
 import { reencryptValues } from "../services/secret-values.ts";
 import { ui, uiFiles } from "../ui.ts";
-import { dataDirectory, localSecret, lockDirectory } from "./data-folder.ts";
+import {
+  dataDirectory,
+  localSecret,
+  lockDirectory,
+  requireNoLocalSecret,
+  withNewLocalSecret,
+} from "./data-folder.ts";
 import { CliFailure } from "./failure.ts";
 import { portConfig } from "./server-commands.ts";
 
@@ -41,11 +47,11 @@ const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
   const env = process.env;
   const databaseUrl = env["DATABASE_URL"];
   const baseUrl = env["ACCESS_LAYER_URL"] || `http://localhost:${port}`;
-  const read = (secret: string | undefined, storage: Storage) =>
+  const read = (keys: Record<string, string>, storage: Storage) =>
     Effect.try({
       try: () =>
         resolveOptions({
-          ...optionsFromEnv(secret ? { ...env, ACCESS_LAYER_SECRET: secret } : env),
+          ...optionsFromEnv({ ...env, ...keys }),
           baseUrl,
           storage,
           ui,
@@ -54,17 +60,22 @@ const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
     });
   if (databaseUrl) {
     return {
-      options: yield* read(undefined, postgres({ url: databaseUrl })),
+      options: yield* read({}, postgres({ url: databaseUrl })),
       lock: Effect.void,
     };
   }
   const path = yield* Path.Path;
   const directory = yield* dataDirectory;
-  const secret = env["ACCESS_LAYER_SECRET"] || (yield* localSecret(directory));
+  const keys: Record<string, string> = {};
+  if (!env["ACCESS_LAYER_SECRET"]) {
+    const { secret, previous } = yield* localSecret(directory);
+    keys["ACCESS_LAYER_SECRET"] = secret;
+    if (previous !== undefined) keys["ACCESS_LAYER_PREVIOUS_SECRETS"] = previous;
+  }
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
   return {
-    options: yield* read(secret, pglite({ dataDir: path.join(directory, "db") })),
+    options: yield* read(keys, pglite({ dataDir: path.join(directory, "db") })),
     lock: lockDirectory(directory),
   };
 }, Effect.mapError(fail));
@@ -90,7 +101,10 @@ const guard =
       // A website whose name points to 127.0.0.1 must not reach a local server.
       const host = `http://${request.headers["host"] ?? ""}`;
       if (options.local && !(URL.canParse(host) && LOOPBACK.has(new URL(host).hostname))) {
-        return HttpServerResponse.text("Unknown host name", { status: 421 });
+        return HttpServerResponse.text(
+          "Unknown host name. Set ACCESS_LAYER_URL to the address that you opened, and start the server again.",
+          { status: 421 },
+        );
       }
       if (options.trustProxy) return yield* app;
       const address = Option.getOrElse(request.remoteAddress, () => "unknown");
@@ -179,7 +193,8 @@ export const generateKey = Effect.fn("cli.generate_key")(function* () {
 });
 
 export const rotateKey = Effect.fn("cli.rotate_key")(function* () {
-  const changed = yield* withServices(
+  const env = process.env;
+  const rotate = withServices(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const audit = yield* Audit;
@@ -203,10 +218,23 @@ export const rotateKey = Effect.fn("cli.rotate_key")(function* () {
       return count;
     }),
   );
-  yield* Console.log(
-    `Encrypted ${changed} values with the new key. Remove ACCESS_LAYER_PREVIOUS_SECRETS now.`,
-  );
-});
+  if (env["DATABASE_URL"] || env["ACCESS_LAYER_SECRET"]) {
+    if (!env["DATABASE_URL"]) yield* requireNoLocalSecret(yield* dataDirectory);
+    const { ACCESS_LAYER_PREVIOUS_SECRETS: previous } = env;
+    if (!previous) {
+      return yield* new CliFailure({
+        message:
+          "Set the new key as ACCESS_LAYER_SECRET and the current one as ACCESS_LAYER_PREVIOUS_SECRETS first.",
+      });
+    }
+    const changed = yield* rotate;
+    return yield* Console.log(
+      `Encrypted ${changed} values with the new key. Remove ACCESS_LAYER_PREVIOUS_SECRETS now, and keep ACCESS_LAYER_SECRET for every start.`,
+    );
+  }
+  const changed = yield* withNewLocalSecret(yield* dataDirectory, rotate);
+  return yield* Console.log(`Encrypted ${changed} values with the new key`);
+}, Effect.mapError(fail));
 
 export const resetPassword = Effect.fn("cli.reset_password")(function* ({
   email,
