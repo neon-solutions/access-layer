@@ -159,8 +159,12 @@ const decidesCalls = (grant: GrantRule, newer: ReadonlyArray<GrantRule>) => {
       return outside.length > 0 && getsPast(new Map(left).set(name, outside), others);
     });
   };
+  const valuesOf = (name: string) => allowed.get(name) ?? [];
   const grants = newer
     .map((each) => limitsOf(each).map(([name, limit]) => [name, checkOf(limit)] as const))
+    // Only grants that share calls with this one count, and only limits that keep some of them out.
+    .filter((limits) => limits.every(([name, check]) => valuesOf(name).some(check)))
+    .map((limits) => limits.filter(([name, check]) => !valuesOf(name).every(check)))
     // A grant with fewer limits allows more, so it ends more of the combinations.
     .toSorted((a, b) => a.length - b.length);
   return [...allowed.values()].every((values) => values.length > 0) && getsPast(allowed, grants);

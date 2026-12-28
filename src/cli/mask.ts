@@ -32,9 +32,9 @@ interface Reading {
 const decoded = (character: string) => String.fromCharCode(Number.parseInt(character.slice(1), 16));
 
 /** Reads every `%` with a number as the character that it stands for, and `+` as `plus`. */
-const readUrl = (printed: string, plus: string): Reading => {
+const readUrl = (printed: string, plus: string, final: boolean): Reading => {
   // The next characters decide what an unfinished number is.
-  const end = printed.search(/%[\da-f]?$/iu);
+  const end = final ? -1 : printed.search(/%[\da-f]?$/iu);
   const known = end === -1 ? printed : printed.slice(0, end);
   const characters = [...known.matchAll(/%[\da-f]{2}|[^]/giu)];
   return {
@@ -51,10 +51,10 @@ const readUrl = (printed: string, plus: string): Reading => {
  * Programs disagree about the characters that have to be numbers in a URL, and about spaces. So
  * the values are searched in what a URL means, too.
  */
-const readingsOf = (printed: string): ReadonlyArray<Reading> => [
+const readingsOf = (printed: string, final: boolean): ReadonlyArray<Reading> => [
   { text: printed, startOf: (index) => index },
-  ...(/[%+]/u.test(printed) ? [readUrl(printed, "+")] : []),
-  ...(printed.includes("+") ? [readUrl(printed, " ")] : []),
+  ...(/[%+]/u.test(printed) ? [readUrl(printed, "+", final)] : []),
+  ...(printed.includes("+") ? [readUrl(printed, " ", final)] : []),
 ];
 
 export interface Masker {
@@ -81,7 +81,7 @@ export const makeMasker = (values: ReadonlyArray<string>): Masker => {
   let endsWithMask = false;
 
   const mask = (text: string, final: boolean) => {
-    const found = readingsOf(text).map((reading) => {
+    const found = readingsOf(text, final).map((reading) => {
       const { stretches, unfinished } = find(reading.text);
       return {
         stretches: stretches.map(({ start, end }) => ({

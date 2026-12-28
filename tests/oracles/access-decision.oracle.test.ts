@@ -29,7 +29,7 @@ The laws:
 The model never sees a capability as text. A grant is a kind, a group and a name, where the later
 ones can be missing.
 */
-import { differs, oracleProperty, pass } from "@tanstack/oracles";
+import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
 import fc from "fast-check";
 
 import {
@@ -633,73 +633,131 @@ oracleProperty<Plan, Listed>({
             : entry,
         ),
     },
+    {
+      name: "a replaced grant that looks as if it still decides calls",
+      law: "listed approval",
+      history: { constructed: "a newer grant with the same limits needs approval" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          Array.isArray(entry.value)
+            ? { ...entry, value: ["auto", ...entry.value.slice(1)] }
+            : entry,
+        ),
+    },
   ],
 });
 
 interface Many {
   /** Newer grants that need approval, each for another value of two arguments. */
   readonly narrow: number;
-  /** What needs approval for every other call: one grant without limits, or several together. */
-  readonly rest: "one grant" | "several grants" | "nothing";
+  /** Newer grants that need approval, for calls that the automatic grant does not allow. */
+  readonly unrelated: number;
+  /** What needs approval for the other calls. After "nearly all", a few calls stay automatic. */
+  readonly rest: "no limits" | "the same limits" | "several grants" | "nearly all" | "nothing";
 }
 
-oracleProperty<Many, "auto" | "required">({
+oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
   id: "access/many-grants",
   owns: ["src/core/capability.ts"],
   law: {
     statement:
-      "For every number of grants, the list says that a person approves every call when one newer grant without limits needs approval. When only many grants together do that, and the comparison would take too long, it does not say so. The tools of one server take one comparison.",
+      "For every number of grants, the list says that a person approves every call when one newer grant replaces the automatic one, and never when a call is automatic. Grants for other calls change nothing. The tools of one server take one comparison.",
     authority: 'The answer of `search`: "(A person approves every call.)".',
-    limits: "Whether the list still says so for 7 to 11 grants with several arguments is open.",
+    limits:
+      "When only more than 6 grants together replace the automatic one, the answer is open, because the comparison can take too long.",
   },
   histories: {
     arbitrary: fc.record({
-      narrow: fc.oneof(fc.nat({ max: 6 }), fc.integer({ min: 12, max: 40 })),
-      rest: fc.constantFrom("one grant" as const, "several grants" as const, "nothing" as const),
+      narrow: fc.oneof(fc.nat({ max: 6 }), fc.integer({ min: 7, max: 40 })),
+      unrelated: fc.nat({ max: 40 }),
+      rest: fc.constantFrom(
+        "no limits" as const,
+        "the same limits" as const,
+        "several grants" as const,
+        "nearly all" as const,
+        "nothing" as const,
+      ),
     }),
     runs: 40,
     fixedSeeds: [1],
-    states: ["few", "one after many", "many together", "some calls are automatic"],
+    states: [
+      "few together",
+      "many together",
+      "one without limits",
+      "one with the same limits",
+      "a few calls are automatic",
+      "most calls are automatic",
+    ],
     constructed: [
       {
-        name: "three grants, and several for the rest",
-        enters: ["few"],
-        build: (): Many => ({ narrow: 3, rest: "several grants" }),
+        name: "three grants, several for the rest, and 40 for other calls",
+        enters: ["few together"],
+        build: (): Many => ({ narrow: 3, unrelated: 40, rest: "several grants" }),
       },
       {
         name: "40 grants after one without limits",
-        enters: ["one after many"],
-        build: (): Many => ({ narrow: 40, rest: "one grant" }),
+        enters: ["one without limits"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "no limits" }),
+      },
+      {
+        name: "40 grants after one with the same limits",
+        enters: ["one with the same limits"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "the same limits" }),
+      },
+      {
+        name: "nine grants for other calls after one with the same limits",
+        enters: ["one with the same limits"],
+        build: (): Many => ({ narrow: 0, unrelated: 9, rest: "the same limits" }),
       },
       {
         name: "40 grants, and several for the rest",
         enters: ["many together"],
-        build: (): Many => ({ narrow: 40, rest: "several grants" }),
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "several grants" }),
+      },
+      {
+        name: "40 grants, and a few calls are automatic",
+        enters: ["a few calls are automatic"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "nearly all" }),
       },
       {
         name: "40 grants, and other calls are automatic",
-        enters: ["some calls are automatic"],
-        build: (): Many => ({ narrow: 40, rest: "nothing" }),
+        enters: ["most calls are automatic"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "nothing" }),
       },
     ],
   },
   reached: ({ narrow, rest }) => {
-    if (rest === "nothing") return ["some calls are automatic"];
-    if (narrow <= 6) return ["few"];
-    return [rest === "one grant" ? "one after many" : "many together"];
+    if (rest === "nothing") return ["most calls are automatic"];
+    if (rest === "nearly all") return ["a few calls are automatic"];
+    if (rest === "several grants") return [narrow <= 6 ? "few together" : "many together"];
+    return [`one ${rest === "no limits" ? "without" : "with the same"} limits`];
   },
-  model: ({ narrow, rest }) =>
-    rest === "one grant" || (rest === "several grants" && narrow <= 6) ? "required" : "auto",
-  driver: ({ narrow, rest }, observe) => {
+  model: ({ narrow, rest }) => {
+    if (rest === "nothing" || rest === "nearly all") return ["auto"];
+    return rest === "several grants" && narrow > 6 ? ["auto", "required"] : ["required"];
+  },
+  driver: ({ narrow, unrelated, rest }, observe) => {
     const both = { in: [true, false] };
     const grants: ReadonlyArray<PlannedGrant> = [
       grant("group", "auto", { repo: both, toString: both }),
-      ...(rest === "one grant" ? [grant("group", "required")] : []),
+      ...(rest === "no limits" ? [grant("group", "required")] : []),
+      ...(rest === "the same limits"
+        ? [grant("group", "required", { repo: both, toString: both })]
+        : []),
       ...(rest === "several grants"
         ? both.in.map((value) => grant("group", "required", { repo: value, toString: both }))
         : []),
+      // Calls with the count of the newest grant and another size stay automatic.
+      ...(rest === "nearly all"
+        ? both.in.map((value) =>
+            grant("group", "required", { repo: value, count: { not_in: [narrow - 1] } }),
+          )
+        : []),
       ...Array.from({ length: narrow }, (_, index) =>
         grant("group", "required", { count: index, size: index }),
+      ),
+      ...Array.from({ length: unrelated }, (_, index) =>
+        grant("group", "required", { repo: `repo-${index}`, toString: `owner-${index}` }),
       ),
     ];
     attempt(observe, () => {
@@ -713,10 +771,11 @@ oracleProperty<Many, "auto" | "required">({
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
+    const listed = seen.get("listed");
+    const isExpected = expected.some((mode) => JSON.stringify(listed) === JSON.stringify([mode]));
     return (
       differs("error", "many grants", seen.get("error"), undefined) ??
-      differs("listed", "many grants", seen.get("listed"), [expected]) ??
-      pass
+      (isExpected ? pass : violation("listed", JSON.stringify(listed), "many grants"))
     );
   },
   work: { ratio: 2 },

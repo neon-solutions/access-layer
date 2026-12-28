@@ -209,7 +209,7 @@ export const runProgram = async (
     const logHandle = context.newFunction("__log", (line) => {
       const text = context.getString(line);
       // An empty line counts too, because each one takes memory.
-      logged += text.length + 1;
+      logged += Buffer.byteLength(text) + 1;
       if (logged <= run.limits.outputBytes) logs.push(text);
       else if (logs.at(-1) !== "(more output was cut)") logs.push("(more output was cut)");
     });
@@ -229,7 +229,9 @@ export const runProgram = async (
       const reason = slice(() => describeError(context.dump(thrown)));
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
-      return { type: "failed", error: error.slice(0, run.limits.outputBytes), logs };
+      const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
+      // `stream` leaves out a character that the limit cuts in two.
+      return { type: "failed", error: new TextDecoder().decode(bytes, { stream: true }), logs };
     };
 
     const started = slice(() =>
@@ -254,10 +256,11 @@ export const runProgram = async (
         const isText = context.typeof(written.value) === "string";
         const text = isText ? context.getString(written.value) : "null";
         written.value.dispose();
-        if (text.length > run.limits.outputBytes) {
+        const size = Buffer.byteLength(text);
+        if (size > run.limits.outputBytes) {
           return {
             type: "failed",
-            error: `The result has ${text.length} characters, and the limit is ${run.limits.outputBytes}. Return less.`,
+            error: `The result has ${size} bytes, and the limit is ${run.limits.outputBytes}. Return less.`,
             logs,
           };
         }

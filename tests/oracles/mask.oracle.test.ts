@@ -266,7 +266,11 @@ const SECRETS = [
   "two words (and more)",
   "a/b*c~d'e!(f) g=%é",
   "abc%23@def%C3g",
+  "demo@123%",
+  "demo@123%a",
 ] as const;
+/** What the program prints after a value. After nothing, the end of a value can look unfinished. */
+const ENDINGS = [" done\n", ""] as const;
 const SPELLINGS = [
   "as it is",
   "Base64",
@@ -288,6 +292,7 @@ const SPELLINGS = [
 interface Print {
   readonly secret: number;
   readonly spelling: (typeof SPELLINGS)[number];
+  readonly ending: (typeof ENDINGS)[number];
   readonly cut: number;
 }
 
@@ -302,7 +307,7 @@ const percent = (bytes: ReadonlyArray<number>, kept: string) =>
     })
     .join("");
 
-const spell = ({ secret, spelling }: Print): string => {
+const spell = ({ secret, spelling }: Pick<Print, "secret" | "spelling">): string => {
   const value = SECRETS[secret] ?? "";
   const bytes = [...new TextEncoder().encode(value)];
   const base64 = btoa(String.fromCodePoint(...bytes));
@@ -318,7 +323,7 @@ const spell = ({ secret, spelling }: Print): string => {
     case "hex":
       return bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
     case "hex in capital letters":
-      return spell({ secret, spelling: "hex", cut: 0 }).toUpperCase();
+      return spell({ secret, spelling: "hex" }).toUpperCase();
     // `encodeURIComponent`
     case "in a URL, with JavaScript":
       return percent(bytes, "-_.!~*'()");
@@ -362,6 +367,7 @@ oracleProperty<Print, string>({
     arbitrary: fc.record({
       secret: fc.nat({ max: SECRETS.length - 1 }),
       spelling: fc.constantFrom(...SPELLINGS),
+      ending: fc.constantFrom(...ENDINGS),
       cut: fc.nat({ max: 60 }),
     }),
     runs: 100,
@@ -371,7 +377,7 @@ oracleProperty<Print, string>({
       {
         name: `a key ${spelling}`,
         enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: 2, spelling }),
+        build: (base: Print) => ({ ...base, secret: 2, spelling, ending: " done\n" }),
       },
       {
         name: `a value with many signs ${spelling}`,
@@ -383,15 +389,20 @@ oracleProperty<Print, string>({
         enters: [spelling],
         build: (base: Print) => ({ ...base, secret: 7, spelling }),
       },
+      {
+        name: `a value with \`%\` at its end ${spelling}, and nothing after it`,
+        enters: [spelling],
+        build: (base: Print) => ({ ...base, secret: 8, spelling, ending: "" }),
+      },
     ]),
   },
   reached: ({ spelling }) => [spelling],
-  model: ({ secret, spelling }) => {
+  model: ({ secret, spelling, ending }) => {
     const lines = spelling === "line by line" ? (SECRETS[secret] ?? "").split("\n").length : 1;
-    return `key=${Array.from({ length: lines }, () => "***").join("\r\n   ")} done\n`;
+    return `key=${Array.from({ length: lines }, () => "***").join("\r\n   ")}${ending}`;
   },
   driver: (plan, observe) => {
-    const bytes = Buffer.from(`key=${spell(plan)} done\n`);
+    const bytes = Buffer.from(`key=${spell(plan)}${plan.ending}`);
     attempt(observe, () => {
       const masker = makeMasker([SECRETS[plan.secret] ?? ""]);
       const parts = [
@@ -430,6 +441,7 @@ interface Numbers {
   readonly keepsPercent: boolean;
   readonly small: boolean;
   readonly space: " " | "+";
+  readonly ending: (typeof ENDINGS)[number];
   readonly cuts: ReadonlyArray<number>;
 }
 
@@ -466,11 +478,19 @@ oracleProperty<Numbers, string>({
       keepsPercent: fc.boolean(),
       small: fc.boolean(),
       space: fc.constantFrom(" " as const, "+" as const),
+      ending: fc.constantFrom(...ENDINGS),
       cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
     }),
     runs: 300,
     fixedSeeds: [1],
-    states: ["every byte", "keeps `%`", "small letters", "spaces as `+`", "a number in two chunks"],
+    states: [
+      "every byte",
+      "keeps `%`",
+      "small letters",
+      "spaces as `+`",
+      "a number in two chunks",
+      "ends like an unfinished number",
+    ],
     constructed: [
       {
         name: "every byte is a number, in small letters",
@@ -481,6 +501,7 @@ oracleProperty<Numbers, string>({
           keepsPercent: false,
           small: true,
           space: " ",
+          ending: " done\n",
           cuts: [],
         }),
       },
@@ -493,9 +514,23 @@ oracleProperty<Numbers, string>({
           keepsPercent: true,
           small: false,
           space: " ",
+          ending: " done\n",
           cuts: [],
         }),
       },
+      ...[8, 9].map((secret) => ({
+        name: `a password that ends in \`${SECRETS[secret]?.slice(8)}\`, and nothing after it`,
+        enters: ["ends like an unfinished number"],
+        build: (): Numbers => ({
+          secret,
+          numbers: [true],
+          keepsPercent: true,
+          small: false,
+          space: " ",
+          ending: "",
+          cuts: [],
+        }),
+      })),
       {
         name: "a form with spaces",
         enters: ["spaces as `+`"],
@@ -505,6 +540,7 @@ oracleProperty<Numbers, string>({
           keepsPercent: false,
           small: false,
           space: "+",
+          ending: " done\n",
           cuts: [],
         }),
       },
@@ -518,13 +554,14 @@ oracleProperty<Numbers, string>({
           keepsPercent: false,
           small: false,
           space: " ",
+          ending: " done\n",
           cuts: [5, 4, 3],
         }),
       },
     ],
   },
   reached: (plan) => {
-    const { secret, numbers, keepsPercent, small, space, cuts } = plan;
+    const { secret, numbers, keepsPercent, small, space, ending, cuts } = plan;
     const text = written(plan);
     return [
       ...(numbers.every(Boolean) && !keepsPercent ? ["every byte"] : []),
@@ -536,13 +573,14 @@ oracleProperty<Numbers, string>({
         .some((chunk) => /%.?$/u.test(chunk))
         ? ["a number in two chunks"]
         : []),
+      ...(/%.?$/u.test(`${text}${ending}`) ? ["ends like an unfinished number"] : []),
     ];
   },
-  model: () => "key=*** done\n",
+  model: ({ ending }) => `key=***${ending}`,
   driver: (plan, observe) => {
     attempt(observe, () => {
       const masker = makeMasker([SECRETS[plan.secret] ?? ""]);
-      const text = Buffer.from(`key=${written(plan)} done\n`).toString("latin1");
+      const text = Buffer.from(`key=${written(plan)}${plan.ending}`).toString("latin1");
       const parts = [
         ...chunksOf({ values: [], text, cuts: plan.cuts }).map((chunk) =>
           masker.push(Buffer.from(chunk, "latin1")),

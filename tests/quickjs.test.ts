@@ -292,6 +292,23 @@ test("arguments that grow when the server reads them are too large as well", asy
   });
 });
 
+test("the limits of the output count bytes", async () => {
+  const text = (characters: number) => `"界".repeat(${characters})`;
+  // Two quotes and three bytes for each character.
+  expect(await run(`return ${text(3332)};`)).toMatchObject({ type: "completed" });
+  expect(await run(`return ${text(3333)};`)).toMatchObject({
+    type: "failed",
+    error: "The result has 10001 bytes, and the limit is 10000. Return less.",
+  });
+  expect(await run(`console.log(${text(3333)}); console.log(${text(3334)});`)).toMatchObject({
+    logs: ["界".repeat(3333), "(more output was cut)"],
+  });
+  expect(await run(`throw ${text(5000)};`)).toMatchObject({
+    type: "failed",
+    error: "界".repeat(3333),
+  });
+});
+
 test("empty lines count as output", async () => {
   const result = await run(`for (let i = 0; i < 20000; i += 1) console.log("");`);
   expect(result.logs).toHaveLength(10_001);
