@@ -153,6 +153,18 @@ describe("data at rest", () => {
     expect(await verify()).toMatchObject({ valid: false });
   });
 
+  it("records text that the database cannot store in the form that it stores", async () => {
+    const visitor = await startApp();
+    const agent = await visitor.createAgent([], "bot \ud800");
+    const denied = await agent.call("POST", "/tools/x/a%00b", { arguments: {} });
+    expect(denied.status).toBe(403);
+    const log = await visitor.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+    expect(log.body).toMatchObject([{ action: "tool.call", outcome: "denied" }]);
+    const verified = await visitor.owner("GET", "/api/v1/audit/verify");
+    expect(verified.body).toMatchObject({ valid: true, brokenAt: null });
+    await visitor.close();
+  });
+
   it("refuses a ciphertext that was copied to another secret", async () => {
     await app.owner("POST", "/api/v1/secrets", { name: "OTHER", value: "other-value-2" });
     const rows = await database.query("select key, value from al_secret_value");

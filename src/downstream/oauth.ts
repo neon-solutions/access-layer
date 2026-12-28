@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 import { InvalidRequest, NotFound, type Unavailable, UpstreamError } from "../api/errors.ts";
 import { Settings } from "../config.ts";
 import { hash, Keyring, randomToken } from "../core/keyring.ts";
-import { redactValues } from "../core/references.ts";
+import { redactor } from "../core/references.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Secrets } from "../services/secrets.ts";
 import { SecretValues, serverTokensKey } from "../services/secret-values.ts";
@@ -171,12 +171,12 @@ export class ServerOAuth extends Context.Service<
         const error = yield* decodeJson(TokenError, response.body).pipe(Effect.option);
         const reason =
           error._tag === "Some"
-            ? redactValues(error.value.error_description ?? error.value.error, [
+            ? redactor([
                 ...["refresh_token", "code", "code_verifier"].flatMap(
                   (name) => input.params[name] ?? [],
                 ),
                 ...(input.clientSecret === undefined ? [] : [input.clientSecret]),
-              ])
+              ])(error.value.error_description ?? error.value.error)
             : `status ${response.status}`;
         if (error._tag === "Some" && error.value.error === "invalid_grant") {
           return yield* new SignInRequired({ message: `${host} ended the sign-in: ${reason}` });

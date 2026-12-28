@@ -140,7 +140,8 @@ export const serve = Effect.fn("cli.serve")(function* ({
     const { needsSetup } = yield* Auth;
     if (yield* needsSetup) yield* Console.log(`Set it up: ${yield* setupLink(options)}`);
     return yield* Effect.never;
-  }).pipe(Effect.provide(servicesLayer(options)));
+    // The server finishes its requests before the database closes.
+  }).pipe(Effect.scoped, Effect.provide(servicesLayer(options)));
   return yield* Effect.andThen(lock, start).pipe(Effect.scoped, Effect.mapError(fail));
 });
 

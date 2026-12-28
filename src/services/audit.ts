@@ -138,9 +138,9 @@ export class Audit extends Context.Service<
           at: at.toISOString(),
           actorType: input.actor.type,
           actorId: input.actor.id,
-          actorName: input.actor.name,
+          actorName: storable(input.actor.name),
           action: input.action,
-          target: input.target,
+          target: storable(input.target),
           outcome: input.outcome ?? "ok",
           detail,
         };

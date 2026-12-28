@@ -34,9 +34,14 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
       secrets.get(secretPath(project ?? DEFAULT_PROJECT, name)) ?? reference,
   );
 
-/** Replaces every occurrence of the given values, longest first. */
-export const redactValues = (text: string, values: ReadonlyArray<string>) =>
-  values
+/** A function that replaces every occurrence of the given values, longest first. */
+export const redactor = (values: ReadonlyArray<string>) => {
+  const known = [...new Set(values)]
     .filter((value) => value.length >= 6)
-    .toSorted((a, b) => b.length - a.length)
-    .reduce((result, value) => result.replaceAll(value, "[redacted]"), text);
+    .toSorted((a, b) => b.length - a.length);
+  return (text: string) =>
+    known.reduce(
+      (result, value) => (result.includes(value) ? result.replaceAll(value, "[redacted]") : result),
+      text,
+    );
+};

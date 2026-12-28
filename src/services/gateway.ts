@@ -21,7 +21,7 @@ import {
   toolCapability,
 } from "../core/capability.ts";
 import { canonicalJson, mapStrings, truncate } from "../core/json.ts";
-import { redactValues, secretPath } from "../core/references.ts";
+import { redactor, secretPath } from "../core/references.ts";
 import { Connections, type ToolFailed } from "../downstream/connections.ts";
 import type { ServerRow, StoredTool } from "../downstream/server-row.ts";
 import { agentActor, type AgentIdentity } from "./agents.ts";
@@ -255,8 +255,7 @@ export class Gateway extends Context.Service<
           return yield* new UpstreamError({ message: `There is no tool ${capability} right now` });
         }
         const { server, tool } = found;
-        const seen = yield* secrets.seenBy({ organizationId, agentId: agent.agentId });
-        const redact = (text: string) => redactValues(text, seen);
+        const redact = redactor(yield* secrets.seenBy({ organizationId, agentId: agent.agentId }));
         // The entry comes first, so that a crash can't hide a call that happened.
         const entry = {
           organizationId: agent.organizationId,

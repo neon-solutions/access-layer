@@ -24,7 +24,11 @@ export const NewOrganization = ({ email }: { readonly email: string }) => {
     onSuccess: () => window.location.assign("/sign-in"),
   });
   const leave = (
-    <Button variant="ghost" className="self-start" onClick={() => signOut.mutate()}>
+    <Button
+      variant={status.signups === "open" ? "ghost" : "outline"}
+      className="self-start"
+      onClick={() => signOut.mutate()}
+    >
       Sign out
     </Button>
   );

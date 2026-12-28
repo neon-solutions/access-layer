@@ -56,7 +56,7 @@ export const lockDirectory = Effect.fn("cli.lock_directory")(function* (director
           const pid = Number(yield* fs.readFileString(file));
           if (isRunning(pid)) {
             return yield* new CliFailure({
-              message: `Another access-layer (process ${pid}) uses ${directory}. Stop it first.`,
+              message: `Another access-layer (process ${pid}) uses ${directory}. Stop it first. If that process is another program, delete ${file}.`,
             });
           }
           yield* fs.remove(file, { force: true });

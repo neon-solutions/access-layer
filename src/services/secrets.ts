@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer } from "effect";
+import { Cache, Clock, Context, Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import {
@@ -18,6 +18,12 @@ import {
 import { isoDate, isoDateOrNull, jsonb, newId, orUnavailable } from "../db/helpers.ts";
 import { type Actor, Audit } from "./audit.ts";
 import { secretKey, SecretValues } from "./secret-values.ts";
+
+interface KnownValue {
+  readonly organizationId: string;
+  readonly id: string;
+  readonly version: number;
+}
 
 interface SecretRow {
   readonly id: string;
@@ -127,6 +133,15 @@ export class Secrets extends Context.Service<
     const sql = yield* SqlClient.SqlClient;
     const audit = yield* Audit;
     const store = yield* SecretValues;
+
+    /** For `seenBy`, which every tool call needs. A new value has a new version. */
+    const known = yield* Cache.makeWith(
+      ({ organizationId, id }: KnownValue) => store.get({ organizationId, key: secretKey(id) }),
+      {
+        capacity: 1_000,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? "5 minutes" : "0 millis"),
+      },
+    );
 
     const usage = Effect.fn("secrets.usage")(function* (organizationId: string) {
       const servers = yield* sql<{
@@ -345,11 +360,13 @@ export class Secrets extends Context.Service<
           values (${agentId}, ${secretId}) on conflict do nothing`;
       }, orUnavailable("Reading the secret")),
       seenBy: Effect.fn("secrets.seen_by")(function* ({ organizationId, agentId }) {
-        const rows = yield* sql<{ secret_id: string }>`select secret_id from al_agent_secret
-          where agent_id = ${agentId}`.pipe(orUnavailable("Reading the secrets"));
+        const rows = yield* sql<{ id: string; version: number }>`
+          select secret.id, secret.version from al_agent_secret seen
+            join al_secret secret on secret.id = seen.secret_id
+          where seen.agent_id = ${agentId}`.pipe(orUnavailable("Reading the secrets"));
         const values = yield* Effect.forEach(
           rows,
-          (row) => store.get({ organizationId, key: secretKey(row.secret_id) }),
+          ({ id, version }) => Cache.get(known, { organizationId, id, version }),
           { concurrency: 8 },
         );
         return values.flatMap((value) => value ?? []);
@@ -411,7 +428,8 @@ export class Secrets extends Context.Service<
         );
         // After the commit, because a rollback does not bring back a value from another store.
         yield* store.remove({ organizationId: input.organizationId, key: secretKey(row.id) });
-      }),
+        // A caller that goes away must not leave the value behind.
+      }, Effect.uninterruptible),
     });
   });
 

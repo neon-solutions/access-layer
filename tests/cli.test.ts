@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { browser, type Browser, OWNER } from "./support/app.ts";
+import { agentClient, browser, type Browser, OWNER } from "./support/app.ts";
 
 const MAIN = join(import.meta.dirname, "../src/cli/main.ts");
 
@@ -120,6 +120,27 @@ describe("access-layer serve", () => {
       );
     });
     expect(status).toBe(421);
+  });
+
+  it("answers the running requests before it stops", async () => {
+    const other = await freePort();
+    const address = `http://localhost:${other}`;
+    const env = { PORT: String(other), ACCESS_LAYER_DATA_DIR: join(home, "stopping") };
+    const server = start(["serve"], { env });
+    await server.seen(/Set it up/u);
+    const admin = browser(fetch, address);
+    await admin("POST", "/api/v1/setup", OWNER);
+    const agent = await admin("POST", "/api/v1/agents", { name: "Careful" });
+    const path = `/api/v1/agents/${agent.body.id}`;
+    const grant = { capability: "secrets.read.default.KEY", approval: "required" };
+    await admin("POST", `${path}/grants`, grant);
+    const token = await admin("POST", `${path}/tokens`, { name: "t" });
+    const call = agentClient(fetch, token.body.token, address);
+    const asking = call("GET", "/secrets/default/KEY?waitSeconds=2");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    server.child.kill("SIGTERM");
+    expect((await asking).body._tag).toBe("ApprovalPending");
+    expect((await server.done).code).not.toBe(1);
   });
 });
 

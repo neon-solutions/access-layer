@@ -7,7 +7,7 @@ import { type Unavailable, UpstreamError } from "../api/errors.ts";
 import { VERSION } from "../version.ts";
 import { mapStrings } from "../core/json.ts";
 import { sha256 } from "../core/keyring.ts";
-import { fillReferences, redactValues, secretReferences } from "../core/references.ts";
+import { fillReferences, redactor, secretReferences } from "../core/references.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Secrets } from "../services/secrets.ts";
 import { describeNetworkError, DownstreamHttp } from "./http.ts";
@@ -190,9 +190,8 @@ export class Connections extends Context.Service<
       sensitive: ReadonlyArray<string>,
     ): ToolFailed | SignInRequired | UpstreamError => {
       const { reason } = error;
-      const message = redactValues(
+      const message = redactor(sensitive)(
         reason._tag === "TransportError" ? describeNetworkError(reason) : reason.message,
-        sensitive,
       );
       if (reason._tag === "InputRequiredError") {
         return new ToolFailed({
@@ -257,7 +256,7 @@ export class Connections extends Context.Service<
           ),
           Effect.catchTag("McpClientError", (error) => Effect.fail(explain(server, error, sent))),
         );
-        return { result, redact: (text: string) => redactValues(text, sent) };
+        return { result, redact: redactor(sent) };
       });
     };
 

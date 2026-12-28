@@ -106,22 +106,24 @@ describe("credentials", () => {
   });
 
   it("do not reach the audit log in the arguments of a call", async () => {
-    const value = "sk-secret-that-an-agent-read";
-    await app.owner("POST", "/api/v1/secrets", { name: "SEEN", value });
+    await app.owner("POST", "/api/v1/secrets", { name: "SEEN", value: "sk-first-value" });
     const agent = await app.createAgent([
       { capability: "secrets.read.default.SEEN" },
       { capability: "tools.tracker.create_issue" },
     ]);
-    await agent.call("GET", "/secrets/default/SEEN");
-    const args = { repo: "a/b", title: `Leaked ${value}` };
-    const call = await agent.call("POST", "/tools/tracker/create_issue", { arguments: args });
-    expect(call.status).toBe(200);
-    const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
-    const entry = log.body.find(({ action }: { action: string }) => action === "tool.call");
-    expect(JSON.parse(entry.detail.arguments)).toEqual({
-      repo: "a/b",
-      title: "Leaked [redacted]",
-    });
+    const leak = async () => {
+      const { value } = (await agent.call("GET", "/secrets/default/SEEN")).body;
+      const args = { repo: "a/b", title: `Leaked ${value}` };
+      const call = await agent.call("POST", "/tools/tracker/create_issue", { arguments: args });
+      expect(call.status).toBe(200);
+      const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+      const entry = log.body.find(({ action }: { action: string }) => action === "tool.call");
+      return JSON.parse(entry.detail.arguments);
+    };
+    const redacted = { repo: "a/b", title: "Leaked [redacted]" };
+    expect(await leak()).toEqual(redacted);
+    await app.owner("PATCH", "/api/v1/secrets/default/SEEN", { value: "sk-second-value" });
+    expect(await leak()).toEqual(redacted);
   });
 });
 
