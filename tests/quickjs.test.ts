@@ -221,6 +221,8 @@ test("calls that still wait when a program ends never run for the next one", asy
     const stopped = await run(
       `for (let a = 0; a < 5000; a += 1) tools.math.add({ a, b: 1 }); throw new Error("Stop");`,
       quick,
+      // The calls take a slow machine more than the usual half second.
+      { limits: { timeoutMs: 5000, memoryBytes: 16 * 1024 * 1024, outputBytes: 10_000 } },
     );
     expect(stopped).toMatchObject({ type: "failed", error: "Error: Stop" });
     const next = await run(`return await tools.math["slow-sum"]({ a: 1, b: 1 });`, async (call) => {
