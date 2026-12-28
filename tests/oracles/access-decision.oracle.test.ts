@@ -30,7 +30,7 @@ The model never sees a capability as text. A grant is a kind, a group and a name
 ones can be missing.
 */
 import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import {
   decide,

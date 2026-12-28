@@ -32,7 +32,7 @@ The laws:
 The secrets are made of few different letters, so that they overlap all the time.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { mapStrings } from "../../src/core/json.ts";
 import {

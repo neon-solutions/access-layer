@@ -29,7 +29,7 @@ The values are made of two letters, so that one starts inside another one all th
 */
 import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
 import { Effect, Stream } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { makeMasker, maskStream } from "../../src/cli/mask.ts";
 import { inJsonWith, JSON_WRITERS } from "./json-text.ts";

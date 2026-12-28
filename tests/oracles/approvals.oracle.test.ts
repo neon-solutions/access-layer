@@ -32,7 +32,7 @@ The model keeps the requests as a list, and asks for each call which of them are
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Clock, Effect, Exit, Fiber, Predicate } from "effect";
 import { TestClock } from "effect/testing";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll } from "vitest";
 
 import type { Approval } from "../../src/api/schema.ts";

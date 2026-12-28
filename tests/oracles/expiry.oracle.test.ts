@@ -29,7 +29,7 @@ The model has its own calendar. It counts days from 1970 with the rules for leap
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Effect, Exit } from "effect";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { parseExpiry, parseMinutes } from "../../src/cli/expiry.ts";
 import { parseInstant } from "../../src/core/time.ts";

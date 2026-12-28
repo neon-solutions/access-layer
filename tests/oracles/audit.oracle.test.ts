@@ -28,7 +28,7 @@ import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Clock, Data, Effect, Fiber } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll } from "vitest";
 
 import type { AuditEvent } from "../../src/adapters/contracts.ts";

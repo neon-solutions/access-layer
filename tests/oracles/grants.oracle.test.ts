@@ -33,7 +33,7 @@ The model is a list of events. It has no statuses, and it asks for each grant wh
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Clock, Effect, Predicate } from "effect";
 import { TestClock } from "effect/testing";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll } from "vitest";
 
 import type { AccessRequest, AuditEntry, Constraints, Grant } from "../../src/api/schema.ts";

@@ -45,7 +45,7 @@ TypeScript warns about them. `not`, `if`, `patternProperties`, `$anchor` and ref
 documents are not generated; they print as wider types.
 */
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { differs, type Observation, oracleProperty, pass, violation } from "@tanstack/oracles";
 import ts from "typescript";
 

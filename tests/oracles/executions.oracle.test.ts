@@ -31,7 +31,7 @@ shows its path, so the check compares only what the server got with what the pro
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Effect, Fiber, Result } from "effect";
 import { TestClock } from "effect/testing";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll } from "vitest";
 
 import type { CodeRuntime } from "../../src/adapters/contracts.ts";

@@ -22,7 +22,7 @@ The laws:
 The model has the ranges as numbers from the IANA registries, and it never parses an address.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 import { isInternalAddress } from "../../src/downstream/network.ts";
 import { attempt, byCheckpoint } from "./support.ts";
