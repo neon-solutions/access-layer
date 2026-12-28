@@ -9,6 +9,7 @@ import {
   UpstreamError,
 } from "../api/errors.ts";
 import type { CreateServer, McpServer, UpdateServer } from "../api/schema.ts";
+import { truncate } from "../core/json.ts";
 import { secretPath, secretReferences } from "../core/references.ts";
 import { jsonb, newId, orUnavailable } from "../db/helpers.ts";
 import { Connections } from "../downstream/connections.ts";
@@ -35,6 +36,9 @@ const CHECKS_AT_ONCE = 4; // The scheduled ones use half, so that people do not 
 const CHECK_TIMEOUT = "30 seconds";
 const MAX_TOOL_CHARACTERS = 100_000;
 const MAX_CHARACTERS_OF_ALL_TOOLS = 2_000_000;
+
+/** The server or its sign-in service can choose the text of an error. */
+const statusMessage = (text: string) => truncate(text, 1000);
 
 /** The downstream MCP servers of an organization. */
 export class Servers extends Context.Service<
@@ -182,8 +186,9 @@ export class Servers extends Context.Service<
           Effect.map((found) => ({ status: "connected" as const, message: null, ...found })),
           Effect.catchTags({
             SignInRequired: ({ message }) =>
-              Effect.succeed({ status: "needs_auth" as const, message }),
-            UpstreamError: ({ message }) => Effect.succeed({ status: "error" as const, message }),
+              Effect.succeed({ status: "needs_auth" as const, message: statusMessage(message) }),
+            UpstreamError: ({ message }) =>
+              Effect.succeed({ status: "error" as const, message: statusMessage(message) }),
           }),
         );
         const now = new Date(yield* Clock.currentTimeMillis);
@@ -375,7 +380,7 @@ export class Servers extends Context.Service<
         return toServer(yield* find(target));
       }),
       markNeedsAuth: Effect.fn("servers.mark_needs_auth")(function* ({ id, message }) {
-        yield* sql`update al_server set status = 'needs_auth', status_message = ${message}
+        yield* sql`update al_server set status = 'needs_auth', status_message = ${statusMessage(message)}
           where id = ${id}`;
       }, orUnavailable("Saving the server")),
       checkAll: Effect.fn("servers.check_all")(function* ({ before }) {

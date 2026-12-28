@@ -34,7 +34,29 @@ Some services do not name themselves in that answer. A hostile server can then s
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. At most 8 programs of an agent and 16 of an organization run at the same time on one server, and the next one gets an error. A program counts until its last call ended. A program has at most 50 calls with 2 million characters of arguments open, and its other calls wait. The arguments of all open calls of an organization can have 16 million characters, and no request and no answer of an MCP server can be larger than 2 MB. A tool can be described with 100,000 characters, and all tools of an organization with 2 million. A call that a person has to approve can have 50,000 characters of arguments. Names, notes, reasons, headers and limits for arguments have a maximum length too, and a request to `/api/auth` can have 64 KB. These limits protect the memory of the server. An agent with many large calls can still slow it down for everybody until somebody removes the agent. Set `ACCESS_LAYER_SIGNUPS=open` only when you trust everybody who can reach the server with that. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+
+## Limits
+
+These limits protect the memory of the server:
+
+| What                                                   | Limit                                      |
+| ------------------------------------------------------ | ------------------------------------------ |
+| A request, or an answer of an MCP server               | 2 MB                                       |
+| A request to `/api/auth`                               | 64 KB                                      |
+| Programs at the same time on one server                | 8 for an agent, 16 for an organization     |
+| Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
+| Arguments of all open calls of an organization         | 16 million characters                      |
+| Arguments of a call that a person has to approve       | 50,000 characters                          |
+| Description of a tool                                  | 100,000 characters                         |
+| Descriptions of all tools of an organization           | 2 million characters                       |
+| Name of a project, server or agent                     | 80 characters                              |
+| Capability                                             | 300 characters                             |
+| Reason                                                 | 1,000 characters                           |
+| Note                                                   | 4,000 characters                           |
+| All headers of an MCP server, or all limits of a grant | 10,000 characters                          |
+
+A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. Set `ACCESS_LAYER_SIGNUPS=open` only when you trust everybody who can reach the server with that.
 
 ## Requests to MCP servers
 

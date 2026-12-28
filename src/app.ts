@@ -6,6 +6,7 @@ import type { BetterAuthOptions } from "better-auth";
 import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
 import type { Storage } from "./adapters/storage.ts";
 import { AccessLayerApi } from "./api/api.ts";
+import { MAX_CAPABILITY } from "./api/schema.ts";
 import { Auth } from "./auth/service.ts";
 import { Features, Settings } from "./config.ts";
 import { authSecret, Keyring, setupTokenFor } from "./core/keyring.ts";
@@ -117,6 +118,9 @@ const apiLayer = HttpApiBuilder.layer(AccessLayerApi, { openapiPath: "/api/v1/op
   ]),
   Layer.provide(middlewareLayer),
 );
+
+/** The router allows 100 characters for a part of a path, and names of secrets and tools can be longer. */
+export const routerConfig = { maxParamLength: MAX_CAPABILITY };
 
 export const httpLayer = (ui: Ui | undefined) =>
   Layer.mergeAll(apiLayer, mcpLayer, routesLayer(ui), bodyLimit).pipe(

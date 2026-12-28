@@ -115,8 +115,32 @@ describe("a server on the internet", () => {
     const refused = await guarded.call("POST", remove, large);
     expect(refused.status).toBe(403);
     expect(refused.body.message).toContain("nobody can read arguments");
+    const { body } = await app.owner("GET", "/api/v1/audit?outcome=denied");
+    expect(body).toMatchObject([
+      { action: "tool.call", target: "tools.tracker.delete_repo", detail: { characters: 1900011 } },
+    ]);
     await app.close();
     await tracker.close();
+  });
+
+  it("keeps the error of a server short", async () => {
+    const app = await startApp();
+    const server = await listen(async (request) => {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id } = await request.json();
+      const error = { code: -32000, message: "x".repeat(1_900_000) };
+      return Response.json({ jsonrpc: "2.0", id, error });
+    });
+    const input = { slug: "loud", name: "Loud", url: `${server.url}/mcp`, auth: "none" };
+    const added = await app.owner("POST", "/api/v1/servers", input);
+    expect(added.body.status).toBe("error");
+    expect(added.body.statusMessage).toContain("more characters");
+
+    const log = await app.owner("GET", "/api/v1/audit");
+    expect(JSON.stringify(log.body).length).toBeLessThan(20_000);
+    expect((await app.owner("GET", "/api/v1/audit/verify")).body.valid).toBe(true);
+    await app.close();
+    await server.close();
   });
 
   it("limits the tool lists of the servers of an organization", async () => {

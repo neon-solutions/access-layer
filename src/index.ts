@@ -6,7 +6,7 @@ import type { BetterAuthOptions } from "better-auth";
 import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
 import { quickJsRuntime } from "./adapters/quickjs.ts";
 import type { Storage } from "./adapters/storage.ts";
-import { httpLayer, isLocal, type ResolvedOptions, servicesLayer } from "./app.ts";
+import { httpLayer, isLocal, type ResolvedOptions, routerConfig, servicesLayer } from "./app.ts";
 import { Auth } from "./auth/service.ts";
 import { runMigrations } from "./db/migrations.ts";
 import { Maintenance, type MaintenanceReport } from "./services/maintenance.ts";
@@ -132,6 +132,7 @@ export const createAccessLayer = (options: AccessLayerOptions): AccessLayer => {
   const web = HttpRouter.toWebHandler(httpLayer(resolved.ui).pipe(Layer.provide(services)), {
     memoMap,
     disableLogger: true,
+    routerConfig,
   });
   return {
     fetch: (request) => web.handler(request),

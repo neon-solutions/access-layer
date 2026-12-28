@@ -32,6 +32,8 @@ export const SecretPath = Schema.String.check(
   }),
 );
 
+export const MAX_CAPABILITY = 300;
+
 /**
  * `secrets.read.<project>.<NAME>`, `secrets.write.<project>.<NAME>` or `tools.<server>.<tool>`.
  * The last segment may be `*`, and `secrets.read.*` covers every project.
@@ -44,7 +46,7 @@ export const Capability = Schema.String.check(
         "Expected secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
     },
   ),
-  Schema.isMaxLength(300),
+  Schema.isMaxLength(MAX_CAPABILITY),
 );
 
 const Primitive = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);

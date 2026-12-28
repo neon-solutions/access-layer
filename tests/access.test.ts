@@ -58,6 +58,13 @@ describe("secrets for agents", () => {
     expect((await all.call("GET", "/secrets/default/OPENAI_KEY")).status).toBe(200);
   });
 
+  it("lets an agent read a secret with the longest name", async () => {
+    const name = "A".repeat(128);
+    await app.owner("POST", "/api/v1/secrets", { project: "default", name, value: "long" });
+    const agent = await app.createAgent([{ capability: `secrets.read.default.${name}` }]);
+    expect((await agent.call("GET", `/secrets/default/${name}`)).body.value).toBe("long");
+  });
+
   it("lets an agent add a secret with its details when it may write", async () => {
     const agent = await app.createAgent([{ capability: "secrets.write.billing.*" }]);
     const written = await agent.call("PUT", "/secrets/billing/PADDLE_KEY", {

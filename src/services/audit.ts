@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql";
 
 import type { AuditEntry } from "../api/schema.ts";
 import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
-import { canonicalJson, mapStrings } from "../core/json.ts";
+import { canonicalJson, mapStrings, truncate } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
 import { jsonb, orUnavailable } from "../db/helpers.ts";
 import { Unavailable } from "../api/errors.ts";
@@ -84,8 +84,12 @@ const VERIFY_PAGE = 1000;
 /** Entries of one organization wait for each other. Waiting ones must not take every connection. */
 const CONCURRENT_WRITES = 3;
 
+/** People read many entries at once, and other servers and agents choose some of these texts. */
+const MAX_TEXT = 5000;
+
 /** Postgres stores neither NUL nor half of a surrogate pair. */
-const storable = (text: string) => text.toWellFormed().replaceAll("\u0000", "\uFFFD");
+const storable = (text: string) =>
+  truncate(text, MAX_TEXT).toWellFormed().replaceAll("\u0000", "\uFFFD");
 
 /** The entries of an open transaction. The sinks get them after the commit. */
 const Uncommitted = Context.Reference<Array<AuditEvent> | undefined>(

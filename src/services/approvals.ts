@@ -135,6 +135,14 @@ export class Approvals extends Context.Service<
         const at = new Date(now);
         const text = JSON.stringify(call.arguments);
         if (text.length > READABLE_CHARACTERS) {
+          yield* audit.record({
+            organizationId: agent.organizationId,
+            actor: agentActor(agent),
+            action: "tool.call",
+            target: capability,
+            outcome: "denied",
+            detail: { characters: text.length },
+          });
           return yield* new Forbidden({
             message: `A person has to approve this call, and nobody can read arguments of ${text.length} characters. Send at most ${READABLE_CHARACTERS}.`,
           });

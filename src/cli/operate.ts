@@ -18,7 +18,7 @@ import { SqlClient } from "effect/sql";
 import { pglite } from "../adapters/pglite.ts";
 import { postgres } from "../adapters/postgres.ts";
 import type { Storage } from "../adapters/storage.ts";
-import { httpLayer, isLocal, type ResolvedOptions, servicesLayer } from "../app.ts";
+import { httpLayer, isLocal, type ResolvedOptions, routerConfig, servicesLayer } from "../app.ts";
 import { Auth } from "../auth/service.ts";
 import { randomToken, setupTokenFor } from "../core/keyring.ts";
 import { optionsFromEnv } from "../env.ts";
@@ -134,6 +134,7 @@ export const serve = Effect.fn("cli.serve")(function* ({
     Config.withDefault(false),
   );
   const server = HttpRouter.serve(httpLayer(options.ui), {
+    routerConfig,
     disableLogger: true,
     disableListenLog: true,
     middleware: guard({ local, trustProxy }),
