@@ -170,6 +170,46 @@ test("calls wait when a program starts too many at once", async () => {
   expect(started).toBeLessThanOrEqual(50);
 });
 
+test("calls with large arguments wait too, and one that is too large fails", async () => {
+  let open = 0;
+  let most = 0;
+  const result = await run(
+    `const s = "x".repeat(3_000_000);
+     await Promise.all(Array.from({ length: 4 }, (_, a) => tools.math.add({ a, b: 1, s })));
+     return await tools.math.add({ s: s + s + s }).catch((error) => error.message);`,
+    async (call) => {
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      open -= 1;
+      return add(call);
+    },
+    { limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 } },
+  );
+  expect(result).toMatchObject({
+    type: "completed",
+    value: "The arguments have 9000008 characters, and the limit is 8000000",
+  });
+  expect(most).toBe(2);
+});
+
+test("a program that does not wait for its calls hears that some were not sent", async () => {
+  const started = new Array<unknown>();
+  const result = await run(
+    `Array.from({ length: 120 }).forEach(async (_, a) => { await tools.math.add({ a, b: 1 }); });
+     return "sent";`,
+    async (call) => {
+      started.push(call);
+      return add(call);
+    },
+  );
+  expect(started).toHaveLength(50);
+  expect(result).toMatchObject({
+    type: "failed",
+    error: "The program ended before 70 of its tool calls were sent. Await every call.",
+  });
+});
+
 test("calls that still wait when a program ends never run for the next one", async () => {
   const quick: CodeRun["callTool"] = async (call) => {
     await new Promise((resolve) => setTimeout(resolve, 2));

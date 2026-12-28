@@ -6,7 +6,7 @@ import { workerSource } from "./quickjs-worker-source.ts";
 import type { FromWorker, ToWorker } from "./quickjs-worker.ts";
 
 /** Threads that stay ready for the next program. */
-const IDLE_WORKERS = 4;
+const IDLE_WORKERS = 8;
 /** What a program gets to end by itself, before its thread is ended. */
 const GRACE_MS = 500;
 
@@ -16,7 +16,11 @@ const startWorker = () =>
       ? new URL("./quickjs-worker.ts", import.meta.url)
       : new URL(`data:text/javascript;base64,${workerSource}`),
     // A program that got out of QuickJS would find no settings of the server here.
-    { env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 128 } },
+    {
+      env: {},
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 4 },
+    },
   );
 
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -50,7 +54,7 @@ const runOn = (worker: Worker, run: CodeRun) =>
     };
 
     worker.on("message", (message: FromWorker) => {
-      if (message.type === "done") return finish(message.result, true);
+      if (message.type === "done") return finish(message.result, message.reusable);
       if (message.type === "call") return void answer(message);
       clearTimeout(deadline);
       if (message.leftMs === undefined) return;

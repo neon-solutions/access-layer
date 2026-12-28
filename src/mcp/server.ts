@@ -1,6 +1,12 @@
 import { Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
-import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  HttpEffect,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerRespondable,
+  HttpServerResponse,
+} from "effect/http";
 
 import { CurrentAgent } from "../api/middleware.ts";
 import { Auth } from "../auth/service.ts";
@@ -95,10 +101,8 @@ const signIn = HttpRouter.middleware<{ provides: CurrentAgent }>()(
             Effect.succeed(
               HttpServerResponse.jsonUnsafe({ error: "unavailable", message }, { status: 503 }),
             ),
-          HttpServerError: () =>
-            Effect.succeed(
-              HttpServerResponse.jsonUnsafe({ error: "bad_request" }, { status: 400 }),
-            ),
+          // The answer of the error itself, such as 413 for a body that is too large.
+          HttpServerError: HttpServerRespondable.toResponse,
         }),
       );
   }),

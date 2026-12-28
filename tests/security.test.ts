@@ -55,6 +55,24 @@ describe("requests to servers that a user configured", () => {
 });
 
 describe("a server on the internet", () => {
+  it("reads no more than 10 MB of a body, also before it knows who sent it", async () => {
+    const app = await startApp();
+    const { token } = await app.createAgent([]);
+    const visitor = browser(app.fetch);
+    const large = { email: "ada@example.com", password: "x".repeat(10_000_001) };
+    expect((await visitor("POST", "/api/v1/setup", large)).status).toBe(413);
+    expect((await visitor("POST", "/api/auth/sign-in/email", large)).status).toBe(413);
+    const mcp = await app.fetch(
+      new Request("http://localhost:4100/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(large),
+      }),
+    );
+    expect(mcp.status).toBe(413);
+    await app.close();
+  });
+
   it("lets only its operator create the first owner", async () => {
     const baseUrl = "https://access.example.com";
     const { storage } = await emptyDatabase();

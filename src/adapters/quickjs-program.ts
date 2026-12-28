@@ -82,8 +82,13 @@ const describeError = (value: unknown): string => {
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
-/** Runs one program in a new QuickJS runtime with its own memory limit. */
-export const runProgram = async (run: Program): Promise<CodeResult> => {
+/**
+ * Runs one program in a new QuickJS runtime with its own memory limit. `intact` is false when
+ * QuickJS broke during the cleanup, which happens after programs that needed a lot of memory.
+ */
+export const runProgram = async (
+  run: Program,
+): Promise<{ readonly result: CodeResult; readonly intact: boolean }> => {
   const quickjs = await loadModule();
   const runtime = quickjs.newRuntime();
   const logs: Array<string> = [];
@@ -150,7 +155,7 @@ export const runProgram = async (run: Program): Promise<CodeResult> => {
   };
 
   const handles: Array<QuickJSHandle> = [];
-  try {
+  const compute = async (): Promise<CodeResult> => {
     const callHandle = context.newFunction("__callTool", (server, name, args) =>
       callTool(
         context,
@@ -230,10 +235,15 @@ export const runProgram = async (run: Program): Promise<CodeResult> => {
       });
       wake = undefined;
     }
-  } finally {
+  };
+  const result = await compute();
+  try {
     for (const deferred of waiting) if (deferred.alive) deferred.dispose();
     for (const handle of handles) if (handle.alive) handle.dispose();
     context.dispose();
     runtime.dispose();
+    return { result, intact: true };
+  } catch {
+    return { result, intact: false };
   }
 };

@@ -124,6 +124,13 @@ describe("access-layer serve", () => {
     expect(answer.text).toContain("Set ACCESS_LAYER_URL");
   });
 
+  it("refuses a body that would fill its memory", async () => {
+    const large = { email: OWNER.email, password: "x".repeat(10_000_001) };
+    const visitor = browser(fetch, `http://localhost:${port}`);
+    expect((await visitor("POST", "/api/v1/setup", large)).status).toBe(413);
+    expect((await visitor("POST", "/api/auth/sign-in/email", large)).status).toBe(413);
+  });
+
   it("answers the running requests before it stops", async () => {
     const other = await freePort();
     const address = `http://localhost:${other}`;

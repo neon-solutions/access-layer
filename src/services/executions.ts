@@ -10,7 +10,8 @@ import { agentActor, type AgentIdentity } from "./agents.ts";
 import { Audit } from "./audit.ts";
 import { Gateway } from "./gateway.ts";
 
-const COMPUTE_MS = 2_000;
+/** Measured on the clock, so programs that share a slow core need more than they compute. */
+const COMPUTE_MS = 10_000;
 /** Each program has a thread of about 20 MB, also while it waits for a tool or an approval. */
 const PROGRAMS = 32;
 const PROGRAMS_PER_ORGANIZATION = 16;

@@ -18,7 +18,7 @@ import { agentHandlers } from "./http/agent.ts";
 import { agentsHandlers } from "./http/agents.ts";
 import { auditHandlers } from "./http/audit.ts";
 import { middlewareLayer } from "./http/middleware.ts";
-import { routesLayer } from "./http/routes.ts";
+import { bodyLimit, routesLayer } from "./http/routes.ts";
 import { serversHandlers } from "./http/servers.ts";
 import { setupHandlers } from "./http/setup.ts";
 import { vaultHandlers } from "./http/vault.ts";
@@ -119,4 +119,6 @@ const apiLayer = HttpApiBuilder.layer(AccessLayerApi, { openapiPath: "/api/v1/op
 );
 
 export const httpLayer = (ui: Ui | undefined) =>
-  Layer.mergeAll(apiLayer, mcpLayer, routesLayer(ui)).pipe(Layer.provide(HttpServer.layerServices));
+  Layer.mergeAll(apiLayer, mcpLayer, routesLayer(ui), bodyLimit).pipe(
+    Layer.provide(HttpServer.layerServices),
+  );

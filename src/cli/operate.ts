@@ -62,6 +62,7 @@ const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
     return {
       options: yield* read({}, postgres({ url: databaseUrl })),
       lock: Effect.void,
+      isRotating: false,
     };
   }
   const path = yield* Path.Path;
@@ -77,6 +78,8 @@ const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
   return {
     options: yield* read(keys, pglite({ dataDir: path.join(directory, "db") })),
     lock: lockDirectory(directory),
+    /** A rotation of the local key ended in between. */
+    isRotating: "ACCESS_LAYER_PREVIOUS_SECRETS" in keys,
   };
 }, Effect.mapError(fail));
 
@@ -123,7 +126,7 @@ export const serve = Effect.fn("cli.serve")(function* ({
   readonly port: number;
   readonly host: string;
 }) {
-  const { options: loaded, lock } = yield* loadOptions(port);
+  const { options: loaded, lock, isRotating } = yield* loadOptions(port);
   // Other machines can reach the setup page when the server listens for them.
   const options = { ...loaded, exposed: loaded.exposed || !LOOPBACK.has(host) };
   const local = isLocal(options.baseUrl);
@@ -151,6 +154,11 @@ export const serve = Effect.fn("cli.serve")(function* ({
       Effect.catchTag("ServeError", ({ cause }) => Effect.fail(listenFailure(cause, port))),
     );
     yield* Console.log(`access-layer is ready: ${options.baseUrl}`);
+    if (isRotating) {
+      yield* Console.error(
+        "A key rotation has not finished, and nobody can sign in. Stop the server and run access-layer rotate-key again.",
+      );
+    }
     const { needsSetup } = yield* Auth;
     if (yield* needsSetup) yield* Console.log(`Set it up: ${yield* setupLink(options)}`);
     return yield* Effect.never;

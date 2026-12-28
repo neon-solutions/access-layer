@@ -1,5 +1,10 @@
-import { Effect, Layer } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ByteSize, Effect, Layer, Option } from "effect";
+import {
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerRespondable,
+  HttpServerResponse,
+} from "effect/http";
 
 import type { Ui } from "../adapters/contracts.ts";
 import { InvalidRequest } from "../api/errors.ts";
@@ -22,6 +27,29 @@ const unavailable = <E extends { readonly message: string }, R>(
     Effect.succeed(json({ error: "unavailable", message }, { status: 503 })),
   );
 
+/** Sign-in and setup read a body before they know who sent it, so no body may fill the memory. */
+export const bodyLimit = HttpRouter.middleware(
+  (answer) => Effect.provideService(answer, HttpServerRequest.MaxBodySize, ByteSize.megabytes(10)),
+  { global: true },
+);
+
+/** Better Auth reads the body itself, so the limit has to apply before that. */
+const toLimitedRequest = Effect.fn("http.limited_request")(function* (
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const { source, method, headers } = request;
+  const target =
+    source instanceof Request
+      ? source.url
+      : Option.getOrUndefined(HttpServerRequest.toURL(request));
+  if (method === "GET" || method === "HEAD" || target === undefined) {
+    return yield* HttpServerRequest.toWeb(request);
+  }
+  const body = yield* request.arrayBuffer;
+  // A request without a body has to stay one, because an empty text is not JSON.
+  return new Request(target, { method, headers, body: body.byteLength === 0 ? null : body });
+});
+
 /** Better Auth, OAuth discovery, the way back from downstream sign-ins, and maintenance. */
 export const routes = HttpRouter.use(
   Effect.fn(function* (router) {
@@ -37,12 +65,15 @@ export const routes = HttpRouter.use(
       "*",
       "/api/auth/*",
       HttpServerRequest.HttpServerRequest.pipe(
-        Effect.flatMap(HttpServerRequest.toWeb),
+        Effect.flatMap(toLimitedRequest),
         Effect.flatMap(auth.handle),
         Effect.map((response) => HttpServerResponse.fromWeb(response)),
-        Effect.catchTag("InvalidRequest", ({ message }) =>
-          Effect.succeed(json({ error: "invalid_request", message }, { status: 400 })),
-        ),
+        Effect.catchTags({
+          InvalidRequest: ({ message }) =>
+            Effect.succeed(json({ error: "invalid_request", message }, { status: 400 })),
+          // The answer of the error itself, such as 413 for a body that is too large.
+          HttpServerError: HttpServerRespondable.toResponse,
+        }),
         unavailable,
       ),
     );
