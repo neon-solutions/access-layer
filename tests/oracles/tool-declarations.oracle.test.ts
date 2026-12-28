@@ -265,10 +265,20 @@ const spellArguments = (args: Arguments): JsonObject => {
   const needed = args.oneNeeded
     ? [{ anyOf: [{ required: [nameOf(0)] }, { required: [nameOf(1)] }] }]
     : [];
+  // With `oneOf`, exactly one has to fit. Two that need nothing would fit together.
+  const alternatives: JsonObject = args.choice.every((option) =>
+    option.some(({ required }) => required),
+  )
+    ? { oneOf: choice }
+    : { anyOf: choice };
   const parts: ReadonlyArray<JsonObject> = [
     ...needed,
     ...(choice.length > 0
-      ? [args.choiceSpelling === "in allOf" ? { allOf: [{ oneOf: choice }] } : { oneOf: choice }]
+      ? [
+          args.choiceSpelling === "in allOf" || (args.oneNeeded && "anyOf" in alternatives)
+            ? { allOf: [alternatives] }
+            : alternatives,
+        ]
       : []),
   ];
   const open: JsonObject = {
@@ -1683,7 +1693,9 @@ const allowsNothing = (rule: Rule): boolean => {
   if (typeof rule === "string") {
     return ["an optional argument", "anything", "the whole schema"].includes(rule);
   }
-  return "all" in rule ? rule.all.every(allowsNothing) : rule.any.some(allowsNothing);
+  if ("all" in rule) return rule.all.every(allowsNothing);
+  const fitting = rule.any.filter(allowsNothing).length;
+  return rule.as === "oneOf" ? fitting === 1 : fitting > 0;
 };
 
 const single = (rule: Rule): Rules => ({ rule, shared: false, levels: 0, times: 1 });
@@ -1732,6 +1744,16 @@ oracleProperty<Rules, boolean>({
         name: "one of two parts, and one needs an argument",
         enters: ["not needed"],
         build: () => single({ any: ["a needed argument", "an optional argument"], as: "anyOf" }),
+      },
+      {
+        name: "exactly one of two parts that need nothing",
+        enters: ["needed"],
+        build: () => single({ any: ["an optional argument", "anything"], as: "oneOf" }),
+      },
+      {
+        name: "exactly one of two parts, and one needs an argument",
+        enters: ["not needed"],
+        build: () => single({ any: ["an optional argument", "a needed argument"], as: "oneOf" }),
       },
       {
         name: "one of two objects",

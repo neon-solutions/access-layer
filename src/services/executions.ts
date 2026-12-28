@@ -385,6 +385,9 @@ export class Executions extends Context.Service<
                     orUnavailable("Reading the execution"),
                   );
               }
+              const seed = yield* Schema.decodeEffect(Seed)(row.seed).pipe(
+                orUnavailable("Reading the execution"),
+              );
               const claimed = yield* sql`update al_execution
             set status = 'running', running_until = ${new Date(now + LEASE_MS)}
             where id = ${executionId} and (status = 'waiting'
@@ -395,9 +398,6 @@ export class Executions extends Context.Service<
               const code = yield* keyring
                 .decrypt({ value: row.code, context })
                 .pipe(orUnavailable("Reading the execution"));
-              const seed = yield* Schema.decodeEffect(Seed)(row.seed).pipe(
-                orUnavailable("Reading the execution"),
-              );
               return yield* perform({ slot, executionId, code, seed, waitMs });
             }),
           ),

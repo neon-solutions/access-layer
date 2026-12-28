@@ -68,13 +68,27 @@ interface Recorded {
   readonly detail: Readonly<Record<string, unknown>> | undefined;
 }
 const anyValue = fc.oneof(text, fc.double({ noNaN: true, noDefaultInfinity: true }), fc.boolean());
+const shownText = (value: string) => {
+  const cut =
+    value.length > 5000
+      ? `${value.slice(0, 5000)}… (${value.length - 5000} more characters)`
+      : value;
+  return Array.from(cut, (point) =>
+    point === "\u0000" || /^[\uD800-\uDFFF]$/u.test(point) ? "\uFFFD" : point,
+  ).join("");
+};
+/** Without keys that become equal in the log. */
+const isClear = (detail: Readonly<Record<string, unknown>>) =>
+  new Set(Object.keys(detail).map(shownText)).size === Object.keys(detail).length;
 const nested = fc.oneof(
   anyValue,
   fc.array(anyValue, { maxLength: 3 }),
-  fc.dictionary(text, fc.oneof(anyValue, fc.array(anyValue, { maxLength: 2 }), fc.constant(null)), {
-    maxKeys: 2,
-    noNullPrototype: true,
-  }),
+  fc
+    .dictionary(text, fc.oneof(anyValue, fc.array(anyValue, { maxLength: 2 }), fc.constant(null)), {
+      maxKeys: 2,
+      noNullPrototype: true,
+    })
+    .filter(isClear),
 );
 const recorded: fc.Arbitrary<Recorded> = fc.record({
   actor: fc.record({
@@ -86,10 +100,12 @@ const recorded: fc.Arbitrary<Recorded> = fc.record({
   target: text,
   outcome: fc.constantFrom(undefined, "ok" as const, "denied" as const),
   detail: fc.option(
-    fc.dictionary(text, fc.oneof(text, fc.constant(undefined), nested), {
-      maxKeys: 3,
-      noNullPrototype: true,
-    }),
+    fc
+      .dictionary(text, fc.oneof(text, fc.constant(undefined), nested), {
+        maxKeys: 3,
+        noNullPrototype: true,
+      })
+      .filter(isClear),
     { nil: undefined },
   ),
 });
@@ -106,15 +122,6 @@ interface Records {
   readonly filter: Filter;
 }
 
-const shownText = (value: string) => {
-  const cut =
-    value.length > 5000
-      ? `${value.slice(0, 5000)}… (${value.length - 5000} more characters)`
-      : value;
-  return Array.from(cut, (point) =>
-    point === "\u0000" || /^[\uD800-\uDFFF]$/u.test(point) ? "\uFFFD" : point,
-  ).join("");
-};
 const shownValue = (value: unknown): unknown => {
   if (typeof value === "string") return shownText(value);
   if (Array.isArray(value)) return value.map(shownValue);

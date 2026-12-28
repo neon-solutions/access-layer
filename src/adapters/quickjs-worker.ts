@@ -1,7 +1,7 @@
 import { parentPort } from "node:worker_threads";
 
 import type { CodeResult, CodeRun, CodeTool, ToolOutcome } from "./contracts.ts";
-import { runProgram } from "./quickjs-program.ts";
+import { MAX_ARGUMENT_CHARACTERS, runProgram } from "./quickjs-program.ts";
 
 export type ToWorker =
   | {
@@ -39,13 +39,12 @@ let calls = 0;
  * server. So only this many calls and characters are on their way, and the others wait here.
  */
 const CALLS_AT_ONCE = 50;
-const MAX_CHARACTERS = 2_000_000;
 const queue = new Array<Call>();
 const open = new Map<number, Call>();
 let openCharacters = 0;
 const sendCalls = () => {
   for (let [next] = queue; next && open.size < CALLS_AT_ONCE; [next] = queue) {
-    if (openCharacters + next.message.json.length > MAX_CHARACTERS) return;
+    if (openCharacters + next.message.json.length > MAX_ARGUMENT_CHARACTERS) return;
     queue.shift();
     open.set(next.message.id, next);
     openCharacters += next.message.json.length;
@@ -74,10 +73,6 @@ port.on("message", async (message: ToWorker) => {
     callTool: ({ server, name, arguments: args }) =>
       new Promise((resolve) => {
         const json = JSON.stringify(args);
-        if (json.length > MAX_CHARACTERS) {
-          const reason = `The arguments have ${json.length} characters, and the limit is ${MAX_CHARACTERS}`;
-          return resolve({ type: "error", message: reason });
-        }
         calls += 1;
         queue.push({ message: { type: "call", id: calls, server, name, json }, answer: resolve });
         sendCalls();

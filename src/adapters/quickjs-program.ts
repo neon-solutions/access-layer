@@ -80,6 +80,9 @@ const describeError = (value: unknown): string => {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "The program failed");
 };
 
+/** The arguments of one call, and of all calls that are on their way. */
+export const MAX_ARGUMENT_CHARACTERS = 2_000_000;
+
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
@@ -145,6 +148,12 @@ export const runProgram = async (
   };
 
   const callTool = (vm: QuickJSContext, server: string, name: string, args: string) => {
+    // It throws at once. An error that came later could overtake an answer when the program resumes.
+    if (args.length > MAX_ARGUMENT_CHARACTERS) {
+      throw new Error(
+        `The arguments have ${args.length} characters, and the limit is ${MAX_ARGUMENT_CHARACTERS}`,
+      );
+    }
     // It throws when the program replaced `JSON.stringify`, so it comes before the call counts.
     const values: unknown = JSON.parse(args);
     const deferred = vm.newPromise();

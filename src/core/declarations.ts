@@ -229,15 +229,15 @@ const acceptsNothing = (root: unknown) => {
     const types = typesOf(schema);
     const fitsNothing = (part: unknown) => accepts(part, depth + 1);
     const reference = schema["$ref"];
+    const [anyOf, oneOf] = [listOf(schema["anyOf"]), listOf(schema["oneOf"])];
     const result =
       !Array.isArray(schema["enum"]) &&
       !("const" in schema) &&
       (types.length === 0 || (types.includes("object") && requiredBy(schema).length === 0)) &&
       (typeof reference !== "string" || fitsNothing(targetOf(reference, root))) &&
       listOf(schema["allOf"]).every(fitsNothing) &&
-      [schema["anyOf"], schema["oneOf"]]
-        .map(listOf)
-        .every((variants) => variants.length === 0 || variants.some(fitsNothing));
+      (anyOf.length === 0 || anyOf.some(fitsNothing)) &&
+      (oneOf.length === 0 || oneOf.filter(fitsNothing).length === 1);
     known.set(schema, result);
     return result;
   };

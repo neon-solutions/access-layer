@@ -54,7 +54,9 @@ interface Branch {
   readonly text: "a" | "b" | "random" | "string" | "function";
   /** How long the server takes. */
   readonly ms: number;
-  /** A second call, which sends what the program has seen until then. */
+  /** Tries a call with more arguments than a call can have, after the first one. */
+  readonly tooMuch: boolean;
+  /** A last call, which sends what the program has seen until then. */
   readonly next: Tool | null;
 }
 interface Plan {
@@ -75,6 +77,7 @@ const plan: fc.Arbitrary<Plan> = fc.record({
       tool,
       text: fc.constantFrom<Branch["text"]>("a", "a", "b", "b", "random", "string", "function"),
       ms: fc.constantFrom(0, 10, 20),
+      tooMuch: fc.constantFrom(false, false, false, false, true),
       next: fc.option(tool, { nil: null }),
     }),
     { minLength: 1, maxLength: 4 },
@@ -95,8 +98,9 @@ const codeOf = ({ branches }: Plan, run: string) => `
       seen.push(error.message);
     }
   };
-  await Promise.all(${JSON.stringify(branches)}.map(async ({ tool, text, ms, next }) => {
+  await Promise.all(${JSON.stringify(branches)}.map(async ({ tool, text, ms, tooMuch, next }) => {
     await call(tool, text === "random" ? "random " + Math.random() + " " + Date.now() : text, ms);
+    if (tooMuch) await call(tool, "x".repeat(2_000_000), ms);
     if (next) await call(next, "after " + tools_ + JSON.stringify(seen), ms);
   }));
   console.log("done");
@@ -111,17 +115,20 @@ const callsOf = (branches: ReadonlyArray<Branch>) =>
     ...(branch.next ? [branch.next] : []),
   ]);
 
-const note: Branch = { tool: "note", text: "a", ms: 0, next: null };
+const note: Branch = { tool: "note", text: "a", ms: 0, tooMuch: false, next: null };
 const calm = { answers: "all", refuse: [], newTool: false } as const;
 
 interface Expected {
   readonly calls: number;
+  readonly requests: number;
   readonly refused: number;
   readonly wrong: number;
+  readonly tooMuch: number;
 }
 
 const DENIED = "This call was denied: Not now";
 const WRONG = "A tool takes one object with named arguments";
+const isTooMuch = (answer: unknown) => String(answer).startsWith("The arguments have ");
 
 oracleProperty<Plan, Expected>({
   id: "executions/same-path",
@@ -147,6 +154,7 @@ oracleProperty<Plan, Expected>({
       "new tool while it waits",
       "random",
       "wrong arguments",
+      "too many arguments",
     ],
     // The gap check judges the schemas of the module with the first history only.
     constructed: [
@@ -200,6 +208,17 @@ oracleProperty<Plan, Expected>({
         }),
       },
       {
+        name: "a call with too many arguments fails while another one runs",
+        enters: ["too many arguments"],
+        build: () => ({
+          ...calm,
+          branches: [
+            { ...note, ms: 20 },
+            { ...note, text: "b", tooMuch: true, next: "publish" },
+          ],
+        }),
+      },
+      {
         name: "another tool appears while the program waits",
         enters: ["resumed", "new tool while it waits", "random"],
         build: () => ({
@@ -238,6 +257,7 @@ oracleProperty<Plan, Expected>({
       ["new tool while it waits", newTool && rounds > 0],
       ["random", branches.some(({ text }) => text === "random")],
       ["wrong arguments", branches.some(isWrong)],
+      ["too many arguments", branches.some(({ tooMuch }) => tooMuch)],
     ];
     return states.flatMap(([state, entered]) => (entered ? [state] : []));
   },
@@ -246,8 +266,10 @@ oracleProperty<Plan, Expected>({
     const publishes = calls.filter((each) => each === "publish").length;
     return {
       calls: calls.length,
+      requests: publishes,
       refused: refuse.slice(0, publishes).filter(Boolean).length,
       wrong: branches.filter(isWrong).length,
+      tooMuch: branches.filter(({ tooMuch }) => tooMuch).length,
     };
   },
   driver: (history, observe) =>
@@ -269,6 +291,7 @@ oracleProperty<Plan, Expected>({
           let result: ExecutionResult = yield* executions.run({ agent, code, waitMs: 0 });
           let executionId = "";
           let named = true;
+          const requests = new Set<string>();
           for (let round = 0; result.status === "awaiting_approval" && round < 10; round += 1) {
             executionId = result.executionId;
             // Requests of the same moment have no order, and the person needs one.
@@ -278,6 +301,7 @@ oracleProperty<Plan, Expected>({
                 JSON.stringify(one.arguments) < JSON.stringify(two.arguments) ? -1 : 1,
               );
             const asked = result.approvals.map(({ url }) => String(url.split("/").at(-1)));
+            for (const id of asked) requests.add(id);
             named &&=
               open.length > 0 &&
               JSON.stringify(asked.toSorted()) ===
@@ -311,14 +335,17 @@ oracleProperty<Plan, Expected>({
           const count = (text: string) => answers.filter((answer) => answer === text).length;
           observe("status", { ...result, result: null });
           observe("approvals", named);
+          observe("requests", requests.size);
           observe("arrivals", arrivals.length);
           observe(
             "answers",
             answers
-              .flatMap((answer) => (answer === DENIED || answer === WRONG ? [] : [String(answer)]))
+              .flatMap((answer) =>
+                answer === DENIED || answer === WRONG || isTooMuch(answer) ? [] : [String(answer)],
+              )
               .toSorted(),
           );
-          observe("refusals", [count(DENIED), count(WRONG)]);
+          observe("refusals", [count(DENIED), count(WRONG), answers.filter(isTooMuch).length]);
           // A call that sends what the program has seen: the start of what it returned.
           observe(
             "path",
@@ -338,7 +365,7 @@ oracleProperty<Plan, Expected>({
         }),
       );
     }),
-  check: (_, observations, { calls, refused, wrong }) => {
+  check: (_, observations, { calls, refused, wrong, tooMuch, requests }) => {
     const seen = byCheckpoint(observations);
     const arrived = calls - refused;
     return (
@@ -355,9 +382,10 @@ oracleProperty<Plan, Expected>({
         seen.get("answers"),
         Array.from({ length: arrived }, (_each, index) => `#${index + 1}`),
       ) ??
-      differs("refusals", "answers", seen.get("refusals"), [refused, wrong]) ??
+      differs("refusals", "answers", seen.get("refusals"), [refused, wrong, tooMuch]) ??
       differs("path", "same path", seen.get("path"), []) ??
       differs("approvals", "answers", seen.get("approvals"), true) ??
+      differs("requests", "same path", seen.get("requests"), requests) ??
       (seen.has("again") ? differs("again", "answers", seen.get("again"), true) : undefined) ??
       pass
     );
@@ -941,7 +969,9 @@ interface Timed {
   readonly runtime: "works" | "fails";
 }
 
-oracleProperty<Timed, string>({
+const TOO_SLOW = "failed: The program took longer than 5 minutes";
+
+oracleProperty<Timed, ReadonlyArray<string>>({
   id: "executions/time",
   owns: ["src/services/executions.ts"],
   law: {
@@ -983,11 +1013,12 @@ oracleProperty<Timed, string>({
     return [runtime === "works" ? "in time" : "the runtime fails"];
   },
   model: ({ seconds, runtime }) => {
-    if (seconds === 300) return "either";
-    if (seconds > 300) return "failed: The program took longer than 5 minutes";
-    return runtime === "works"
-      ? "completed"
-      : "Unavailable: Running the program failed. The server log has the cause.";
+    const ending =
+      runtime === "works"
+        ? "completed"
+        : "Unavailable: Running the program failed. The server log has the cause.";
+    // In the last moment, both are fine.
+    return [...(seconds <= 300 ? [ending] : []), ...(seconds >= 300 ? [TOO_SLOW] : [])];
   },
   driver: ({ seconds, runtime }, observe) =>
     attemptAsync(observe, async () => {
@@ -1037,12 +1068,11 @@ oracleProperty<Timed, string>({
     }),
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
-    if (expected === "either")
-      return differs("error", "time", seen.get("error"), undefined) ?? pass;
+    const result = String(seen.get("result"));
     return (
       differs("error", "time", seen.get("error"), undefined) ??
-      differs("result", "time", seen.get("result"), expected) ??
-      differs("stopped", "time", seen.get("stopped"), expected.startsWith("failed")) ??
+      differs("result", "time", expected.includes(result) ? expected : [result], expected) ??
+      differs("stopped", "time", seen.get("stopped"), result === TOO_SLOW) ??
       pass
     );
   },
