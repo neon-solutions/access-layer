@@ -2,58 +2,61 @@ import type { ApprovalMode } from "@server/api/schema.ts";
 
 import { Choice, type Option } from "@/components/bits.tsx";
 import { Field, FieldLabel } from "@/components/ui/field";
+import { formatMinutes } from "@/lib/format.ts";
 
 const APPROVAL: ReadonlyArray<Option<ApprovalMode>> = [
-  { value: "auto", label: "Without asking" },
-  { value: "required", label: "After approval of each call" },
+  { value: "auto", label: "Not needed" },
+  { value: "required", label: "For each call" },
 ];
 
-const DURATIONS = [
-  { value: "none", label: "Until revoked" },
-  { value: "60", label: "1 hour" },
-  { value: "480", label: "8 hours" },
-  { value: "1440", label: "1 day" },
-  { value: "10080", label: "7 days" },
-  { value: "43200", label: "30 days" },
-] as const;
-
-export type Duration = (typeof DURATIONS)[number]["value"];
+const HOUR = 60;
+const DAY = 24 * HOUR;
+const DURATIONS = [HOUR, 8 * HOUR, DAY, 7 * DAY, 30 * DAY];
 
 export interface GrantOptions {
   readonly approval: ApprovalMode;
-  readonly duration: Duration;
+  /** `null` lasts until somebody revokes it. */
+  readonly minutes: number | null;
 }
-
-export const toPayload = ({ approval, duration }: GrantOptions) => ({
-  approval,
-  ...(duration === "none" ? {} : { expiresInMinutes: Number(duration) }),
-});
 
 export const GrantOptionFields = ({
   value,
   onChange,
+  asked = null,
 }: {
   readonly value: GrantOptions;
   readonly onChange: (value: GrantOptions) => void;
-}) => (
-  <div className="grid gap-5 sm:grid-cols-2">
-    <Field>
-      <FieldLabel htmlFor="grant-approval">Allowed</FieldLabel>
-      <Choice
-        id="grant-approval"
-        value={value.approval}
-        onChange={(approval) => onChange({ ...value, approval })}
-        options={APPROVAL}
-      />
-    </Field>
-    <Field>
-      <FieldLabel htmlFor="grant-duration">For</FieldLabel>
-      <Choice
-        id="grant-duration"
-        value={value.duration}
-        onChange={(duration) => onChange({ ...value, duration })}
-        options={DURATIONS}
-      />
-    </Field>
-  </div>
-);
+  /** How long the agent asked for. */
+  readonly asked?: number | null;
+}) => {
+  const durations = [...new Set([...DURATIONS, ...(asked === null ? [] : [asked])])];
+  return (
+    <div className="grid gap-5 sm:grid-cols-2">
+      <Field>
+        <FieldLabel htmlFor="grant-approval">Approval</FieldLabel>
+        <Choice
+          id="grant-approval"
+          value={value.approval}
+          onChange={(approval) => onChange({ ...value, approval })}
+          options={APPROVAL}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="grant-duration">Duration</FieldLabel>
+        <Choice
+          id="grant-duration"
+          value={value.minutes === null ? "" : String(value.minutes)}
+          onChange={(minutes) =>
+            onChange({ ...value, minutes: minutes === "" ? null : Number(minutes) })
+          }
+          options={[
+            { value: "", label: "Until revoked" },
+            ...durations
+              .toSorted((left, right) => left - right)
+              .map((minutes) => ({ value: String(minutes), label: formatMinutes(minutes) })),
+          ]}
+        />
+      </Field>
+    </div>
+  );
+};

@@ -1,4 +1,5 @@
 import type { ServerTool } from "@server/api/schema.ts";
+import { memberAccess } from "@server/core/declarations.ts";
 import { useSuspenseQueries } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
@@ -67,7 +68,7 @@ const Server = () => {
       title={server.name}
       description={
         <>
-          {server.url} · <Code>tools.{server.slug}</Code> in code
+          {server.url} · <Code>{memberAccess("tools", server.slug)}</Code> in code
         </>
       }
       action={
@@ -115,7 +116,7 @@ const Server = () => {
         </div>
       </Section>
 
-      <Section title={plural(server.tools.length, "tool")}>
+      <Section title={server.tools.length === 0 ? "Tools" : plural(server.tools.length, "tool")}>
         {server.tools.length === 0 ? (
           <Empty>The tools appear here once the connection works.</Empty>
         ) : (

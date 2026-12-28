@@ -13,6 +13,7 @@ import {
 import { AgentCredential, ReadableErrors, UserSession } from "./middleware.ts";
 import {
   AccessRequest,
+  Minutes,
   Agent,
   AgentAccess,
   AgentClaim,
@@ -42,7 +43,6 @@ import {
 const Done = HttpApiSchema.NoContent;
 const byId = { id: Schema.String };
 const secretParams = { project: Schema.String, name: Schema.String };
-const Minutes = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
 const Decision = Schema.Literals(["approve", "deny"]);
 const WaitSeconds = Schema.optionalKey(
   Schema.NumberFromString.check(Schema.isBetween({ minimum: 0, maximum: 55 })),
@@ -322,7 +322,8 @@ class AccessGroup extends HttpApiGroup.make("access")
         decision: Decision,
         approval: Schema.optionalKey(ApprovalMode),
         constraints: Schema.optionalKey(Constraints),
-        expiresInMinutes: Schema.optionalKey(Minutes),
+        /** `null` lasts until somebody revokes it. Leave it out to grant what the agent asked for. */
+        expiresInMinutes: Schema.optionalKey(Schema.NullOr(Minutes)),
       }),
       success: Done,
       error: [NotFound, Unavailable],
@@ -421,6 +422,7 @@ class AgentGroup extends HttpApiGroup.make("agent")
       payload: Schema.Struct({
         capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(20)),
         reason: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
+        expiresInMinutes: Schema.optionalKey(Minutes),
       }),
       success: Schema.Array(AccessRequest),
       error: Unavailable,

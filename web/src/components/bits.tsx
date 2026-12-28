@@ -36,7 +36,7 @@ export const Status = ({
 }) => (
   <span className="inline-flex items-center gap-2 whitespace-nowrap">
     <span className={cn("size-1.5 rounded-full", TONES[tone])} aria-hidden="true" />
-    {children}
+    <span>{children}</span>
   </span>
 );
 
@@ -77,7 +77,7 @@ export const Copy = ({
 
 /** Something to paste elsewhere. */
 export const Snippet = ({ children }: { readonly children: string }) => (
-  <div className="flex items-start gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
+  <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
     <pre className="min-w-0 flex-1 overflow-x-auto py-1.5 font-mono text-[0.8rem] leading-relaxed">
       {children}
     </pre>

@@ -18,7 +18,7 @@ export const Page = ({
   readonly children: ReactNode;
 }) => (
   <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-8 sm:py-10">
-    <header className="mb-8 flex flex-wrap items-start justify-between gap-4">
+    <header className="mb-8 flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
       <div className="min-w-0 space-y-1">
         <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
         {description ? (
@@ -43,7 +43,7 @@ export const Section = ({
   readonly children: ReactNode;
 }) => (
   <section>
-    <div className="mb-2 flex min-h-8 flex-wrap items-end justify-between gap-3">
+    <div className="mb-2 flex min-h-8 flex-wrap items-center justify-between gap-3">
       <div className="space-y-0.5">
         <h2 className="text-sm font-medium">{title}</h2>
         {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
@@ -104,7 +104,6 @@ export const Centered = ({
   </main>
 );
 
-/** Three layers with a keyhole through them. */
 export const Logo = ({ className }: { readonly className?: string }) => (
   <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
     <rect width="32" height="32" rx="8" className="fill-foreground" />

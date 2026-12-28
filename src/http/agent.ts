@@ -62,6 +62,7 @@ export const agentHandlers = HttpApiBuilder.group(
             agentId: agent.agentId,
             capabilities: payload.capabilities,
             reason: payload.reason,
+            expiresInMinutes: payload.expiresInMinutes,
             actor: agentActor(agent),
           }),
         ),

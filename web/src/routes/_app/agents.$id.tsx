@@ -57,8 +57,8 @@ const GrantRow = ({
   });
   return (
     <Row className="items-start">
-      <div className="min-w-0 flex-1 basis-64 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="min-w-0 flex-1 basis-64 space-y-0.5">
+        <div className="flex min-h-7 flex-wrap items-center gap-2">
           <span className="font-mono text-[0.8rem] break-all">{grant.capability}</span>
           {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
         </div>

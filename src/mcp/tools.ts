@@ -2,7 +2,7 @@ import { Clock, Effect, Schema } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 
 import { CurrentAgent } from "../api/middleware.ts";
-import { Capability } from "../api/schema.ts";
+import { Capability, Minutes } from "../api/schema.ts";
 import { Settings } from "../config.ts";
 import { declareTool, matches } from "../core/declarations.ts";
 import { agentActor } from "../services/agents.ts";
@@ -74,6 +74,9 @@ const requestAccess = Tool.make("request_access", {
     capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(20)),
     reason: Schema.NonEmptyString.check(Schema.isMaxLength(1000)).annotate({
       description: "What you need it for. The administrator reads this.",
+    }),
+    expiresInMinutes: Schema.optionalKey(Minutes).annotate({
+      description: "How long you need it. Leave it out only for access that you need permanently.",
     }),
   }),
   success: Schema.String,
@@ -188,7 +191,11 @@ export const accessToolkitLayer = accessToolkit.toLayer(
           .pipe(asToolError);
         return yield* describeExecution(result);
       }),
-      request_access: Effect.fn("mcp.request_access")(function* ({ capabilities, reason }) {
+      request_access: Effect.fn("mcp.request_access")(function* ({
+        capabilities,
+        reason,
+        expiresInMinutes,
+      }) {
         const agent = yield* CurrentAgent;
         const created = yield* grants
           .request({
@@ -196,12 +203,11 @@ export const accessToolkitLayer = accessToolkit.toLayer(
             agentId: agent.agentId,
             capabilities,
             reason,
+            expiresInMinutes,
             actor: agentActor(agent),
           })
           .pipe(asToolError);
-        return created.length === 0
-          ? "You have this access already, or a request for it is open."
-          : `Asked for ${created.map(({ capability }) => capability).join(", ")}. An administrator can answer at ${settings.baseUrl}/requests`;
+        return `Asked for ${created.map(({ capability }) => capability).join(", ")}. An administrator can answer at ${settings.baseUrl}/requests`;
       }),
       list_secrets: Effect.fn("mcp.list_secrets")(function* ({ project, tag }) {
         const agent = yield* CurrentAgent;

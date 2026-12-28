@@ -6,16 +6,20 @@ import { useState } from "react";
 import { ApprovalButtons, ApprovalCall, ApprovalStatus } from "@/components/approval.tsx";
 import { Code, Time } from "@/components/bits.tsx";
 import { FormDialog } from "@/components/form.tsx";
-import { GrantOptionFields, type GrantOptions, toPayload } from "@/components/grant-options.tsx";
+import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
 import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
+import { formatMinutes } from "@/lib/format.ts";
 import { approvalsQuery, requestsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
   const [granting, setGranting] = useState(false);
-  const [options, setOptions] = useState<GrantOptions>({ approval: "auto", duration: "none" });
+  const [options, setOptions] = useState<GrantOptions>({
+    approval: "auto",
+    minutes: request.expiresInMinutes,
+  });
   const params = { id: request.id };
   const grant = useAction({
     inlineError: true,
@@ -23,7 +27,11 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
       callApi(({ access }) =>
         access.decideRequest({
           params,
-          payload: { decision: "approve", ...toPayload(options) },
+          payload: {
+            decision: "approve",
+            approval: options.approval,
+            expiresInMinutes: options.minutes,
+          },
         }),
       ),
     done: `Granted ${request.capability}`,
@@ -40,6 +48,9 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
         <p>
           <span className="font-medium">{request.agentName}</span> asks for{" "}
           <Code>{request.capability}</Code>
+          {request.expiresInMinutes === null
+            ? null
+            : ` for ${formatMinutes(request.expiresInMinutes)}`}
         </p>
         <p className="max-w-prose text-muted-foreground">
           {request.reason ? `${request.reason} · ` : ""}
@@ -65,7 +76,11 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
           error={grant.error}
           onSubmit={() => grant.mutate()}
         >
-          <GrantOptionFields value={options} onChange={setOptions} />
+          <GrantOptionFields
+            value={options}
+            onChange={setOptions}
+            asked={request.expiresInMinutes}
+          />
         </FormDialog>
       ) : null}
     </Row>

@@ -5,7 +5,7 @@ import { useId, useState } from "react";
 
 import { Choice, type Option } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
-import { GrantOptionFields, type GrantOptions, toPayload } from "@/components/grant-options.tsx";
+import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { callApi } from "@/lib/api.ts";
@@ -100,7 +100,7 @@ const GrantForm = ({
   const [server, setServer] = useState(servers[0]?.slug ?? "");
   const [project, setProject] = useState(projects[0]?.slug ?? "default");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
-  const [options, setOptions] = useState<GrantOptions>({ approval: "auto", duration: "none" });
+  const [options, setOptions] = useState<GrantOptions>({ approval: "auto", minutes: null });
   const isTools = kind === "tools";
   const scope = isTools ? server : project;
   const items: ReadonlyArray<Item> = isTools
@@ -125,7 +125,8 @@ const GrantForm = ({
               params: { id: agent.id },
               payload: {
                 capability: `${kind}.${scope}.${name}`,
-                ...toPayload(options),
+                approval: options.approval,
+                ...(options.minutes === null ? {} : { expiresInMinutes: options.minutes }),
                 ...constraints,
                 ...(reason === "" ? {} : { reason }),
               },
@@ -159,13 +160,11 @@ const GrantForm = ({
     >
       <div className="grid gap-5 sm:grid-cols-2">
         <Field>
-          <FieldLabel htmlFor="grant-kind">May</FieldLabel>
+          <FieldLabel htmlFor="grant-kind">Access</FieldLabel>
           <Choice id="grant-kind" value={kind} onChange={restart(setKind)} options={KINDS} />
         </Field>
         <Field>
-          <FieldLabel htmlFor="grant-scope">
-            {isTools ? "Of the server" : "In the project"}
-          </FieldLabel>
+          <FieldLabel htmlFor="grant-scope">{isTools ? "Server" : "Project"}</FieldLabel>
           {isTools ? (
             <Choice
               id="grant-scope"
@@ -188,7 +187,7 @@ const GrantForm = ({
       ) : (
         <Items
           key={`${kind}-${scope}`}
-          all={isTools ? "Every tool, also future ones" : "Every secret, also future ones"}
+          all={isTools ? "All tools, including new ones" : "All secrets, including new ones"}
           items={items}
           checked={checked}
           onChange={setChecked}

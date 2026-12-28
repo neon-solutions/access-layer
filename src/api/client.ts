@@ -87,6 +87,8 @@ export interface AgentClient {
   readonly requestAccess: (input: {
     readonly capabilities: readonly [string, ...Array<string>];
     readonly reason: string;
+    /** Leave it out to ask for access until somebody revokes it. */
+    readonly expiresInMinutes?: number;
   }) => Promise<ReadonlyArray<AccessRequest>>;
 }
 

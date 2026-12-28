@@ -84,7 +84,7 @@ const Revealed = ({
         {error ? (
           <p className="text-destructive">{error}</p>
         ) : (
-          <div className="flex items-start gap-2 rounded-lg bg-muted p-2 pl-3">
+          <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted p-2 pl-3">
             <pre className="max-h-60 min-h-7 flex-1 overflow-auto py-1 font-mono text-[0.8rem] break-all whitespace-pre-wrap">
               {value}
             </pre>
@@ -181,8 +181,8 @@ const SecretRow = ({
   readonly onOpen: (open: Open) => void;
 }) => (
   <Row className="items-start">
-    <div className="min-w-0 flex-1 basis-64 space-y-1.5">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="min-w-0 flex-1 basis-64 space-y-0.5">
+      <div className="flex min-h-7 flex-wrap items-center gap-2">
         <span className="font-mono text-[0.8rem] font-medium break-all">{secret.name}</span>
         {secret.tags.map((tag) => (
           <Badge key={tag} variant="secondary">
@@ -286,7 +286,8 @@ const Secrets = () => {
             key={project.slug}
             title={
               <span className="flex items-center gap-2">
-                {project.name} <Code>{project.slug}</Code>
+                {project.name}
+                {project.slug === project.name ? null : <Code>{project.slug}</Code>}
               </span>
             }
             description={project.note}

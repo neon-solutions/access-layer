@@ -63,7 +63,8 @@ interface OrganizationAgent {
 export interface RequestDecision {
   readonly approval?: ApprovalMode | undefined;
   readonly constraints?: Constraints | undefined;
-  readonly expiresInMinutes?: number | undefined;
+  /** `null` lasts until somebody revokes it. Without a value, the agent gets what it asked for. */
+  readonly expiresInMinutes?: number | null | undefined;
 }
 
 /** What each agent may do. The rows are Better Auth Agent Auth grants. */
@@ -94,6 +95,7 @@ export class Grants extends Context.Service<
       input: OrganizationAgent & {
         readonly capabilities: ReadonlyArray<string>;
         readonly reason: string;
+        readonly expiresInMinutes?: number | undefined;
         readonly actor: Actor;
       },
     ) => Effect.Effect<ReadonlyArray<AccessRequest>, Unavailable>;
@@ -126,7 +128,7 @@ export class Grants extends Context.Service<
     }, orUnavailable("Reading the grants"));
 
     const pending = sql`select g.id, g."agentId" as agent_id, a.name as agent_name, g.capability,
-      g.constraints, g.reason, g."createdAt" as created_at
+      g.constraints, g.reason, g."createdAt" as created_at, g."expiresAt" as expires_at
       from "agentCapabilityGrant" g join agent a on a.id = g."agentId"`;
 
     interface PendingRow {
@@ -137,6 +139,14 @@ export class Grants extends Context.Service<
       readonly constraints: string | null;
       readonly reason: string | null;
       readonly created_at: Date;
+      /** The creation time plus the wanted duration. The decision sets the real expiry. */
+      readonly expires_at: Date | null;
+    }
+
+    interface Decided {
+      readonly capability: string;
+      readonly agent_id: string;
+      readonly expires_at: Date | null;
     }
 
     const toRequest = (row: PendingRow): AccessRequest => ({
@@ -146,6 +156,10 @@ export class Grants extends Context.Service<
       capability: row.capability,
       constraints: readConstraints(row.constraints),
       reason: row.reason,
+      expiresInMinutes:
+        row.expires_at === null
+          ? null
+          : Math.round((row.expires_at.getTime() - row.created_at.getTime()) / 60_000),
       createdAt: isoDate(row.created_at),
     });
 
@@ -228,39 +242,45 @@ export class Grants extends Context.Service<
         };
       }),
       request: Effect.fn("grants.request")(function* (input) {
-        const now = new Date(yield* Clock.currentTimeMillis);
+        const now = yield* Clock.currentTimeMillis;
+        const at = new Date(now);
+        const expiresAt = expiry(now, input.expiresInMinutes);
         return yield* Effect.forEach([...new Set<string>(input.capabilities)], (capability) =>
           Effect.gen(function* () {
-            const [existing] =
-              yield* sql<PendingRow>`${pending} where g."agentId" = ${input.agentId}
-              and g.capability = ${capability} and g.status = 'pending'`.pipe(
-                orUnavailable("Reading the requests"),
-              );
-            if (existing) return toRequest(existing);
-            const id = newId("grt");
-            yield* sql`insert into "agentCapabilityGrant"
-              (id, "agentId", capability, approval, status, reason, "createdAt", "updatedAt")
-              values (${id}, ${input.agentId}, ${capability}, 'auto', 'pending', ${input.reason},
-                ${now}, ${now})`.pipe(orUnavailable("Saving the request"));
-            yield* audit.record({
-              organizationId: input.organizationId,
-              actor: input.actor,
-              action: "access.request",
-              target: capability,
-              outcome: "pending",
-              detail: { reason: input.reason },
-            });
-            return {
-              id,
-              agentId: input.agentId,
-              agentName: input.actor.name,
-              capability,
-              constraints: null,
-              reason: input.reason,
-              createdAt: isoDate(now),
-            };
-          }),
-        );
+            // Asking again replaces the reason and the duration of the open request.
+            const [open] = yield* sql<{ id: string }>`update "agentCapabilityGrant"
+              set reason = ${input.reason}, "expiresAt" = ${expiresAt}, "createdAt" = ${at},
+                "updatedAt" = ${at}
+              where "agentId" = ${input.agentId} and capability = ${capability}
+                and status = 'pending' returning id`;
+            const id = open?.id ?? newId("grt");
+            if (!open) {
+              yield* sql`insert into "agentCapabilityGrant"
+                (id, "agentId", capability, approval, status, reason, "expiresAt", "createdAt",
+                  "updatedAt")
+                values (${id}, ${input.agentId}, ${capability}, 'auto', 'pending', ${input.reason},
+                  ${expiresAt}, ${at}, ${at})`;
+            }
+            const [row] = yield* sql<PendingRow>`${pending} where g.id = ${id}`;
+            return row;
+          }).pipe(
+            sql.withTransaction,
+            orUnavailable("Saving the request"),
+            Effect.tap(() =>
+              audit.record({
+                organizationId: input.organizationId,
+                actor: input.actor,
+                action: "access.request",
+                target: capability,
+                outcome: "pending",
+                detail: {
+                  reason: input.reason,
+                  expiresInMinutes: input.expiresInMinutes ?? null,
+                },
+              }),
+            ),
+          ),
+        ).pipe(Effect.map((rows) => rows.flatMap((row) => (row ? [toRequest(row)] : []))));
       }),
       requests: Effect.fn("grants.requests")(function* ({ organizationId }) {
         const rows = yield* sql<PendingRow>`${pending} where a."organizationId" = ${organizationId}
@@ -273,22 +293,27 @@ export class Grants extends Context.Service<
         const at = new Date(now);
         const approve = input.decision === "approve";
         const constraints = writeConstraints(input.options.constraints);
+        const minutes = input.options.expiresInMinutes;
+        const expiresAt =
+          minutes === undefined
+            ? sql`${at}::timestamptz + (g."expiresAt" - g."createdAt")`
+            : sql`${expiry(now, minutes ?? undefined)}::timestamptz`;
         const [row] = yield* (
           approve
-            ? sql<{ capability: string; agent_id: string }>`update "agentCapabilityGrant" g
+            ? sql<Decided>`update "agentCapabilityGrant" g
                 set status = 'active', "grantedBy" = ${input.userId},
                   approval = ${input.options.approval ?? "auto"},
                   constraints = coalesce(${constraints}::text, g.constraints),
-                  "expiresAt" = ${expiry(now, input.options.expiresInMinutes)},
+                  "expiresAt" = ${expiresAt},
                   "createdAt" = ${at}, "updatedAt" = ${at}
                 from agent a where a.id = g."agentId" and g.id = ${input.requestId}
                   and a."organizationId" = ${input.organizationId} and g.status = 'pending'
-                returning g.capability, g."agentId" as agent_id`
-            : sql<{ capability: string; agent_id: string }>`update "agentCapabilityGrant" g
+                returning g.capability, g."agentId" as agent_id, g."expiresAt" as expires_at`
+            : sql<Decided>`update "agentCapabilityGrant" g
                 set status = 'denied', "deniedBy" = ${input.userId}, "updatedAt" = ${at}
                 from agent a where a.id = g."agentId" and g.id = ${input.requestId}
                   and a."organizationId" = ${input.organizationId} and g.status = 'pending'
-                returning g.capability, g."agentId" as agent_id`
+                returning g.capability, g."agentId" as agent_id, g."expiresAt" as expires_at`
         ).pipe(orUnavailable("Saving the decision"));
         if (!row) return yield* new NotFound({ message: "This request was answered already" });
         yield* audit.record({
@@ -301,7 +326,7 @@ export class Grants extends Context.Service<
             ...(approve
               ? {
                   approval: input.options.approval ?? "auto",
-                  expiresAt: isoDateOrNull(expiry(now, input.options.expiresInMinutes)),
+                  expiresAt: isoDateOrNull(row.expires_at),
                 }
               : {}),
           },

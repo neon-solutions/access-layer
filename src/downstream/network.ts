@@ -90,6 +90,9 @@ export const guardedFetch = ({ allowPrivateNetwork }: NetworkOptions) => {
       signal: request.signal,
       redirect: "manual",
       dispatcher,
+    }).catch((error: unknown) => {
+      // undici says "fetch failed" and keeps the reason, such as a refused address, in the cause.
+      throw error instanceof TypeError && error.cause instanceof Error ? error.cause : error;
     });
     const reader = response.body?.getReader();
     const body = reader

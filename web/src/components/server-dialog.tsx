@@ -182,7 +182,7 @@ export const ServerDialog = ({
             required
             defaultValue={server?.name}
             placeholder="GitHub"
-            onChange={(event) => setSlug(toSlug(event.target.value))}
+            onChange={(event) => setSlug(toSlug(event.target.value, "_"))}
           />
         </Field>
         {server ? null : (

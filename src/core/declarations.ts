@@ -80,7 +80,7 @@ export interface DeclaredTool {
 export const declareTool = (tool: DeclaredTool) => {
   const notes = [
     ...(tool.description ? [oneLine(tool.description).slice(0, 1200)] : []),
-    ...(tool.needsApproval ? ["A person approves every call."] : []),
+    ...(tool.needsApproval ? ["(A person approves every call.)"] : []),
   ];
   const input = typeOf(tool.inputSchema);
   const args =

@@ -120,22 +120,28 @@ describe("grants", () => {
 
   it("turns a request into a temporary grant", async () => {
     const agent = await app.createAgent([]);
-    const asked = await mcpClient(app, agent.token).tool("request_access", {
-      capabilities: ["tools.tracker.add"],
-      reason: "I need to add numbers",
-    });
+    const ask = (expiresInMinutes: number) =>
+      mcpClient(app, agent.token).tool("request_access", {
+        capabilities: ["tools.tracker.add"],
+        reason: "I need to add numbers",
+        expiresInMinutes,
+      });
+    await ask(600);
+    const asked = await ask(30);
     expect(asked.text).toContain("Asked for tools.tracker.add");
     const requests = await app.owner("GET", "/api/v1/requests");
-    const request = requests.body.find((entry: { agentId: string }) => entry.agentId === agent.id);
-    expect(request).toMatchObject({ reason: "I need to add numbers" });
-    await app.owner("POST", `/api/v1/requests/${request.id}`, {
-      decision: "approve",
-      expiresInMinutes: 30,
-    });
+    const [request, ...others] = requests.body.filter(
+      (entry: { agentId: string }) => entry.agentId === agent.id,
+    );
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({ reason: "I need to add numbers", expiresInMinutes: 30 });
+    await app.owner("POST", `/api/v1/requests/${request.id}`, { decision: "approve" });
     const access = await agent.call("GET", "/access");
     expect(access.body.tools).toHaveLength(1);
     const detail = await app.owner("GET", `/api/v1/agents/${agent.id}`);
-    expect(Date.parse(detail.body.grants[0].expiresAt)).toBeGreaterThan(Date.now() + 25 * 60_000);
+    const minutes = (Date.parse(detail.body.grants[0].expiresAt) - Date.now()) / 60_000;
+    expect(minutes).toBeGreaterThan(25);
+    expect(minutes).toBeLessThanOrEqual(30);
   });
 });
 

@@ -72,6 +72,7 @@ const deleteRepo = Tool.make("delete_repo", {
 /** A real MCP server with an API key and a memory of its calls. */
 export const startTracker = async (
   protocol: keyof Pick<typeof McpProtocol, "v2026_07_28" | "v2025_06_18"> = "v2025_06_18",
+  port = 0,
 ) => {
   const state = { apiKey: "key-1", issues: new Array<string>(), seenKeys: new Set<string>() };
   const toolkit = Toolkit.make(add, createIssue, deleteRepo);
@@ -97,7 +98,7 @@ export const startTracker = async (
     const key = request.headers.get("x-api-key") ?? "";
     state.seenKeys.add(key);
     return key === state.apiKey ? web.handler(request) : new Response("wrong key", { status: 401 });
-  });
+  }, port);
   return {
     state,
     url: `${server.url}/mcp`,

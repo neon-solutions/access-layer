@@ -260,13 +260,18 @@ export const AgentDetail = Schema.Struct({
 });
 export type AgentDetail = typeof AgentDetail.Type;
 
+/** At most a year. */
+export const Minutes = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(525_600),
+);
+
 export const NewGrant = Schema.Struct({
   capability: Capability,
   approval: Schema.optionalKey(ApprovalMode),
   constraints: Schema.optionalKey(Constraints),
-  expiresInMinutes: Schema.optionalKey(
-    Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
-  ),
+  expiresInMinutes: Schema.optionalKey(Minutes),
   reason: Schema.optionalKey(Schema.String),
 });
 export type NewGrant = typeof NewGrant.Type;
@@ -278,6 +283,8 @@ export const AccessRequest = Schema.Struct({
   capability: Schema.String,
   constraints: Schema.NullOr(Constraints),
   reason: Schema.NullOr(Schema.String),
+  /** How long the agent wants the access for. */
+  expiresInMinutes: Schema.NullOr(Schema.Number),
   createdAt: Timestamp,
 });
 export type AccessRequest = typeof AccessRequest.Type;

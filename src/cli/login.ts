@@ -6,6 +6,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { agentStatus, registerAgent } from "./agent-key.ts";
 import { Connection } from "./connection.ts";
 import { Credentials, parseServerUrl } from "./credentials.ts";
+import { parseMinutes } from "./expiry.ts";
 import { CliFailure } from "./failure.ts";
 
 const asCliFailure = Effect.mapError(
@@ -99,17 +100,26 @@ export const request = Command.make(
       Argument.atLeast(1),
     ),
     reason: Flag.String("reason").pipe(Flag.withDescription("What you need it for")),
+    for: Flag.String("for").pipe(
+      Flag.withDescription("How long you need it, such as 1h or 7d"),
+      Flag.optional,
+    ),
   },
-  Effect.fn("cli.request")(function* ({ capability, reason }) {
+  Effect.fn("cli.request")(function* ({ capability, reason, for: duration }) {
     const { baseUrl, call } = yield* Connection;
     const [first = "", ...others] = capability;
+    const minutes = Option.isSome(duration) ? yield* parseMinutes(duration.value) : undefined;
     const created = yield* call((api) =>
-      api.request({ payload: { capabilities: [first, ...others], reason } }),
+      api.request({
+        payload: {
+          capabilities: [first, ...others],
+          reason,
+          ...(minutes === undefined ? {} : { expiresInMinutes: minutes }),
+        },
+      }),
     );
     yield* Console.log(
-      created.length === 0
-        ? "You have this access already, or a request for it is open."
-        : `Asked for ${created.map((item) => item.capability).join(", ")}. An administrator can answer at ${baseUrl}/requests`,
+      `Asked for ${created.map((item) => item.capability).join(", ")}. An administrator can answer at ${baseUrl}/requests`,
     );
   }),
 ).pipe(Command.withDescription("Ask an administrator for more access"));

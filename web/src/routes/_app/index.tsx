@@ -84,9 +84,15 @@ const Overview = () => {
                 </Step>
               </>
             ) : null}
-            <Step done={data.agents > 0} to="/agents" title="Create an agent and grant access">
-              Choose the secrets it may read, the tools it may call, and for how long.
-            </Step>
+            {isAdmin ? (
+              <Step done={data.agents > 0} to="/agents" title="Create an agent and grant access">
+                Choose the secrets it may read, the tools it may call, and for how long.
+              </Step>
+            ) : (
+              <Step done={data.agents > 0} to="/agents" title="Create an agent">
+                It asks for the access that it needs, and an administrator answers.
+              </Step>
+            )}
             <Step done={data.agentHasConnected} to="/agents" title="Connect the agent">
               Add one address to Claude, Cursor or Codex, or sign in from the command line.
             </Step>
