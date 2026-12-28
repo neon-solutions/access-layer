@@ -79,13 +79,19 @@ const echo = Tool.make("echo", {
   failure: IssueError,
 });
 
+const readLog = Tool.make("read_log", {
+  description: "Read the last characters of the log",
+  parameters: Schema.Struct({ characters: Schema.Int }),
+  success: Schema.String,
+});
+
 /** A real MCP server with an API key and a memory of its calls. */
 export const startTracker = async (
   protocol: keyof Pick<typeof McpProtocol, "v2026_07_28" | "v2025_06_18"> = "v2025_06_18",
   port = 0,
 ) => {
   const state = { apiKey: TRACKER_KEY, issues: new Array<string>(), seenKeys: new Set<string>() };
-  const toolkit = Toolkit.make(add, createIssue, deleteRepo, echo);
+  const toolkit = Toolkit.make(add, createIssue, deleteRepo, echo, readLog);
   const handlers = toolkit.toLayer({
     add: ({ a, b }) => Effect.succeed({ sum: a + b }),
     create_issue: ({ title }) => {
@@ -93,6 +99,7 @@ export const startTracker = async (
       return Effect.sync(() => ({ number: state.issues.push(title) }));
     },
     delete_repo: ({ repo }) => Effect.succeed(`Deleted ${repo}`),
+    read_log: ({ characters }) => Effect.succeed("x".repeat(characters)),
     echo: ({ fail }) =>
       fail
         ? Effect.fail(new IssueError({ message: `Wrong key: ${state.apiKey}` }))

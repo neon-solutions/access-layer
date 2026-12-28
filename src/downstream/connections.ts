@@ -24,6 +24,8 @@ const protocols = [
 const CONNECT_TIMEOUT = "20 seconds";
 const CALL_TIMEOUT = "2 minutes";
 const MAX_MESSAGE_BYTES = 2_000_000;
+/** The rest is for the message around them. */
+const MAX_ARGUMENT_BYTES = MAX_MESSAGE_BYTES - 10_000;
 
 /** Keys that somebody put into a header or the URL instead of a reference to the vault. */
 const pastedKeys = (server: Pick<ServerTarget, "headers" | "url">) =>
@@ -307,6 +309,11 @@ export class Connections extends Context.Service<
       callTool: Effect.fn("connections.call_tool")(function* (input) {
         const { server } = input;
         const tool = yield* decodeTool(input.tool).pipe(orUnavailable("Reading the stored tool"));
+        if (Buffer.byteLength(JSON.stringify(input.arguments)) > MAX_ARGUMENT_BYTES) {
+          return yield* new ToolFailed({
+            message: `${server.name}: The arguments are larger than 2 MB, so the tool was not called.`,
+          });
+        }
         const { result, redact } = yield* using(server, (client) =>
           client.callTool({ tool, arguments: input.arguments }, { timeout: CALL_TIMEOUT }),
         );
