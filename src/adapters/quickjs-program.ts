@@ -118,12 +118,8 @@ export const runProgram = async (
   let suspended = false;
   let wake: (() => void) | undefined;
 
-  const settle = (
-    deferred: QuickJSDeferredPromise,
-    answer: { value?: unknown; error?: string },
-  ) => {
+  const settle = (deferred: QuickJSDeferredPromise, text: string) => {
     if (!context.alive || !deferred.alive) return;
-    const text = JSON.stringify(answer) ?? "{}";
     const handle = context.newString(text);
     deferred.resolve(handle);
     handle.dispose();
@@ -141,11 +137,12 @@ export const runProgram = async (
         (outcome) => {
           // A suspended call never gets an answer in this run.
           if (outcome.type === "suspend") suspended = true;
-          else if (outcome.type === "error") settle(deferred, { error: outcome.message });
-          else settle(deferred, { value: outcome.value ?? null });
+          else if (outcome.type === "error")
+            settle(deferred, JSON.stringify({ error: outcome.message }));
+          else settle(deferred, `{"value":${outcome.json}}`);
           return undefined;
         },
-        (error: unknown) => settle(deferred, { error: describeError(error) }),
+        (error: unknown) => settle(deferred, JSON.stringify({ error: describeError(error) })),
       )
       .finally(() => {
         running -= 1;

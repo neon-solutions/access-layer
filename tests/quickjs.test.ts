@@ -7,7 +7,7 @@ const runtime = quickJsRuntime();
 
 const run = (
   code: string,
-  callTool: CodeRun["callTool"] = async () => ({ type: "result", value: null }),
+  callTool: CodeRun["callTool"] = async () => ({ type: "result", json: "null" }),
   options: Partial<CodeRun> = {},
 ) =>
   runtime.run({
@@ -25,7 +25,7 @@ const run = (
 
 const add: CodeRun["callTool"] = async ({ arguments: args }) => {
   const { a, b } = Object(args);
-  return { type: "result", value: { sum: Number(a) + Number(b) } };
+  return { type: "result", json: JSON.stringify({ sum: Number(a) + Number(b) }) };
 };
 
 test("a program calls tools, in parallel too, and returns a value", async () => {

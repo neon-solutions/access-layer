@@ -69,7 +69,7 @@ const close = (id: number) => {
 port.on("message", async (message: ToWorker) => {
   if (message.type !== "run") {
     const answer = close(message.id);
-    if (message.type === "value") answer?.({ type: "result", value: JSON.parse(message.json) });
+    if (message.type === "value") answer?.({ type: "result", json: message.json });
     else if (message.type === "error") answer?.({ type: "error", message: message.message });
     else answer?.({ type: "suspend" });
     return sendCalls();

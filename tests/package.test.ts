@@ -55,7 +55,10 @@ describe("code mode in the package", () => {
     const result = await quickJsRuntime().run({
       code: "return (await tools.math.double(21)).value;",
       tools: [{ server: "math", name: "double" }],
-      callTool: async (call) => ({ type: "result", value: { value: Number(call.arguments) * 2 } }),
+      callTool: async (call) => ({
+        type: "result",
+        json: JSON.stringify({ value: Number(call.arguments) * 2 }),
+      }),
       seed: { now: 0, random: 0 },
       limits: { timeoutMs: 1000, memoryBytes: 16 * 1024 * 1024, outputBytes: 1000 },
       signal: new AbortController().signal,

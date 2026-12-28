@@ -38,7 +38,7 @@ export type ExecutionResult =
 
 const StoredOutcome = Schema.fromJsonString(
   Schema.Union([
-    Schema.Struct({ type: Schema.Literal("result"), value: Schema.Unknown }),
+    Schema.Struct({ type: Schema.Literal("result"), json: Schema.String }),
     Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),
   ]),
 );
@@ -213,7 +213,10 @@ export class Executions extends Context.Service<
               ),
             })
             .pipe(
-              Effect.map((value): ToolOutcome => ({ type: "result", value: value ?? null })),
+              Effect.map((value): ToolOutcome => ({
+                type: "result",
+                json: JSON.stringify(value ?? null),
+              })),
               Effect.catchTags({
                 ApprovalPending: (error) =>
                   Effect.sync((): ToolOutcome => {

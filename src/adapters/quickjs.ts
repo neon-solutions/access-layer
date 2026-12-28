@@ -47,7 +47,7 @@ const runOn = (worker: Worker, run: CodeRun) =>
         const outcome = await run.callTool({ server, name, arguments: JSON.parse(json) });
         if (outcome.type === "suspend") send({ type: "suspend", id });
         else if (outcome.type === "error") send({ type: "error", id, message: outcome.message });
-        else send({ type: "value", id, json: JSON.stringify(outcome.value ?? null) });
+        else send({ type: "value", id, json: outcome.json });
       } catch (cause) {
         send({ type: "error", id, message: messageOf(cause) });
       }

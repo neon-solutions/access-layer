@@ -86,6 +86,19 @@ describe("the MCP endpoint", () => {
     });
     expect(run.text).toBe("caught: Invalid title");
   });
+
+  it("says when an answer is too large, and works after that", async () => {
+    const { token } = await app.createAgent([{ capability: "tools.tracker.*" }]);
+    const run = await mcpClient(app, token).tool("execute", {
+      code: `const large = await tools.tracker.delete_repo({ repo: "é".repeat(1_200_000) })
+          .catch((error) => error.message);
+        return [large, await tools.tracker.delete_repo({ repo: "a/b" })];`,
+    });
+    expect(JSON.parse(run.text)).toEqual([
+      "Tracker: The answer is larger than 2 MB. Ask for less.",
+      "Deleted a/b",
+    ]);
+  });
 });
 
 describe("credentials", () => {

@@ -23,7 +23,7 @@ const protocols = [
 
 const CONNECT_TIMEOUT = "20 seconds";
 const CALL_TIMEOUT = "2 minutes";
-const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+const MAX_MESSAGE_BYTES = 2_000_000;
 
 /** Keys that somebody put into a header or the URL instead of a reference to the vault. */
 const pastedKeys = (server: Pick<ServerTarget, "headers" | "url">) =>
@@ -206,6 +206,11 @@ export class Connections extends Context.Service<
       const message = redactor(sensitive)(
         reason._tag === "TransportError" ? describeNetworkError(reason) : reason.message,
       );
+      if (reason.message.includes("exceeds maxMessageBytes")) {
+        return new UpstreamError({
+          message: `${server.name}: The answer is larger than 2 MB. Ask for less.`,
+        });
+      }
       if (reason._tag === "InputRequiredError") {
         return new ToolFailed({
           message: `${server.slug} asks for more input during the call, which access-layer does not pass on`,

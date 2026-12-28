@@ -25,7 +25,8 @@ export interface CodeTool {
 }
 
 export type ToolOutcome =
-  | { readonly type: "result"; readonly value: unknown }
+  /** The value as JSON text, because it takes many times as much memory as an object. */
+  | { readonly type: "result"; readonly json: string }
   /** Thrown inside the program as an `Error`. */
   | { readonly type: "error"; readonly message: string }
   /** The call waits for a person. The program stops here and runs again later. */
