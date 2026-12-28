@@ -97,6 +97,55 @@ describe("a server on the internet", () => {
     await tracker.close();
   });
 
+  it("limits the tool lists of the servers of an organization", async () => {
+    const app = await startApp();
+    let pages = 0;
+    const server = await listen(async (request) => {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method } = await request.json();
+      if (id === undefined) return new Response(null, { status: 202 });
+      const answer = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") {
+        return answer({
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "large", version: "1" },
+        });
+      }
+      if (method !== "tools/list") {
+        return Response.json({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown" } });
+      }
+      const isEndless = new URL(request.url).pathname === "/endless";
+      pages += 1;
+      return answer({
+        tools: [
+          {
+            name: `tool_${pages}`,
+            description: isEndless ? "" : "x".repeat(1_900_000),
+            inputSchema: { type: "object" },
+          },
+        ],
+        ...(isEndless ? { nextCursor: String(pages) } : {}),
+      });
+    });
+    const add = async (slug: string, path: string) => {
+      const url = `${server.url}/${path}`;
+      const input = { slug, name: slug, url, auth: "none" };
+      return (await app.owner("POST", "/api/v1/servers", input)).body;
+    };
+    expect(await add("endless", "endless")).toMatchObject({ status: "error", tools: [] });
+    expect(pages).toBe(10);
+    for (const slug of ["a", "b", "c", "d", "e"]) {
+      expect((await add(slug, "large")).status).toBe("connected");
+    }
+    expect(await add("f", "large")).toMatchObject({
+      status: "error",
+      statusMessage: expect.stringContaining("more than 10 million characters"),
+    });
+    await app.close();
+    await server.close();
+  });
+
   it("lets only its operator create the first owner", async () => {
     const baseUrl = "https://access.example.com";
     const { storage } = await emptyDatabase();

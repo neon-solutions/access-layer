@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 
 import {
@@ -29,6 +29,11 @@ interface ServerId {
 
 /** The first segment of `secrets.read.NAME`, so a server can't use it. */
 const RESERVED_SLUGS = new Set(["secrets"]);
+
+/** Tool lists come from servers that nobody has to trust, and as objects they take much memory. */
+const CHECKS_AT_ONCE = 4;
+const CHECK_TIMEOUT = "30 seconds";
+const MAX_TOOL_CHARACTERS = 10_000_000;
 
 /** The downstream MCP servers of an organization. */
 export class Servers extends Context.Service<
@@ -136,38 +141,67 @@ export class Servers extends Context.Service<
       }
     });
 
-    const probe = Effect.fn("servers.probe")(function* (server: ServerRow) {
-      const result = yield* connections.listTools(server).pipe(
-        Effect.map((found) => ({ status: "connected" as const, message: null, ...found })),
-        Effect.catchTags({
-          SignInRequired: ({ message }) =>
-            Effect.succeed({ status: "needs_auth" as const, message }),
-          UpstreamError: ({ message }) => Effect.succeed({ status: "error" as const, message }),
-        }),
+    /** The searches of agents load the tools of all servers of their organization. */
+    const requireRoom = Effect.fn("servers.require_room")(function* (
+      server: ServerRow,
+      tools: ReadonlyArray<StoredTool>,
+    ) {
+      const [others] = yield* sql<{ characters: string }>`
+        select coalesce(sum(length(tools::text)), 0) as characters from al_server
+          where org_id = ${server.org_id} and id <> ${server.id}`.pipe(
+        orUnavailable("Reading the servers"),
       );
-      const now = new Date(yield* Clock.currentTimeMillis);
-      // A changed server gets a check of its own, so an old answer must not overwrite it.
-      const saved = yield* (
-        result.status === "connected"
-          ? sql`update al_server set status = 'connected', status_message = null,
-              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
-              where id = ${server.id} and revision = ${server.revision} returning id`
-          : sql`update al_server set status = ${result.status},
-              status_message = ${result.message}, checked_at = ${now}
-              where id = ${server.id} and revision = ${server.revision} returning id`
-      ).pipe(orUnavailable("Saving the server"));
-      if (saved.length > 0 && result.status !== server.status) {
-        yield* audit.record({
-          organizationId: server.org_id,
-          actor: systemActor,
-          action: "server.status",
-          target: server.slug,
-          outcome: result.status === "connected" ? "ok" : "error",
-          detail: { from: server.status, to: result.status, message: result.message },
+      if (Number(others?.characters) + JSON.stringify(tools).length > MAX_TOOL_CHARACTERS) {
+        return yield* new UpstreamError({
+          message: `The tools of all servers together are described with more than ${MAX_TOOL_CHARACTERS / 1_000_000} million characters. Remove a server that nobody needs.`,
         });
       }
-      return result.status;
     });
+
+    const checks = yield* Semaphore.make(CHECKS_AT_ONCE);
+    const probe = Effect.fn("servers.probe")(
+      function* (server: ServerRow) {
+        const result = yield* connections.listTools(server).pipe(
+          Effect.timeoutOrElse({
+            duration: CHECK_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new UpstreamError({ message: `${server.name} did not list its tools in time` }),
+              ),
+          }),
+          Effect.tap(({ tools }) => requireRoom(server, tools)),
+          Effect.map((found) => ({ status: "connected" as const, message: null, ...found })),
+          Effect.catchTags({
+            SignInRequired: ({ message }) =>
+              Effect.succeed({ status: "needs_auth" as const, message }),
+            UpstreamError: ({ message }) => Effect.succeed({ status: "error" as const, message }),
+          }),
+        );
+        const now = new Date(yield* Clock.currentTimeMillis);
+        // A changed server gets a check of its own, so an old answer must not overwrite it.
+        const saved = yield* (
+          result.status === "connected"
+            ? sql`update al_server set status = 'connected', status_message = null,
+              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
+              where id = ${server.id} and revision = ${server.revision} returning id`
+            : sql`update al_server set status = ${result.status},
+              status_message = ${result.message}, checked_at = ${now}
+              where id = ${server.id} and revision = ${server.revision} returning id`
+        ).pipe(orUnavailable("Saving the server"));
+        if (saved.length > 0 && result.status !== server.status) {
+          yield* audit.record({
+            organizationId: server.org_id,
+            actor: systemActor,
+            action: "server.status",
+            target: server.slug,
+            outcome: result.status === "connected" ? "ok" : "error",
+            detail: { from: server.status, to: result.status, message: result.message },
+          });
+        }
+        return result.status;
+      },
+      (check) => checks.withPermit(check),
+    );
 
     const check: Servers["Service"]["check"] = Effect.fn("servers.check")(function* (input) {
       yield* probe(yield* find(input));

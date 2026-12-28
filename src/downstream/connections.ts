@@ -23,6 +23,7 @@ const protocols = [
 
 const CONNECT_TIMEOUT = "20 seconds";
 const CALL_TIMEOUT = "2 minutes";
+const MAX_TOOL_PAGES = 10;
 const MAX_MESSAGE_BYTES = 2_000_000;
 /** The rest is for the message around them. */
 const MAX_ARGUMENT_BYTES = MAX_MESSAGE_BYTES - 10_000;
@@ -283,7 +284,10 @@ export class Connections extends Context.Service<
     return Connections.of({
       listTools: Effect.fn("connections.list_tools")(function* (server) {
         const { result: found, redact } = yield* using(server, (client) =>
-          Effect.map(client.listTools(), (tools) => ({ protocol: client.protocolVersion, tools })),
+          Effect.map(client.listTools({ limits: { maxPages: MAX_TOOL_PAGES } }), (tools) => ({
+            protocol: client.protocolVersion,
+            tools,
+          })),
         ).pipe(
           Effect.catchTag("ToolFailed", ({ message }) =>
             Effect.fail(new UpstreamError({ message })),
@@ -310,7 +314,7 @@ export class Connections extends Context.Service<
         const { server } = input;
         const tool = yield* decodeTool(input.tool).pipe(orUnavailable("Reading the stored tool"));
         if (Buffer.byteLength(JSON.stringify(input.arguments)) > MAX_ARGUMENT_BYTES) {
-          return yield* new ToolFailed({
+          return yield* new UpstreamError({
             message: `${server.name}: The arguments are larger than 2 MB, so the tool was not called.`,
           });
         }
