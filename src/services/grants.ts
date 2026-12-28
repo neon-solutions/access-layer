@@ -1,0 +1,348 @@
+import { Clock, Context, Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql";
+
+import { InvalidRequest, NotFound, type Unavailable } from "../api/errors.ts";
+import type { AccessRequest, ApprovalMode, Constraints, Grant, NewGrant } from "../api/schema.ts";
+import { covers, type GrantRule } from "../core/capability.ts";
+import { isoDate, isoDateOrNull, newId, orUnavailable } from "../db/helpers.ts";
+import { type Actor, Audit } from "./audit.ts";
+
+export interface GrantRow {
+  readonly id: string;
+  readonly agentId: string;
+  readonly capability: string;
+  readonly approval: ApprovalMode;
+  /** JSON text, the way Agent Auth stores it. */
+  readonly constraints: string | null;
+  readonly status: Grant["status"] | "consumed";
+  readonly reason: string | null;
+  readonly grantedBy: string | null;
+  readonly expiresAt: Date | null;
+  readonly createdAt: Date;
+}
+
+const readConstraints = (text: string | null): Constraints | null =>
+  text === null ? null : JSON.parse(text);
+
+const writeConstraints = (constraints: Constraints | null | undefined) =>
+  constraints && Object.keys(constraints).length > 0 ? JSON.stringify(constraints) : null;
+
+const toRule = (row: GrantRow): GrantRule => ({
+  id: row.id,
+  capability: row.capability,
+  approval: row.approval,
+  constraints: readConstraints(row.constraints),
+  createdAt: row.createdAt,
+});
+
+/** What Better Auth stores for an agent that gave no reason. */
+const PLACEHOLDERS = new Set([
+  "Approval requested by agent",
+  "Capability not pre-authorized by host",
+]);
+const writtenReason = (reason: string | null) =>
+  reason !== null && PLACEHOLDERS.has(reason) ? null : reason;
+
+export const toGrant = (
+  row: GrantRow & { granted_by_name: string | null },
+  now: number,
+): Grant => ({
+  id: row.id,
+  capability: row.capability,
+  approval: row.approval,
+  constraints: readConstraints(row.constraints),
+  status:
+    row.status === "consumed"
+      ? "expired"
+      : row.status === "active" && row.expiresAt !== null && row.expiresAt.getTime() <= now
+        ? "expired"
+        : row.status,
+  reason: writtenReason(row.reason),
+  grantedBy: row.granted_by_name,
+  expiresAt: isoDateOrNull(row.expiresAt),
+  createdAt: isoDate(row.createdAt),
+});
+
+interface OrganizationAgent {
+  readonly organizationId: string;
+  readonly agentId: string;
+}
+
+export interface RequestDecision {
+  readonly approval?: ApprovalMode | undefined;
+  readonly constraints?: Constraints | undefined;
+  /** `null` lasts until somebody revokes it. Without a value, the agent gets what it asked for. */
+  readonly expiresInMinutes?: number | null | undefined;
+}
+
+/** What each agent may do. The rows are Better Auth Agent Auth grants. */
+export class Grants extends Context.Service<
+  Grants,
+  {
+    /** Grants that count right now. */
+    readonly active: (input: {
+      readonly agentId: string;
+    }) => Effect.Effect<ReadonlyArray<GrantRule>, Unavailable>;
+    readonly list: (input: {
+      readonly agentId: string;
+    }) => Effect.Effect<ReadonlyArray<Grant>, Unavailable>;
+    readonly add: (
+      input: OrganizationAgent & {
+        readonly agentName: string;
+        readonly grant: NewGrant;
+        readonly userId: string;
+        readonly actor: Actor;
+      },
+    ) => Effect.Effect<Grant, InvalidRequest | Unavailable>;
+    /** Returns the wider grants that still allow the same capability. */
+    readonly revoke: (
+      input: OrganizationAgent & { readonly grantId: string; readonly actor: Actor },
+    ) => Effect.Effect<{ readonly stillAllowedBy: ReadonlyArray<string> }, NotFound | Unavailable>;
+    /** Creates pending grants for an administrator to decide about. */
+    readonly request: (
+      input: OrganizationAgent & {
+        readonly capabilities: ReadonlyArray<string>;
+        readonly reason: string;
+        readonly expiresInMinutes?: number | undefined;
+        readonly actor: Actor;
+      },
+    ) => Effect.Effect<ReadonlyArray<AccessRequest>, Unavailable>;
+    readonly requests: (input: {
+      readonly organizationId: string;
+    }) => Effect.Effect<ReadonlyArray<AccessRequest>, Unavailable>;
+    readonly decide: (input: {
+      readonly organizationId: string;
+      readonly requestId: string;
+      readonly decision: "approve" | "deny";
+      readonly options: RequestDecision;
+      readonly userId: string;
+      readonly actor: Actor;
+    }) => Effect.Effect<void, NotFound | Unavailable>;
+  }
+>()("access-layer/Grants") {
+  static readonly make = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const audit = yield* Audit;
+
+    const expiry = (now: number, minutes: number | undefined) =>
+      minutes === undefined ? null : new Date(now + minutes * 60_000);
+
+    const active: Grants["Service"]["active"] = Effect.fn("grants.active")(function* ({ agentId }) {
+      const now = new Date(yield* Clock.currentTimeMillis);
+      const rows = yield* sql<GrantRow>`select * from "agentCapabilityGrant"
+        where "agentId" = ${agentId} and status = 'active'
+          and ("expiresAt" is null or "expiresAt" > ${now})`;
+      return rows.map(toRule);
+    }, orUnavailable("Reading the grants"));
+
+    const pending = sql`select g.id, g."agentId" as agent_id, a.name as agent_name, g.capability,
+      g.constraints, g.reason, g."createdAt" as created_at, g."expiresAt" as expires_at
+      from "agentCapabilityGrant" g join agent a on a.id = g."agentId"`;
+
+    interface PendingRow {
+      readonly id: string;
+      readonly agent_id: string;
+      readonly agent_name: string;
+      readonly capability: string;
+      readonly constraints: string | null;
+      readonly reason: string | null;
+      readonly created_at: Date;
+      /** The creation time plus the wanted duration. The decision sets the real expiry. */
+      readonly expires_at: Date | null;
+    }
+
+    interface Decided {
+      readonly capability: string;
+      readonly agent_id: string;
+      readonly expires_at: Date | null;
+    }
+
+    const toRequest = (row: PendingRow): AccessRequest => ({
+      id: row.id,
+      agentId: row.agent_id,
+      agentName: row.agent_name,
+      capability: row.capability,
+      constraints: readConstraints(row.constraints),
+      reason: writtenReason(row.reason),
+      expiresInMinutes:
+        row.expires_at === null
+          ? null
+          : Math.round((row.expires_at.getTime() - row.created_at.getTime()) / 60_000),
+      createdAt: isoDate(row.created_at),
+    });
+
+    return Grants.of({
+      active,
+      list: Effect.fn("grants.list")(function* ({ agentId }) {
+        const now = yield* Clock.currentTimeMillis;
+        const rows = yield* sql<GrantRow & { granted_by_name: string | null }>`
+          select g.*, u.name as granted_by_name from "agentCapabilityGrant" g
+          left join "user" u on u.id = g."grantedBy"
+          where g."agentId" = ${agentId} order by g."createdAt" desc limit 500`;
+        return rows.map((row) => toGrant(row, now));
+      }, orUnavailable("Reading the grants")),
+      add: Effect.fn("grants.add")(function* (input) {
+        const now = yield* Clock.currentTimeMillis;
+        const { grant } = input;
+        const row: GrantRow & { granted_by_name: string } = {
+          id: newId("grt"),
+          agentId: input.agentId,
+          capability: grant.capability,
+          approval: grant.approval ?? "auto",
+          constraints: writeConstraints(grant.constraints),
+          status: "active",
+          reason: grant.reason ?? null,
+          grantedBy: input.userId,
+          granted_by_name: input.actor.name,
+          expiresAt: expiry(now, grant.expiresInMinutes),
+          createdAt: new Date(now),
+        };
+        yield* Effect.gen(function* () {
+          // A lasting grant replaces the ones for the same capability, so that an older, wider one
+          // does not stay behind. A temporary grant sits on top of them until it expires.
+          const replaced = row.expiresAt === null ? ["active", "pending"] : ["pending"];
+          yield* sql`update "agentCapabilityGrant" set status = 'revoked', "updatedAt" = ${row.createdAt}
+            where "agentId" = ${row.agentId} and capability = ${row.capability}
+              and status in ${sql.in(replaced)}`;
+          yield* sql`insert into "agentCapabilityGrant"
+            (id, "agentId", capability, approval, constraints, status, reason, "grantedBy",
+              "expiresAt", "createdAt", "updatedAt")
+            values (${row.id}, ${row.agentId}, ${row.capability}, ${row.approval},
+              ${row.constraints}, 'active', ${row.reason}, ${row.grantedBy}, ${row.expiresAt},
+              ${row.createdAt}, ${row.createdAt})`;
+        }).pipe(orUnavailable("Saving the grant"));
+        yield* audit.record({
+          organizationId: input.organizationId,
+          actor: input.actor,
+          action: "grant.create",
+          target: grant.capability,
+          detail: {
+            agentId: input.agentId,
+            agent: input.agentName,
+            approval: row.approval,
+            constraints: grant.constraints ?? null,
+            expiresAt: isoDateOrNull(row.expiresAt),
+          },
+        });
+        return toGrant(row, now);
+      }, audit.together),
+      revoke: Effect.fn("grants.revoke")(function* (input) {
+        const now = new Date(yield* Clock.currentTimeMillis);
+        const [row] = yield* sql<{ capability: string }>`update "agentCapabilityGrant"
+          set status = 'revoked', "updatedAt" = ${now}
+          where id = ${input.grantId} and "agentId" = ${input.agentId}
+            and "agentId" in (select id from agent where "organizationId" = ${input.organizationId})
+            and status in ('active', 'pending') returning capability`.pipe(
+          orUnavailable("Revoking the grant"),
+        );
+        if (!row) return yield* new NotFound({ message: "This grant is not active" });
+        yield* audit.record({
+          organizationId: input.organizationId,
+          actor: input.actor,
+          action: "grant.revoke",
+          target: row.capability,
+          detail: { agentId: input.agentId },
+        });
+        const rest = yield* active({ agentId: input.agentId });
+        return {
+          stillAllowedBy: rest
+            .map(({ capability }) => capability)
+            .filter((capability) => covers(capability, row.capability)),
+        };
+      }, audit.together),
+      request: Effect.fn("grants.request")(function* (input) {
+        const now = yield* Clock.currentTimeMillis;
+        const at = new Date(now);
+        const expiresAt = expiry(now, input.expiresInMinutes);
+        return yield* Effect.forEach([...new Set<string>(input.capabilities)], (capability) =>
+          Effect.gen(function* () {
+            // Asking again replaces the reason and the duration of the open request.
+            const [open] = yield* sql<{ id: string }>`update "agentCapabilityGrant"
+              set reason = ${input.reason}, "expiresAt" = ${expiresAt}, "createdAt" = ${at},
+                "updatedAt" = ${at}
+              where "agentId" = ${input.agentId} and capability = ${capability}
+                and status = 'pending' returning id`;
+            const id = open?.id ?? newId("grt");
+            if (!open) {
+              yield* sql`insert into "agentCapabilityGrant"
+                (id, "agentId", capability, approval, status, reason, "expiresAt", "createdAt",
+                  "updatedAt")
+                values (${id}, ${input.agentId}, ${capability}, 'auto', 'pending', ${input.reason},
+                  ${expiresAt}, ${at}, ${at})`;
+            }
+            const [row] = yield* sql<PendingRow>`${pending} where g.id = ${id}`;
+            return row;
+          }).pipe(
+            orUnavailable("Saving the request"),
+            Effect.tap(() =>
+              audit.record({
+                organizationId: input.organizationId,
+                actor: input.actor,
+                action: "access.request",
+                target: capability,
+                outcome: "pending",
+                detail: {
+                  reason: input.reason,
+                  expiresInMinutes: input.expiresInMinutes ?? null,
+                },
+              }),
+            ),
+            audit.together,
+          ),
+        ).pipe(Effect.map((rows) => rows.flatMap((row) => (row ? [toRequest(row)] : []))));
+      }),
+      requests: Effect.fn("grants.requests")(function* ({ organizationId }) {
+        const rows = yield* sql<PendingRow>`${pending} where a."organizationId" = ${organizationId}
+          and a.status = 'active' and g.status = 'pending'
+          order by g."createdAt" desc limit 200`;
+        return rows.map(toRequest);
+      }, orUnavailable("Reading the requests")),
+      decide: Effect.fn("grants.decide")(function* (input) {
+        const now = yield* Clock.currentTimeMillis;
+        const at = new Date(now);
+        const approve = input.decision === "approve";
+        const constraints = writeConstraints(input.options.constraints);
+        const minutes = input.options.expiresInMinutes;
+        const expiresAt =
+          minutes === undefined
+            ? sql`${at}::timestamptz + (g."expiresAt" - g."createdAt")`
+            : sql`${expiry(now, minutes ?? undefined)}::timestamptz`;
+        const [row] = yield* (
+          approve
+            ? sql<Decided>`update "agentCapabilityGrant" g
+                set status = 'active', "grantedBy" = ${input.userId},
+                  approval = ${input.options.approval ?? "auto"},
+                  constraints = coalesce(${constraints}::text, g.constraints),
+                  "expiresAt" = ${expiresAt},
+                  "createdAt" = ${at}, "updatedAt" = ${at}
+                from agent a where a.id = g."agentId" and g.id = ${input.requestId}
+                  and a."organizationId" = ${input.organizationId} and g.status = 'pending'
+                returning g.capability, g."agentId" as agent_id, g."expiresAt" as expires_at`
+            : sql<Decided>`update "agentCapabilityGrant" g
+                set status = 'denied', "deniedBy" = ${input.userId}, "updatedAt" = ${at}
+                from agent a where a.id = g."agentId" and g.id = ${input.requestId}
+                  and a."organizationId" = ${input.organizationId} and g.status = 'pending'
+                returning g.capability, g."agentId" as agent_id, g."expiresAt" as expires_at`
+        ).pipe(orUnavailable("Saving the decision"));
+        if (!row) return yield* new NotFound({ message: "This request was answered already" });
+        yield* audit.record({
+          organizationId: input.organizationId,
+          actor: input.actor,
+          action: approve ? "access.approve" : "access.deny",
+          target: row.capability,
+          detail: {
+            agentId: row.agent_id,
+            ...(approve
+              ? {
+                  approval: input.options.approval ?? "auto",
+                  expiresAt: isoDateOrNull(row.expires_at),
+                }
+              : {}),
+          },
+        });
+      }, audit.together),
+    });
+  });
+
+  static readonly layer = Layer.effect(this, this.make);
+}

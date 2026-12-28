@@ -1,0 +1,4 @@
+pnpm-lock.yaml
+dist
+tools/oxlint/anti-slop
+web/src/routeTree.gen.ts

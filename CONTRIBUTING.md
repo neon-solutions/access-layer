@@ -1,0 +1,64 @@
+# Contributing
+
+## Setup
+
+You need Node.js 22.18 or newer and pnpm.
+
+```bash
+pnpm install
+pnpm run build
+pnpm run dev
+```
+
+`dev` starts the server on http://localhost:3000 from the TypeScript sources and serves the web app of the last build. For work on the web app, tell the server the address of Vite, and start Vite in a second terminal. It forwards the API to port 3000, or to `PORT` when you set it for both:
+
+```bash
+ACCESS_LAYER_URL=http://localhost:5173 pnpm run dev
+pnpm --filter access-layer-web run dev
+```
+
+## Layout
+
+| Path             | What is in it                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `src/core`       | Pure logic: capabilities, secret references, tool declarations, encryption          |
+| `src/services`   | Effect services for the vault, servers, agents, grants, approvals and the audit log |
+| `src/downstream` | MCP client, OAuth and the network guard for downstream servers                      |
+| `src/api`        | The REST contract (`HttpApi`) and the clients that follow from it                   |
+| `src/http`       | Handlers of the REST API, sign-in, discovery and the web app                        |
+| `src/mcp`        | The MCP server and its tools                                                        |
+| `src/auth`       | Better Auth with the plugins for organizations, agent auth and OAuth                |
+| `src/adapters`   | The parts that a host can replace, with their contracts                             |
+| `src/cli`        | The `access-layer` command                                                          |
+| `web`            | The web app: TanStack Start as a single-page app, Tailwind CSS, Base UI             |
+| `examples/neon`  | The deployment on Neon                                                              |
+
+`pnpm run build` puts the web app into `dist` as one module, so the npm package has no files that a bundler can miss.
+
+## Checks
+
+```bash
+pnpm run lint
+pnpm run format:check
+pnpm run typecheck
+pnpm run build && pnpm run test
+```
+
+The tests run against a real database and real MCP servers on localhost. The default database is PGlite. For Postgres, set `TEST_DATABASE_URL`, and every test file creates a database there. CI runs both.
+
+## Publishing to npm
+
+Every push to `main` runs `.github/workflows/release.yml`: all checks, then `npm publish` with provenance, then a GitHub release.
+
+`scripts/release-version.ts` picks the version. It is the one in `package.json` when npm does not have it yet, and the next patch otherwise. For a minor or major release, change `version` in `package.json` in the pull request. The version 1.0.0 cannot be used, because an earlier owner of the name unpublished it, so the script continues with 1.0.1.
+
+A second run for the same commit publishes nothing.
+
+npm accepts the workflow through [trusted publishing](https://docs.npmjs.com/trusted-publishers), so there is no npm token. The settings at https://www.npmjs.com/package/access-layer/access are:
+
+| Field             | Value            |
+| ----------------- | ---------------- |
+| Organization      | `neon-solutions` |
+| Repository        | `access-layer`   |
+| Workflow filename | `release.yml`    |
+| Environment       | `npm`            |

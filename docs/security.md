@@ -1,0 +1,73 @@
+# Security
+
+Report a vulnerability through [GitHub](https://github.com/neon-solutions/access-layer/security/advisories/new).
+
+## Encryption
+
+Secret values, downstream OAuth tokens and the arguments of calls that wait for approval are encrypted with AES-256-GCM before they reach the database. The key comes from `ACCESS_LAYER_SECRET`, and each ciphertext is bound to its row. Better Auth encrypts its signing keys with the same secret. Tokens of agents are stored as hashes. Whoever has both the database and `ACCESS_LAYER_SECRET` can read every secret, so keep them apart, or put the values into a store of your own with `secretStore`.
+
+Names, notes and tags of secrets are not encrypted. Don't write a password into a note.
+
+## How agents sign in
+
+| Way                                         | For                                 | Credential                                    |
+| ------------------------------------------- | ----------------------------------- | --------------------------------------------- |
+| OAuth 2.1                                   | MCP clients with a browser          | Access tokens that expire, and refresh tokens |
+| [Agent Auth](https://agentauthprotocol.com) | The CLI, and agents that support it | A key on the machine that signs every request |
+| Token `alt_…`                               | CI and programs                     | A bearer token with an optional expiry        |
+
+All three end at an agent, and its grants decide what it may do. access-layer reads the grants for every call, so a revoked grant ends access immediately.
+
+Agent Auth and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
+
+## Sign-ins to MCP servers
+
+An MCP server names the service that people sign in to, and a hostile one can name a service that it does not belong to. access-layer checks that the named service confirms its settings, and that the answer to a sign-in comes from that service when the service says who it is.
+
+Some services do not name themselves in that answer. A hostile server can then show the sign-in page of such a service, receive the code of that sign-in, and use it to reach your account there. Add only MCP servers that you trust, and do not confirm a sign-in when its page belongs to a service that has nothing to do with the server.
+
+## What agents see
+
+- MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
+- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters. It cannot find a value that a server encodes differently.
+- `access-layer run` gives the value to the program. An agent that controls the program can print it in another encoding. Grant `secrets.read` only when an agent may know the value, and use an MCP server with a reference otherwise.
+
+## Code mode
+
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+
+## Limits
+
+These limits protect the memory of the server:
+
+| What                                                   | Limit                                      |
+| ------------------------------------------------------ | ------------------------------------------ |
+| A request, or an answer of an MCP server               | 2 MB                                       |
+| A request to `/api/auth`                               | 64 KB                                      |
+| Programs at the same time on one server                | 8 for an agent, 16 for an organization     |
+| Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
+| Arguments of all open calls of an organization         | 16 million characters                      |
+| Arguments of a call that a person has to approve       | 50,000 characters                          |
+| Result of a program                                    | 200 KB                                     |
+| Name of a secret                                       | 128 characters                             |
+| Value of a secret                                      | 65,536 characters                          |
+| Secrets of an organization                             | 2,000                                      |
+| Description of a tool                                  | 100,000 characters                         |
+| Descriptions of all tools of an organization           | 2 million characters                       |
+| Name of a project, server or agent                     | 80 characters                              |
+| Capability                                             | 300 characters                             |
+| Reason                                                 | 1,000 characters                           |
+| Note                                                   | 4,000 characters                           |
+| All headers of an MCP server, or all limits of a grant | 10,000 characters                          |
+
+A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. With `ACCESS_LAYER_SIGNUPS=open`, anybody who can reach the server can create such an agent, so set it only when you trust all of them.
+
+## Requests to MCP servers
+
+access-layer refuses private, loopback and link-local addresses, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
+
+## Audit log
+
+Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+
+The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
