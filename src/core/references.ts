@@ -1,4 +1,5 @@
-import { finderOf } from "./occurrences.ts";
+import { finderOf, joined } from "./occurrences.ts";
+import { JSON_STRING, readAs, type Reading } from "./readings.ts";
 
 export const DEFAULT_PROJECT = "default";
 
@@ -39,21 +40,30 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
 /** Shorter values appear in ordinary text, so replacing them would garble it. */
 export const SHORTEST_SECRET = 6;
 
-/** The value inside of a JSON string, without the quotes. */
-export const inJson = (value: string) => JSON.stringify(value).slice(1, -1);
-
 /**
  * A function that replaces every part of a text that belongs to one of the values. Many servers
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const find = finderOf(
-    values.flatMap((value) => (value.length >= SHORTEST_SECRET ? [value, inJson(value)] : [])),
-  );
+  const find = finderOf(values.filter((value) => value.length >= SHORTEST_SECRET));
+  const stretchesIn = (text: string) => {
+    const readings: ReadonlyArray<Reading> = [
+      { text, startOf: (index) => index },
+      ...(text.includes("\\") ? [readAs(JSON_STRING, text)] : []),
+    ];
+    return joined(
+      readings.flatMap((reading) =>
+        find(reading.text).stretches.map(({ start, end }) => ({
+          start: reading.startOf(start),
+          end: reading.startOf(end),
+        })),
+      ),
+    );
+  };
   return (text: string) => {
     let at = 0;
     let result = "";
-    for (const { start, end } of find(text).stretches) {
+    for (const { start, end } of stretchesIn(text)) {
       result += `${text.slice(at, start)}[redacted]`;
       at = end;
     }

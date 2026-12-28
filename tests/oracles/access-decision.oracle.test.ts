@@ -652,8 +652,12 @@ interface Many {
   readonly narrow: number;
   /** Newer grants that need approval, for calls that the automatic grant does not allow. */
   readonly unrelated: number;
-  /** What needs approval for the other calls. After "nearly all", a few calls stay automatic. */
-  readonly rest: "no limits" | "the same limits" | "several grants" | "nearly all" | "nothing";
+  /**
+   * What needs approval for the other calls. After "nearly all", a few calls stay automatic. After
+   * "pairs", every newer grant is necessary, because each one is for half of the calls with a count.
+   */
+  readonly rest:
+    "no limits" | "the same limits" | "two grants" | "pairs" | "nearly all" | "nothing";
 }
 
 oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
@@ -661,10 +665,10 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
   owns: ["src/core/capability.ts"],
   law: {
     statement:
-      "For every number of grants, the list says that a person approves every call when one newer grant replaces the automatic one, and never when a call is automatic. Grants for other calls change nothing. The tools of one server take one comparison.",
+      "For every number of grants, the list says that a person approves every call when one or two newer grants replace the automatic one, and never when a call is automatic. Grants for other calls change nothing. The tools of one server take one comparison.",
     authority: 'The answer of `search`: "(A person approves every call.)".',
     limits:
-      "When only more than 6 grants together replace the automatic one, the answer is open, because the comparison can take too long.",
+      "When it takes more than 6 grants to replace the automatic one, the answer is open, because the comparison can take too long.",
   },
   histories: {
     arbitrary: fc.record({
@@ -673,7 +677,8 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
       rest: fc.constantFrom(
         "no limits" as const,
         "the same limits" as const,
-        "several grants" as const,
+        "two grants" as const,
+        "pairs" as const,
         "nearly all" as const,
         "nothing" as const,
       ),
@@ -681,8 +686,9 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
     runs: 40,
     fixedSeeds: [1],
     states: [
-      "few together",
-      "many together",
+      "two together",
+      "a few are necessary",
+      "many are necessary",
       "one without limits",
       "one with the same limits",
       "a few calls are automatic",
@@ -690,9 +696,9 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
     ],
     constructed: [
       {
-        name: "three grants, several for the rest, and 40 for other calls",
-        enters: ["few together"],
-        build: (): Many => ({ narrow: 3, unrelated: 40, rest: "several grants" }),
+        name: "six necessary grants, and 40 for other calls",
+        enters: ["a few are necessary"],
+        build: (): Many => ({ narrow: 3, unrelated: 40, rest: "pairs" }),
       },
       {
         name: "40 grants after one without limits",
@@ -710,9 +716,14 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
         build: (): Many => ({ narrow: 0, unrelated: 9, rest: "the same limits" }),
       },
       {
-        name: "40 grants, and several for the rest",
-        enters: ["many together"],
-        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "several grants" }),
+        name: "40 grants after two that need approval for everything",
+        enters: ["two together"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "two grants" }),
+      },
+      {
+        name: "80 necessary grants",
+        enters: ["many are necessary"],
+        build: (): Many => ({ narrow: 40, unrelated: 0, rest: "pairs" }),
       },
       {
         name: "40 grants, and a few calls are automatic",
@@ -729,22 +740,29 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
   reached: ({ narrow, rest }) => {
     if (rest === "nothing") return ["most calls are automatic"];
     if (rest === "nearly all") return ["a few calls are automatic"];
-    if (rest === "several grants") return [narrow <= 6 ? "few together" : "many together"];
+    if (rest === "two grants") return ["two together"];
+    if (rest === "pairs") return [`${narrow <= 3 ? "a few" : "many"} are necessary`];
     return [`one ${rest === "no limits" ? "without" : "with the same"} limits`];
   },
   model: ({ narrow, rest }) => {
     if (rest === "nothing" || rest === "nearly all") return ["auto"];
-    return rest === "several grants" && narrow > 6 ? ["auto", "required"] : ["required"];
+    return rest === "pairs" && narrow > 3 ? ["auto", "required"] : ["required"];
   },
   driver: ({ narrow, unrelated, rest }, observe) => {
     const both = { in: [true, false] };
+    // Without a count, the automatic grant would allow no call at all.
+    const counts = Array.from({ length: Math.max(narrow, 1) }, (_, index) => index);
     const grants: ReadonlyArray<PlannedGrant> = [
-      grant("group", "auto", { repo: both, toString: both }),
+      grant("group", "auto", {
+        repo: both,
+        toString: both,
+        ...(rest === "pairs" ? { count: { in: counts } } : {}),
+      }),
       ...(rest === "no limits" ? [grant("group", "required")] : []),
       ...(rest === "the same limits"
         ? [grant("group", "required", { repo: both, toString: both })]
         : []),
-      ...(rest === "several grants"
+      ...(rest === "two grants"
         ? both.in.map((value) => grant("group", "required", { repo: value, toString: both }))
         : []),
       // Calls with the count of the newest grant and another size stay automatic.
@@ -753,9 +771,13 @@ oracleProperty<Many, ReadonlyArray<"auto" | "required">>({
             grant("group", "required", { repo: value, count: { not_in: [narrow - 1] } }),
           )
         : []),
-      ...Array.from({ length: narrow }, (_, index) =>
-        grant("group", "required", { count: index, size: index }),
-      ),
+      ...(rest === "pairs"
+        ? counts.flatMap((count) =>
+            both.in.map((repo) => grant("group", "required", { count, repo })),
+          )
+        : counts
+            .slice(0, narrow)
+            .map((count) => grant("group", "required", { count, size: count }))),
       ...Array.from({ length: unrelated }, (_, index) =>
         grant("group", "required", { repo: `repo-${index}`, toString: `owner-${index}` }),
       ),

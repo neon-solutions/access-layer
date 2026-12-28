@@ -1,0 +1,51 @@
+/** What a text stands for, and where each character of that starts in it. */
+export interface Reading {
+  readonly text: string;
+  readonly startOf: (index: number) => number;
+}
+
+export interface Notation {
+  /**
+   * What stands for something else that is not longer. The first group matches the end of a text
+   * when the next characters decide what it stands for.
+   */
+  readonly escapes: RegExp;
+  readonly meaningOf: (escape: string) => string;
+}
+
+/** Leaves out an unfinished end when the text `continues`. Otherwise it stands for itself. */
+export const readAs = (
+  { escapes, meaningOf }: Notation,
+  written: string,
+  continues?: boolean,
+): Reading => {
+  const starts = new Uint32Array(written.length + 1);
+  let text = "";
+  let at = 0;
+  let end = written.length;
+  /** Also notes that `next` is where the following character starts. */
+  const copyTo = (next: number) => {
+    for (let index = at; index <= next; index += 1) starts[text.length + index - at] = index;
+    text += written.slice(at, next);
+    at = next;
+  };
+  for (const { 0: escape, 1: unfinished, index } of written.matchAll(escapes)) {
+    if (unfinished !== undefined) {
+      if (continues) end = index;
+      break;
+    }
+    copyTo(index);
+    text += meaningOf(escape);
+    at = index + escape.length;
+  }
+  copyTo(end);
+  return { text, startOf: (position) => starts[position] ?? end };
+};
+
+/** Libraries disagree about the characters that they escape in a JSON string. */
+export const JSON_STRING: Notation = {
+  // Two numbers together can stand for one character.
+  escapes:
+    /\\ud[89ab][\da-f]{2}\\ud[c-f][\da-f]{2}|((?:\\ud[89ab][\da-f]{2})?\\(?:u[\da-f]{0,3})?$|\\ud[89ab][\da-f]{2}$)|\\u[\da-f]{4}|\\["\\/bfnrt]/giu,
+  meaningOf: (escape) => String(JSON.parse(`"${escape}"`)),
+};

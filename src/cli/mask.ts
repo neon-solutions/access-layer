@@ -1,7 +1,8 @@
 import { Stream } from "effect";
 
 import { finderOf, joined } from "../core/occurrences.ts";
-import { inJson, SHORTEST_SECRET } from "../core/references.ts";
+import { JSON_STRING, readAs, type Notation, type Reading } from "../core/readings.ts";
+import { SHORTEST_SECRET } from "../core/references.ts";
 
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
@@ -17,44 +18,37 @@ const forms = (value: string) => {
     bytes.toString("base64url"),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),
-    inJson(value),
+    // Programs put JSON into URLs.
+    JSON.stringify(value).slice(1, -1),
     // Programs print keys and certificates line by line.
     ...value.split(/\r?\n/u).map((line) => line.trim()),
   ];
 };
 
-/** What the program printed, and where each character of `text` starts in it. */
-interface Reading {
-  readonly text: string;
-  readonly startOf: (index: number) => number;
-}
+const decoded = (number: string) => String.fromCharCode(Number.parseInt(number.slice(1), 16));
 
-const decoded = (character: string) => String.fromCharCode(Number.parseInt(character.slice(1), 16));
-
-/** Reads every `%` with a number as the character that it stands for, and `+` as `plus`. */
-const readUrl = (printed: string, plus: string, final: boolean): Reading => {
-  // The next characters decide what an unfinished number is.
-  const end = final ? -1 : printed.search(/%[\da-f]?$/iu);
-  const known = end === -1 ? printed : printed.slice(0, end);
-  const characters = [...known.matchAll(/%[\da-f]{2}|[^]/giu)];
-  return {
-    text: characters
-      .map(([written]) =>
-        written.length === 3 ? decoded(written) : written === "+" ? plus : written,
-      )
-      .join(""),
-    startOf: (index) => characters[index]?.index ?? known.length,
-  };
+const URL_TEXT: Notation = {
+  escapes: /%[\da-f]{2}|(%[\da-f]?$)/giu,
+  meaningOf: decoded,
+};
+const FORM_TEXT: Notation = {
+  escapes: /%[\da-f]{2}|(%[\da-f]?$)|\+/giu,
+  meaningOf: (escape) => (escape === "+" ? " " : decoded(escape)),
+};
+const JSON_BYTES: Notation = {
+  escapes: JSON_STRING.escapes,
+  meaningOf: (escape) => toBytes(JSON_STRING.meaningOf(escape)),
 };
 
 /**
- * Programs disagree about the characters that have to be numbers in a URL, and about spaces. So
- * the values are searched in what a URL means, too.
+ * Programs disagree about the characters that they escape in a URL or in JSON. So the values are
+ * searched in what these mean, too.
  */
 const readingsOf = (printed: string, final: boolean): ReadonlyArray<Reading> => [
   { text: printed, startOf: (index) => index },
-  ...(/[%+]/u.test(printed) ? [readUrl(printed, "+", final)] : []),
-  ...(printed.includes("+") ? [readUrl(printed, " ", final)] : []),
+  ...(printed.includes("%") ? [readAs(URL_TEXT, printed, !final)] : []),
+  ...(printed.includes("+") ? [readAs(FORM_TEXT, printed, !final)] : []),
+  ...(printed.includes("\\") ? [readAs(JSON_BYTES, printed, !final)] : []),
 ];
 
 export interface Masker {

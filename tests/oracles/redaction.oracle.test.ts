@@ -42,6 +42,7 @@ import {
   secretPath,
   secretReferences,
 } from "../../src/core/references.ts";
+import { inJsonWith, JSON_WRITERS, type JsonWriter } from "./json-text.ts";
 import { attempt, byCheckpoint } from "./support.ts";
 
 const MARKER = "[redacted]";
@@ -200,9 +201,15 @@ oracleProperty<Text, string>({
 
 // "everywhere in an answer". A leaf has the secret in one of the ways that JSON allows.
 
-const HIDDEN = ["swordfish", "12345678", '-----BEGIN KEY-----\nab"cd\n-----END KEY-----'] as const;
+const HIDDEN = [
+  "swordfish",
+  "12345678",
+  '-----BEGIN KEY-----\nab"cd\n-----END KEY-----',
+  "é/<🔑>&'c:\\users'",
+] as const;
 type Leaf =
-  | { readonly as: "text" | "key" | "JSON in text" | "part of a key"; readonly secret: number }
+  | { readonly as: "text" | "key" | "part of a key"; readonly secret: number }
+  | { readonly as: "JSON in text"; readonly secret: number; readonly writer: JsonWriter }
   | { readonly as: "number" }
   | { readonly as: "negative number" }
   | { readonly as: "two keys" }
@@ -213,13 +220,13 @@ type Answer =
 
 const leaf: fc.Arbitrary<Leaf> = fc.oneof(
   fc.record({
-    as: fc.constantFrom(
-      "text" as const,
-      "key" as const,
-      "JSON in text" as const,
-      "part of a key" as const,
-    ),
+    as: fc.constantFrom("text" as const, "key" as const, "part of a key" as const),
     secret: fc.nat({ max: HIDDEN.length - 1 }),
+  }),
+  fc.record({
+    as: fc.constant("JSON in text" as const),
+    secret: fc.nat({ max: HIDDEN.length - 1 }),
+    writer: fc.constantFrom(...JSON_WRITERS),
   }),
   fc.record({ as: fc.constant("number" as const) }),
   fc.record({ as: fc.constant("negative number" as const) }),
@@ -267,7 +274,7 @@ const build = (plan: Answer, show: (secret: string) => string): unknown => {
     case "part of a key":
       return { [`<${text}>`]: 1 };
     case "JSON in text":
-      return JSON.stringify({ value: text });
+      return `{"path":"C:\\\\é","value":"${inJsonWith(at.writer, text)}","next":"\\u00e9"}`;
   }
 };
 
@@ -288,7 +295,14 @@ oracleProperty<Answer, unknown>({
     arbitrary: answer,
     runs: 150,
     fixedSeeds: [1],
-    states: ["key", "two keys", "number", "several lines in JSON", "nested"],
+    states: [
+      "key",
+      "two keys",
+      "number",
+      "several lines in JSON",
+      "nested",
+      ...JSON_WRITERS.map((writer) => `JSON from ${writer}`),
+    ],
     constructed: [
       {
         name: "a secret is the key of an object",
@@ -308,8 +322,13 @@ oracleProperty<Answer, unknown>({
       {
         name: "a private key is in the JSON text of an answer",
         enters: ["several lines in JSON"],
-        build: () => inLeaf({ as: "JSON in text", secret: 2 }),
+        build: () => inLeaf({ as: "JSON in text", secret: 2, writer: "JavaScript" }),
       },
+      ...JSON_WRITERS.map((writer) => ({
+        name: `a secret with many signs is in the JSON text of an answer from ${writer}`,
+        enters: [`JSON from ${writer}`],
+        build: () => inLeaf({ as: "JSON in text", secret: 3, writer }),
+      })),
       {
         name: "a list in a list",
         enters: ["nested"],
@@ -329,6 +348,7 @@ oracleProperty<Answer, unknown>({
       ...(leaves.some((at) => at.as === "JSON in text" && at.secret === 2)
         ? ["several lines in JSON"]
         : []),
+      ...leaves.flatMap((at) => (at.as === "JSON in text" ? [`JSON from ${at.writer}`] : [])),
       ...(plan.in === "list" &&
       plan.items.some((item) => item.in === "list" && item.items.length > 0)
         ? ["nested"]

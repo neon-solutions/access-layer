@@ -1,6 +1,6 @@
 /*
 This oracle owns the output of a program that `access-layer run` starts with secrets in its
-environment. It owns `src/cli/mask.ts` and `src/core/occurrences.ts`.
+environment. It owns `src/cli/mask.ts`, `src/core/occurrences.ts` and `src/core/readings.ts`.
 
 ```ts
 const masker = makeMasker(["abcdef"]);
@@ -30,6 +30,7 @@ import { Effect, Stream } from "effect";
 import fc from "fast-check";
 
 import { makeMasker, maskStream } from "../../src/cli/mask.ts";
+import { inJsonWith, JSON_WRITERS } from "./json-text.ts";
 import { attempt, attemptAsync, byCheckpoint } from "./support.ts";
 
 const SHORTEST = 6;
@@ -268,6 +269,8 @@ const SECRETS = [
   "abc%23@def%C3g",
   "demo@123%",
   "demo@123%a",
+  "é/<🔑>&'c:\\users'",
+  "clé:\\keys\\",
 ] as const;
 /** What the program prints after a value. After nothing, the end of a value can look unfinished. */
 const ENDINGS = [" done\n", ""] as const;
@@ -285,8 +288,9 @@ const SPELLINGS = [
   "in a form, with Python",
   "as the password in a URL",
   "Base64 in a URL",
-  "in JSON",
+  "JSON in a URL",
   "line by line",
+  ...JSON_WRITERS.map((writer) => `in JSON, with ${writer}` as const),
 ] as const;
 
 interface Print {
@@ -346,22 +350,39 @@ const spell = ({ secret, spelling }: Pick<Print, "secret" | "spelling">): string
     }
     case "Base64 in a URL":
       return encodeURIComponent(base64);
-    case "in JSON":
-      return JSON.stringify([value]).slice(2, -2);
+    case "JSON in a URL":
+      return encodeURIComponent(JSON.stringify([value]).slice(2, -2));
     case "line by line":
       return value.split("\n").join("\r\n   ");
+    case "in JSON, with JavaScript":
+      return inJsonWith("JavaScript", value);
+    case "in JSON, with Python":
+      return inJsonWith("Python", value);
+    case "in JSON, with PHP":
+      return inJsonWith("PHP", value);
+    case "in JSON, with Swift":
+      return inJsonWith("Swift", value);
+    case "in JSON, with Go":
+      return inJsonWith("Go", value);
+    case "in JSON, with .NET":
+      return inJsonWith(".NET", value);
   }
 };
 
+/** A program that asks a question waits for the answer, so the question has to be there. */
+const isWaiting = (before: unknown, expected: string, ending: string) =>
+  ending !== "" && before !== expected;
+
 oracleProperty<Print, string>({
   id: "mask/spellings",
-  owns: ["src/cli/mask.ts"],
+  owns: ["src/cli/mask.ts", "src/core/readings.ts"],
   law: {
     statement:
-      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line.",
+      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line. The text after it does not wait for more output.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
-    limits: "Base64 in lines of 76 characters, and Base64 of more than the value, are not found.",
+    limits:
+      "Base64 in lines of 76 characters, and Base64 of more than the value, are not found. JSON in a URL is found when JavaScript wrote it.",
   },
   histories: {
     arbitrary: fc.record({
@@ -373,28 +394,43 @@ oracleProperty<Print, string>({
     runs: 100,
     fixedSeeds: [1],
     states: [...SPELLINGS],
-    constructed: SPELLINGS.flatMap((spelling) => [
-      {
-        name: `a key ${spelling}`,
-        enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: 2, spelling, ending: " done\n" }),
-      },
-      {
-        name: `a value with many signs ${spelling}`,
-        enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: 6, spelling }),
-      },
-      {
-        name: `a value with \`%23\` ${spelling}`,
-        enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: 7, spelling }),
-      },
-      {
-        name: `a value with \`%\` at its end ${spelling}, and nothing after it`,
-        enters: [spelling],
-        build: (base: Print) => ({ ...base, secret: 8, spelling, ending: "" }),
-      },
-    ]),
+    constructed: [
+      ...[-1, 0].map((more) => ({
+        name: `a chunk ends ${more === 0 ? "after" : "inside of"} the last \`\\\\\` of a value in JSON`,
+        enters: ["in JSON, with Python"],
+        build: (): Print => {
+          const print = { secret: 11, spelling: "in JSON, with Python" } as const;
+          return { ...print, ending: " done\n", cut: `key=${spell(print)}`.length + more };
+        },
+      })),
+      ...SPELLINGS.flatMap((spelling) => [
+        {
+          name: `a key ${spelling}`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 2, spelling, ending: " done\n" }),
+        },
+        {
+          name: `a value with many signs ${spelling}`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 6, spelling }),
+        },
+        {
+          name: `a value with \`%23\` ${spelling}`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 7, spelling }),
+        },
+        {
+          name: `a value with signs of several bytes ${spelling}`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 10, spelling }),
+        },
+        {
+          name: `a value with \`%\` at its end ${spelling}, and nothing after it`,
+          enters: [spelling],
+          build: (base: Print): Print => ({ ...base, secret: 8, spelling, ending: "" }),
+        },
+      ]),
+    ],
   },
   reached: ({ spelling }) => [spelling],
   model: ({ secret, spelling, ending }) => {
@@ -410,14 +446,19 @@ oracleProperty<Print, string>({
         masker.push(bytes.subarray(plan.cut)),
         masker.end(),
       ];
+      observe("before the end", Buffer.concat(parts.slice(0, -1)).toString());
       observe("screen", Buffer.concat(parts).toString());
     });
   },
-  check: (_, observations, expected) => {
+  check: ({ ending }, observations, expected) => {
     const seen = byCheckpoint(observations);
+    const before = seen.get("before the end");
     return (
       differs("error", "spellings", seen.get("error"), undefined) ??
       differs("screen", "spellings", seen.get("screen"), expected) ??
+      (isWaiting(before, expected, ending)
+        ? differs("before the end", "spellings", before, expected)
+        : undefined) ??
       pass
     );
   },
@@ -462,10 +503,10 @@ const written = ({ secret, numbers, keepsPercent, small, space }: Numbers) =>
 
 oracleProperty<Numbers, string>({
   id: "mask/numbers",
-  owns: ["src/cli/mask.ts"],
+  owns: ["src/cli/mask.ts", "src/core/readings.ts"],
   law: {
     statement:
-      "For every value and every choice of characters that a URL has as numbers, the output has one `***` instead of the value, and no chunk shows a part of it.",
+      "For every value and every choice of characters that a URL has as numbers, the output has one `***` instead of the value, no chunk shows a part of it, and the text after it does not wait for more output.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
     limits:
@@ -593,13 +634,16 @@ oracleProperty<Numbers, string>({
       );
     });
   },
-  check: (_, observations, expected) => {
+  check: ({ ending }, observations, expected) => {
     const seen = byCheckpoint(observations);
     const screens = seen.get("screens");
     const error = differs("error", "numbers", seen.get("error"), undefined);
     if (error) return error;
     const all = Array.isArray(screens) ? screens.map(String) : [];
     const early = all.find((screen) => !expected.startsWith(screen));
+    if (isWaiting(all.at(-2), expected, ending)) {
+      return violation("screens", `${JSON.stringify(all.at(-2))} before the end`, "numbers");
+    }
     return early === undefined
       ? (differs("screens", "numbers", all.at(-1), expected) ?? pass)
       : violation("screens", `${JSON.stringify(early)} is not in ${expected}`, "numbers");

@@ -29,7 +29,7 @@ Some services do not name themselves in that answer. A hostile server can then s
 ## What agents see
 
 - MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
-- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters, also when they are a number or inside of a JSON text. It cannot find a value that a server encodes differently, such as in Base64.
+- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters, also when they are a number or inside of a JSON text, whatever characters the server escapes there. It cannot find a value that a server encodes differently, such as in Base64.
 - `access-layer run` gives the value to the program. An agent that controls the program can print it in another encoding. Grant `secrets.read` only when an agent may know the value, and use an MCP server with a reference otherwise.
 
 ## Code mode
