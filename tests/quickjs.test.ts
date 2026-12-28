@@ -206,7 +206,8 @@ test("a program that does not wait for its calls hears that some were not sent",
   expect(started).toHaveLength(50);
   expect(result).toMatchObject({
     type: "failed",
-    error: "The program ended before 70 of its tool calls were sent. Await every call.",
+    error:
+      "The program ended before 70 of its tool calls were sent. The others were sent. Await every call.",
   });
 });
 

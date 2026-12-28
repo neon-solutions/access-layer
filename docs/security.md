@@ -48,6 +48,9 @@ These limits protect the memory of the server:
 | Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
 | Arguments of all open calls of an organization         | 16 million characters                      |
 | Arguments of a call that a person has to approve       | 50,000 characters                          |
+| Result of a program                                    | 200 KB                                     |
+| Name of a secret                                       | 128 characters                             |
+| Value of a secret                                      | 65,536 characters                          |
 | Secrets of an organization                             | 2,000                                      |
 | Description of a tool                                  | 100,000 characters                         |
 | Descriptions of all tools of an organization           | 2 million characters                       |
@@ -57,7 +60,7 @@ These limits protect the memory of the server:
 | Note                                                   | 4,000 characters                           |
 | All headers of an MCP server, or all limits of a grant | 10,000 characters                          |
 
-A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. Set `ACCESS_LAYER_SIGNUPS=open` only when you trust everybody who can reach the server with that.
+A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. With `ACCESS_LAYER_SIGNUPS=open`, anybody who can reach the server can create such an agent, so set it only when you trust all of them.
 
 ## Requests to MCP servers
 

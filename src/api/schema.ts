@@ -13,7 +13,7 @@ const isShort = Schema.makeFilter((value: object) =>
 /** Names used in capabilities, so no dots, slashes or wildcards. */
 export const SecretName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, {
-    message: "Use letters, digits and underscores, starting with a letter or underscore",
+    message: "Use up to 128 letters, digits and underscores, starting with a letter or underscore",
   }),
 );
 

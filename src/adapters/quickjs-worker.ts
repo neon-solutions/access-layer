@@ -96,7 +96,7 @@ port.on("message", async (message: ToWorker) => {
   openCharacters = 0;
   queue.length = 0;
   if (result.type === "completed" && unsent > 0) {
-    const error = `The program ended before ${unsent} of its tool calls were sent. Await every call.`;
+    const error = `The program ended before ${unsent} of its tool calls were sent. The others were sent. Await every call.`;
     return send({ type: "done", result: { type: "failed", error, logs: result.logs }, reusable });
   }
   send({ type: "done", result, reusable });

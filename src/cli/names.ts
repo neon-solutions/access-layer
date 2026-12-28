@@ -14,7 +14,7 @@ export const secretArgument = (text: string) => {
     ? Effect.succeed(secret)
     : Effect.fail(
         new CliFailure({
-          message: `Not the name of a secret: ${text}. Use <project>/<NAME>, such as billing/STRIPE_KEY, or <NAME> for the project default.`,
+          message: `Not the name of a secret: ${text}. Use <project>/<NAME>, such as billing/STRIPE_KEY, or <NAME> for the project default. A name has up to 128 letters, digits and underscores.`,
         }),
       );
 };
