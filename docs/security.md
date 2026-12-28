@@ -68,7 +68,7 @@ A program counts until its last call ended. An agent with many large calls can s
 
 ## Requests to MCP servers
 
-access-layer refuses private, loopback and link-local addresses, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
+access-layer refuses private, loopback, link-local and other special addresses, IPv6 addresses outside of `2000::/3`, and IPv6 addresses that carry an IPv4 address. It checks what DNS answers, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
 
 ## Audit log
 

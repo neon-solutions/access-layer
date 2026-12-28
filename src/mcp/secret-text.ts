@@ -2,13 +2,28 @@ import type { AgentAccess } from "../api/schema.ts";
 
 type VisibleSecret = AgentAccess["secrets"][number];
 
-const DAY_MS = 24 * 60 * 60_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Rounds up, in a unit that is small enough for the time that is left. */
+const describeTimeLeft = (left: number) => {
+  const [unit, size]: readonly [string, number] =
+    left < 2 * HOUR_MS
+      ? ["minute", MINUTE_MS]
+      : left < 2 * DAY_MS
+        ? ["hour", HOUR_MS]
+        : ["day", DAY_MS];
+  const amount = Math.ceil(left / size);
+  return `in ${amount} ${unit}${amount === 1 ? "" : "s"}`;
+};
 
 const describeExpiry = (expiresAt: string, now: number) => {
-  const days = Math.ceil((Date.parse(expiresAt) - now) / DAY_MS);
+  const left = Date.parse(expiresAt) - now;
   const date = expiresAt.slice(0, 16).replace("T", " ");
-  if (days <= 0) return `expired ${date} UTC, needs a new value`;
-  return `expires ${date} UTC (in ${days} ${days === 1 ? "day" : "days"})`;
+  return left <= 0
+    ? `expired ${date} UTC, needs a new value`
+    : `expires ${date} UTC (${describeTimeLeft(left)})`;
 };
 
 const describeUse = ({ read, write }: VisibleSecret) => {
