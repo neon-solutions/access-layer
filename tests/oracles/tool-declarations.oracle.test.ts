@@ -838,6 +838,7 @@ oracleProperty<Knot, Printed>({
     states: [
       "contains itself",
       "grows with each part",
+      "grows wide",
       "choice of itself",
       "fits",
       "split and too long",
@@ -896,6 +897,18 @@ oracleProperty<Knot, Printed>({
         }),
       },
       {
+        name: "65 choices of 65 choices in allOf",
+        enters: ["grows wide"],
+        build: (base): Knot => ({
+          ...plainKnot(base),
+          width: 65,
+          parts: 2,
+          described: true,
+          split: true,
+          wrapped: "choice",
+        }),
+      },
+      {
         name: "90 arguments with 90 more in each",
         enters: ["fills up"],
         build: (base): Knot => ({ ...plainKnot(base), width: 90, parts: 2, described: false }),
@@ -933,6 +946,7 @@ oracleProperty<Knot, Printed>({
         ...(last && width < 9 && parts === 1 ? ["after a too long enum"] : []),
       ];
     }
+    if (split && described && width > 50 && parts > 1) return ["grows wide"];
     if (split && described && width > 70) return ["too long descriptions"];
     if (width > 70 && parts > 1) return ["fills up"];
     if (width ** parts <= 36 && parts > 1) return ["fits"];
@@ -1416,16 +1430,31 @@ interface Wide {
   readonly needed: boolean;
 }
 
+/** The lines of the names, where every type counts as 10 characters. */
+const charactersOf = ({ names, needed }: Wide) =>
+  Array.from({ length: names }, (_, at) =>
+    needed && at === 0 ? "    p0: " : `    p${at}?: `,
+  ).reduce((sum, start) => sum + start.length + 10, "  }".length);
+
+/** The names that fit, when none is needed. */
+const LAST_THAT_FITS = 956;
+
 oracleProperty<
   Wide,
-  { readonly atMost: number; readonly names: number; readonly optional: boolean }
+  {
+    readonly atMost: number;
+    readonly names: number | "open";
+    readonly typed: number | "open";
+    readonly optional: boolean;
+  }
 >({
   id: "declarations/wide",
   owns: ["src/core/declarations.ts"],
   law: {
     statement:
-      "For every number of names in one type, the declaration has at most 20,000 characters, plus one line for each argument. The names of the arguments are always there, and a call can leave out the arguments only when none is needed, also when they do not fit.",
-    authority: 'docs/security.md, "Limits": the types of a tool in an answer of `search`.',
+      "For every number of names in one type, the declaration has at most 20,000 characters, plus one line for each argument. The names of the arguments are always there. The ones inside an argument are there with their types when they fit, where each type counts as 10 characters. A call can leave out the arguments only when none is needed, also when they do not fit.",
+    authority:
+      'docs/security.md, "Limits": the types of a tool in an answer of `search`, and the text below the table.',
     limits: "At most 3,000 names. Arguments in `allOf` that do not fit are not named.",
   },
   histories: {
@@ -1437,12 +1466,39 @@ oracleProperty<
     }),
     runs: 40,
     fixedSeeds: [1],
-    states: ["too many inside an argument", "too many in allOf", "many arguments", "fits"],
+    states: [
+      "too many inside an argument",
+      "one too many inside an argument",
+      "just fits",
+      "too many in allOf",
+      "many arguments",
+      "fits",
+    ],
     constructed: [
       {
         name: "1,500 names inside an argument",
         enters: ["too many inside an argument"],
         build: () => ({ names: 1500, inside: "an argument", type: "string", needed: false }),
+      },
+      {
+        name: "as many names inside an argument as fit",
+        enters: ["just fits"],
+        build: () => ({
+          names: LAST_THAT_FITS,
+          inside: "an argument",
+          type: "string",
+          needed: false,
+        }),
+      },
+      {
+        name: "one more name inside an argument",
+        enters: ["one too many inside an argument"],
+        build: () => ({
+          names: LAST_THAT_FITS + 1,
+          inside: "an argument",
+          type: "string",
+          needed: false,
+        }),
       },
       {
         name: "2,200 arguments in allOf",
@@ -1461,18 +1517,27 @@ oracleProperty<
       },
     ],
   },
-  reached: ({ names, inside }) => {
+  reached: ({ names, inside, needed }) => {
     if (names <= 100) return ["fits"];
     if (inside === "the arguments") return ["many arguments"];
-    if (names < 2100)
-      return inside === "an argument" && names >= 1400 ? ["too many inside an argument"] : [];
-    return [inside === "allOf" ? "too many in allOf" : "too many inside an argument"];
+    if (inside === "allOf") return names >= 2100 ? ["too many in allOf"] : [];
+    if (needed) return [];
+    if (names === LAST_THAT_FITS) return ["just fits"];
+    if (names === LAST_THAT_FITS + 1) return ["one too many inside an argument"];
+    return names >= 1400 ? ["too many inside an argument"] : [];
   },
-  model: ({ names, inside, needed }) => ({
-    atMost: MAX_CHARACTERS + (inside === "the arguments" ? names : 1) * 2 * LINE + CALL,
-    names: inside === "the arguments" || names <= 100 ? names : 0,
-    optional: !needed,
-  }),
+  model: (wide) => {
+    const { names, inside, type, needed } = wide;
+    const allNamed = inside === "the arguments" || names <= 100;
+    // The arguments and the argument count as types too.
+    const fits = 10 + 10 + charactersOf(wide) <= MAX_CHARACTERS;
+    return {
+      atMost: MAX_CHARACTERS + (inside === "the arguments" ? names : 1) * 2 * LINE + CALL,
+      names: inside === "an argument" ? (fits ? names : 0) : allNamed ? names : "open",
+      typed: inside === "an argument" && type !== "list" ? (fits ? names : 0) : "open",
+      optional: !needed,
+    };
+  },
   driver: ({ names, inside, type, needed }, observe) => {
     const of: JsonObject =
       type === "list" ? { type: "array", items: { type: "string" } } : { type };
@@ -1491,10 +1556,11 @@ oracleProperty<
       const declaration = declare(schema);
       observe("characters", declaration.length);
       observe("names", [...declaration.matchAll(/^ +p\d+\??: /gmu)].length);
+      observe("typed", [...declaration.matchAll(/^ +p\d+\??: (?!unknown)/gmu)].length);
       observe("optional", declaration.includes("(args?: "));
     });
   },
-  check: (_, observations, { atMost, names, optional }) => {
+  check: (_, observations, { atMost, names, typed, optional }) => {
     const seen = byCheckpoint(observations);
     const error = differs("error", "wide", seen.get("error"), undefined);
     if (error) return error;
@@ -1503,7 +1569,8 @@ oracleProperty<
       return violation("characters", `${characters} is more than ${atMost}`, "wide");
     }
     return (
-      (names === 0 ? undefined : differs("names", "wide", seen.get("names"), names)) ??
+      (names === "open" ? undefined : differs("names", "wide", seen.get("names"), names)) ??
+      (typed === "open" ? undefined : differs("typed", "wide", seen.get("typed"), typed)) ??
       differs("optional", "wide", seen.get("optional"), optional) ??
       pass
     );

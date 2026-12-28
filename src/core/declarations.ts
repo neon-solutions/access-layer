@@ -31,7 +31,7 @@ interface Place {
   readonly budget: { left: number };
   readonly depth: number;
   readonly indent: string;
-  /** The object around this type paid for a short type already. */
+  /** The schema around this one paid for a short type, and does not need it itself. */
   readonly paid?: boolean;
   /** The references that led here. One that comes up again would never end. */
   readonly inside: ReadonlyArray<unknown>;
@@ -195,13 +195,22 @@ const print = (schema: unknown, outer: Place): Printed => {
   if (Array.isArray(schema["enum"])) return printLiterals(schema["enum"], place);
   if ("const" in schema) return printLiterals([schema["const"]], place);
   const reference = schema["$ref"];
+  const types = typesOf(schema);
+  const parts: ReadonlyArray<(at: Place) => Printed> = [
+    ...(typeof reference === "string" ? [(at: Place) => printReference(reference, at)] : []),
+    ...listOf(schema["allOf"]).map((part) => (at: Place) => print(part, at)),
+    ...[schema["anyOf"], schema["oneOf"]].map((variants) => (at: Place) => {
+      const [first, ...others] = listOf(variants);
+      return unionOf([
+        ...(first === undefined ? [] : [print(first, at)]),
+        ...others.map((variant) => print(variant, place)),
+      ]);
+    }),
+  ];
   return intersectionOf([
-    unionOf(typesOf(schema).map((type) => printType(type, schema, place))),
-    ...(typeof reference === "string" ? [printReference(reference, place)] : []),
-    ...listOf(schema["allOf"]).map((part) => print(part, place)),
-    ...[schema["anyOf"], schema["oneOf"]].map((variants) =>
-      unionOf(listOf(variants).map((variant) => print(variant, place))),
-    ),
+    unionOf(types.map((type) => printType(type, schema, place))),
+    // Without a type of its own, the schema only leads to others.
+    ...parts.map((part, index) => part({ ...place, paid: types.length === 0 && index === 0 })),
   ]);
 };
 

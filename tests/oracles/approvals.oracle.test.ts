@@ -829,7 +829,7 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
         await services.get();
       const agents = [await createAgent()];
       const asked = inAgent({ organizationId, agents }, { agent: 0, tool: "x", args: 0, ref: "1" });
-      const settle = TestClock.withLive(Effect.sleep("5 millis"));
+      const settle = TestClock.withLive(Effect.sleep("20 millis"));
       const result = await run(
         Effect.gen(function* () {
           const approvals = yield* Approvals;

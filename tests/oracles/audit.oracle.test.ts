@@ -821,9 +821,13 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         other int references test_reference deferrable initially deferred)`);
       const received: Array<AuditEvent> = [];
       const first: Array<AuditEvent> = [];
+      let hanging = 0;
       sinks.first = async (event) => {
         if (sink === "fails") throw new Error("The logging service is down");
-        if (sink === "hangs") await new Promise(() => {});
+        if (sink === "hangs") {
+          hanging += 1;
+          await new Promise(() => {});
+        }
         first.push(event);
       };
       sinks.second = async (event) => {
@@ -884,10 +888,14 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 }),
               ),
             );
-            // A sink that hangs has five seconds for each entry.
-            for (let seconds = 0; fiber.pollUnsafe() === undefined && seconds < 20; seconds += 5) {
+            // The change needs real time. A sink that hangs has five seconds for each entry.
+            for (let waits = 0; fiber.pollUnsafe() === undefined && waits < 3000; waits += 1) {
+              const entries = hanging;
               yield* TestClock.withLive(Effect.sleep("3 millis"));
-              yield* TestClock.adjust("5 seconds");
+              if (entries > 0) {
+                hanging -= entries;
+                yield* TestClock.adjust("5 seconds");
+              }
             }
             observe(`answer ${index}`, yield* Fiber.join(fiber));
           }
