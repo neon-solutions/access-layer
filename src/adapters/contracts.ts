@@ -24,11 +24,20 @@ export interface CodeTool {
   readonly name: string;
 }
 
+interface Answer {
+  /**
+   * The program gets its answers one at a time in this order, from 0 on. A program that starts
+   * again gets them in the order of its first run, so it takes the same path. Answers without a
+   * position come when they are there.
+   */
+  readonly position?: number | undefined;
+}
+
 export type ToolOutcome =
   /** The value as JSON text, because it takes many times as much memory as an object. */
-  | { readonly type: "result"; readonly json: string }
+  | (Answer & { readonly type: "result"; readonly json: string })
   /** Thrown inside the program as an `Error`. */
-  | { readonly type: "error"; readonly message: string }
+  | (Answer & { readonly type: "error"; readonly message: string })
   /** The call waits for a person. The program stops here and runs again later. */
   | { readonly type: "suspend" };
 

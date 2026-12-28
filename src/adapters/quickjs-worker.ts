@@ -1,6 +1,6 @@
 import { parentPort } from "node:worker_threads";
 
-import type { CodeResult, CodeRun, CodeTool } from "./contracts.ts";
+import type { CodeResult, CodeRun, CodeTool, ToolOutcome } from "./contracts.ts";
 import { runProgram } from "./quickjs-program.ts";
 
 export type ToWorker =
@@ -11,9 +11,7 @@ export type ToWorker =
       readonly seed: CodeRun["seed"];
       readonly limits: CodeRun["limits"];
     }
-  | { readonly type: "value"; readonly id: number; readonly json: string }
-  | { readonly type: "error"; readonly id: number; readonly message: string }
-  | { readonly type: "suspend"; readonly id: number };
+  | { readonly type: "answer"; readonly id: number; readonly outcome: ToolOutcome };
 
 export type FromWorker =
   | { readonly type: "computing"; readonly leftMs: number | undefined }
@@ -30,10 +28,9 @@ if (!parentPort) throw new Error("This file is the entry of a worker thread");
 const port = parentPort;
 const send = (message: FromWorker) => port.postMessage(message);
 
-type Outcome = Awaited<ReturnType<CodeRun["callTool"]>>;
 interface Call {
   readonly message: Extract<FromWorker, { type: "call" }>;
-  readonly answer: (outcome: Outcome) => void;
+  readonly answer: (outcome: ToolOutcome) => void;
 }
 let calls = 0;
 
@@ -68,10 +65,7 @@ const close = (id: number) => {
  */
 port.on("message", async (message: ToWorker) => {
   if (message.type !== "run") {
-    const answer = close(message.id);
-    if (message.type === "value") answer?.({ type: "result", json: message.json });
-    else if (message.type === "error") answer?.({ type: "error", message: message.message });
-    else answer?.({ type: "suspend" });
+    close(message.id)?.(message.outcome);
     return sendCalls();
   }
   const { result, intact: reusable } = await runProgram({

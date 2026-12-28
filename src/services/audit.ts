@@ -5,7 +5,7 @@ import type { AuditEntry } from "../api/schema.ts";
 import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
 import { canonicalJson, mapStrings, storable, truncate } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
-import { jsonb, orUnavailable } from "../db/helpers.ts";
+import { jsonb, onlyRow, orUnavailable } from "../db/helpers.ts";
 import { Unavailable } from "../api/errors.ts";
 
 class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
@@ -134,9 +134,11 @@ export class Audit extends Context.Service<
       const append = Effect.fn("audit.append")(function* (input: AuditInput) {
         const org = input.organizationId;
         // The update without a change locks the row until the transaction ends.
-        const [head] = yield* sql<{ seq: number; hash: string }>`insert into al_audit_head
+        const head = yield* sql<{ seq: number; hash: string }>`insert into al_audit_head
           (org_id, seq, hash) values (${org}, 0, '')
-          on conflict (org_id) do update set org_id = excluded.org_id returning seq, hash`;
+          on conflict (org_id) do update set org_id = excluded.org_id returning seq, hash`.pipe(
+          Effect.flatMap(onlyRow),
+        );
         const at = new Date(yield* Clock.currentTimeMillis);
         // A round trip through JSON gives the exact value that the database returns later.
         const detail: Record<string, unknown> = JSON.parse(
@@ -144,7 +146,7 @@ export class Audit extends Context.Service<
         );
         const event = {
           organizationId: org,
-          seq: Number(head?.seq ?? 0) + 1,
+          seq: Number(head.seq) + 1,
           at: at.toISOString(),
           actorType: input.actor.type,
           actorId: input.actor.id,
@@ -154,7 +156,7 @@ export class Audit extends Context.Service<
           outcome: input.outcome ?? "ok",
           detail,
         };
-        const entryHash = yield* chainHash(head?.hash ?? "", event);
+        const entryHash = yield* chainHash(head.hash, event);
         yield* sql`with entry as (insert into al_audit
           (org_id, seq, at, actor_type, actor_id, actor_name, action, target, outcome, detail, hash)
           values (${org}, ${event.seq}, ${at}, ${event.actorType}, ${event.actorId},
@@ -236,18 +238,18 @@ export class Audit extends Context.Service<
         }, orUnavailable("Reading the audit log")),
         verify: Effect.fn("audit.verify")(function* ({ organizationId }) {
           // One statement, because the server writes entries while this runs.
-          const [log] = yield* sql<{ seq: number; hash: string; newest: number }>`
+          const log = yield* sql<{ seq: number; hash: string; newest: number }>`
             select coalesce(max(h.seq), 0) as seq, coalesce(max(h.hash), '') as hash,
               (select coalesce(max(seq), 0) from al_audit where org_id = ${organizationId}) as newest
-            from al_audit_head h where h.org_id = ${organizationId}`;
-          const last = Number(log?.seq ?? 0);
-          const lastHash = log?.hash ?? "";
+            from al_audit_head h where h.org_id = ${organizationId}`.pipe(Effect.flatMap(onlyRow));
+          const last = Number(log.seq);
+          const lastHash = log.hash;
           let read = Number.MIN_SAFE_INTEGER;
           let previous = "";
           let entries = 0;
           for (;;) {
             const rows = yield* sql<AuditRow>`select * from al_audit
-              where org_id = ${organizationId} and seq > ${read} and seq <= ${log?.newest ?? 0}
+              where org_id = ${organizationId} and seq > ${read} and seq <= ${log.newest}
               order by seq limit ${VERIFY_PAGE}`;
             if (rows.length === 0) break;
             for (const row of rows) {

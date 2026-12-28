@@ -603,14 +603,7 @@ oracleProperty<AtOnce, { readonly go: number; readonly open: number }>({
         "open",
         new Set(checks.flatMap((each) => (each.approved ? [] : [each.approvalId]))).size,
       );
-      observe(
-        "other refusals",
-        answers.filter(
-          (answer) =>
-            Exit.isFailure(answer) &&
-            !JSON.stringify(answer).includes("This call is already running"),
-        ).length,
-      );
+      observe("refusals", answers.filter((answer) => Exit.isFailure(answer)).length);
     }),
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
@@ -618,7 +611,7 @@ oracleProperty<AtOnce, { readonly go: number; readonly open: number }>({
       differs("error", "at once", seen.get("error"), undefined) ??
       differs("go", "at once", seen.get("go"), expected.go) ??
       differs("open", "at once", seen.get("open"), expected.open) ??
-      differs("other refusals", "at once", seen.get("other refusals"), 0) ??
+      differs("refusals", "at once", seen.get("refusals"), 0) ??
       pass
     );
   },
@@ -636,7 +629,8 @@ oracleProperty<AtOnce, { readonly go: number; readonly open: number }>({
 interface Waiting {
   /** The answer comes in the middle of this second. Null means never. */
   readonly answered: number | null;
-  readonly decision: "approve" | "deny";
+  /** With the agent, its requests are gone too. */
+  readonly decision: "approve" | "deny" | "remove the agent";
   readonly seconds: number;
 }
 
@@ -652,12 +646,12 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
   histories: {
     arbitrary: fc.record({
       answered: fc.constantFrom(null, 0, 1, 2, 3, 4),
-      decision: fc.constantFrom("approve" as const, "deny" as const),
+      decision: fc.constantFrom("approve" as const, "deny" as const, "remove the agent" as const),
       seconds: fc.integer({ min: 0, max: 5 }),
     }),
     runs: 10,
     fixedSeeds: [1],
-    states: ["answer in time", "no answer", "too late"],
+    states: ["answer in time", "no answer", "too late", "agent removed"],
     constructed: [
       {
         name: "the answer comes in the second second",
@@ -670,23 +664,32 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
         build: () => ({ answered: null, decision: "approve", seconds: 2 }),
       },
       {
+        name: "somebody removes the agent",
+        enters: ["agent removed"],
+        build: () => ({ answered: 1, decision: "remove the agent", seconds: 4 }),
+      },
+      {
         name: "the answer comes after the call gave up",
         enters: ["too late"],
         build: () => ({ answered: 3, decision: "deny", seconds: 2 }),
       },
     ],
   },
-  reached: ({ answered, seconds }) => {
+  reached: ({ answered, decision, seconds }) => {
     if (answered === null) return ["no answer"];
+    if (answered < seconds && decision === "remove the agent") return ["agent removed"];
     return [answered < seconds ? "answer in time" : "too late"];
   },
   model: ({ answered, decision, seconds }) =>
     answered !== null && answered < seconds
-      ? { status: decision === "approve" ? "approved" : "denied", after: answered + 1 }
+      ? {
+          status: { approve: "approved", deny: "denied", "remove the agent": "expired" }[decision],
+          after: answered + 1,
+        }
       : { status: "pending", after: seconds },
   driver: ({ answered, decision, seconds }, observe) =>
     attemptAsync(observe, async () => {
-      const { organizationId, userId, run, createAgent, Approvals } = await services.get();
+      const { organizationId, userId, run, query, createAgent, Approvals } = await services.get();
       const agents = [await createAgent()];
       const asked = inAgent({ organizationId, agents }, { agent: 0, tool: "x", args: 0, ref: "1" });
       const settle = TestClock.withLive(Effect.sleep("5 millis"));
@@ -709,7 +712,11 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
           yield* settle;
           for (; after < 7 && ended === undefined;) {
             yield* TestClock.adjust("500 millis");
-            if (after === answered) {
+            if (after === answered && decision === "remove the agent") {
+              yield* Effect.promise(() =>
+                query(`delete from al_approval where id = $1`, [approvalId]),
+              );
+            } else if (after === answered && decision !== "remove the agent") {
               yield* approvals.decide({
                 organizationId,
                 approvalId,

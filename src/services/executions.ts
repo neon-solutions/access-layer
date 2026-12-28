@@ -1,4 +1,14 @@
-import { Clock, Context, Effect, Layer, Predicate, Random, Schema } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Layer,
+  Predicate,
+  Random,
+  Schema,
+  Semaphore,
+} from "effect";
 import { SqlClient } from "effect/sql";
 
 import type { CodeRuntime, ToolOutcome } from "../adapters/contracts.ts";
@@ -21,6 +31,9 @@ const LEASE_MS = WALL_CLOCK_MS + 30_000;
 const MEMORY_BYTES = 64 * 1024 * 1024;
 const OUTPUT_BYTES = 200_000;
 const KEEP_HOURS = 24;
+
+const failed = ({ message }: { readonly message: string }) =>
+  Effect.succeed<ToolOutcome>({ type: "error", message });
 
 export interface PendingApproval {
   readonly capability: string;
@@ -58,7 +71,14 @@ const StoredResult = Schema.fromJsonString(
   ]),
 );
 
-const Seed = Schema.fromJsonString(Schema.Struct({ now: Schema.Number, random: Schema.Number }));
+/** What a program can see besides its answers. It stays the same when the program starts again. */
+const Seed = Schema.fromJsonString(
+  Schema.Struct({
+    now: Schema.Number,
+    random: Schema.Number,
+    tools: Schema.Array(Schema.Struct({ server: Schema.String, name: Schema.String })),
+  }),
+);
 
 interface ExecutionRow {
   readonly id: string;
@@ -74,8 +94,8 @@ class RuntimeFailed extends Schema.TaggedError<RuntimeFailed>()("RuntimeFailed",
 
 /**
  * Runs the programs of agents. The answer of every tool call is stored, so a program that waited
- * for an approval starts again from the top, gets the stored answers, and goes on from there. No
- * call goes out twice.
+ * for an approval starts again from the top, gets the stored answers in the same order, and goes on
+ * from there. No call goes out twice.
  */
 export class Executions extends Context.Service<
   Executions,
@@ -141,18 +161,26 @@ export class Executions extends Context.Service<
         readonly slot: Slot;
         readonly executionId: string;
         readonly code: string;
-        readonly seed: { readonly now: number; readonly random: number };
+        readonly seed: typeof Seed.Type;
         readonly waitMs: number;
       }) {
         const { slot, executionId } = input;
         const { agent } = slot;
         const context = `execution/${executionId}`;
         // Without the answers, because all of them together can be larger than the memory.
-        const rows = yield* sql<{ call_ref: string; finished: boolean }>`
-          select call_ref, outcome is not null as finished from al_execution_call
-          where execution_id = ${executionId}`.pipe(orUnavailable("Reading the execution"));
-        const journal = new Map(rows.map((row) => [row.call_ref, row.finished]));
+        const rows = yield* sql<{ call_ref: string; position: number | null }>`
+          select call_ref, position from al_execution_call where execution_id = ${executionId}
+          order by position nulls last`.pipe(orUnavailable("Reading the execution"));
+        // The server can stop before it saved an earlier answer, so the positions can have holes.
+        const journal = new Map(
+          rows.map((row, index) => [row.call_ref, row.position === null ? null : index]),
+        );
+        let positions = [...journal.values()].filter((position) => position !== null).length;
         const occurrences = new Map<string, number>();
+        /** Equal calls get their numbers in the order in which the program makes them. */
+        const numbering = yield* Semaphore.make(1);
+        /** Without its answers, the program would take another path. */
+        const broken = yield* Deferred.make<never, Unavailable>();
         const pending: Array<PendingApproval> = [];
 
         const stored = Effect.fn("executions.stored")(function* (callRef: string) {
@@ -162,48 +190,53 @@ export class Executions extends Context.Service<
           return yield* Schema.decodeEffect(StoredOutcome)(value);
         }, orUnavailable("Reading the execution"));
 
-        const save = (callRef: string, outcome: ToolOutcome) =>
-          keyring.encrypt({ value: JSON.stringify(outcome), context }).pipe(
-            Effect.flatMap(
-              (encrypted) => sql`insert into al_execution_call (execution_id, call_ref, outcome)
-                values (${executionId}, ${callRef}, ${encrypted})
-                on conflict (execution_id, call_ref) do update set outcome = excluded.outcome`,
-            ),
-            orUnavailable("Saving the execution"),
-          );
+        const save = Effect.fn("executions.save")(function* (
+          callRef: string,
+          outcome: Exclude<ToolOutcome, { type: "suspend" }>,
+        ) {
+          const position = positions;
+          positions += 1;
+          const encrypted = yield* keyring.encrypt({ value: JSON.stringify(outcome), context });
+          yield* sql`insert into al_execution_call (execution_id, call_ref, outcome, position)
+            values (${executionId}, ${callRef}, ${encrypted}, ${position})
+            on conflict (execution_id, call_ref)
+              do update set outcome = excluded.outcome, position = excluded.position`;
+          return { ...outcome, position };
+        }, orUnavailable("Saving the execution"));
 
         const callTool = Effect.fn("executions.call_tool")(function* (call: {
           readonly server: string;
           readonly name: string;
           readonly arguments: unknown;
         }) {
-          if (!Predicate.isReadonlyObject(call.arguments)) {
-            return {
-              type: "error",
-              message: "A tool takes one object with named arguments",
-            } as const;
-          }
-          const args: Readonly<Record<string, unknown>> = call.arguments;
-          const digest = (yield* hash(canonicalJson(args))).slice(0, 16);
-          const base = `${call.server}.${call.name}:${digest}`;
-          const occurrence = occurrences.get(base) ?? 0;
-          occurrences.set(base, occurrence + 1);
-          const callRef = `${base}:${occurrence}`;
+          const callRef = yield* Effect.gen(function* () {
+            const digest = (yield* hash(canonicalJson(call.arguments))).slice(0, 16);
+            const base = `${call.server}.${call.name}:${digest}`;
+            const occurrence = occurrences.get(base) ?? 0;
+            occurrences.set(base, occurrence + 1);
+            return `${base}:${occurrence}`;
+          }).pipe(numbering.withPermit);
 
-          const finished = journal.get(callRef);
-          if (finished === false) {
-            return {
+          const position = journal.get(callRef);
+          if (typeof position === "number") return { ...(yield* stored(callRef)), position };
+          if (position === null) {
+            return yield* save(callRef, {
               type: "error",
               message: `An earlier run stopped during this call to ${call.server}.${call.name}, so nobody knows if it took effect. It was not repeated.`,
-            } as const;
+            });
           }
-          if (finished) return yield* stored(callRef);
+          if (!Predicate.isReadonlyObject(call.arguments)) {
+            return yield* save(callRef, {
+              type: "error",
+              message: "A tool takes one object with named arguments",
+            });
+          }
           const outcome = yield* gateway
             .callTool({
               agent,
               server: call.server,
               tool: call.name,
-              arguments: args,
+              arguments: call.arguments,
               callRef: `${executionId}/${callRef}`,
               waitMs: input.waitMs,
               onStart: sql`insert into al_execution_call (execution_id, call_ref)
@@ -226,31 +259,27 @@ export class Executions extends Context.Service<
                     });
                     return { type: "suspend" };
                   }),
-                Forbidden: ({ message }) => Effect.succeed<ToolOutcome>({ type: "error", message }),
-                ToolFailed: ({ message }) =>
-                  Effect.succeed<ToolOutcome>({ type: "error", message }),
-                UpstreamError: ({ message }) =>
-                  Effect.succeed<ToolOutcome>({ type: "error", message }),
+                Forbidden: failed,
+                ToolFailed: failed,
+                UpstreamError: failed,
+                Unavailable: failed,
               }),
             );
-          if (outcome.type !== "suspend") yield* save(callRef, outcome);
-          return outcome;
+          return outcome.type === "suspend" ? outcome : yield* save(callRef, outcome);
         });
 
-        // Only the names, because the program can run for minutes and the descriptions are large.
-        const tools = (yield* gateway.tools({ agent })).map(({ server, tool }) => ({
-          server: server.slug,
-          name: tool.name,
-        }));
         const services = yield* Effect.context();
         const runCall = Effect.runPromiseWith(services);
         const result = yield* Effect.tryPromise({
           try: (signal) =>
             runtime.run({
               code: input.code,
-              tools,
+              tools: input.seed.tools,
               callTool: (call) => {
-                const outcome = runCall(callTool(call), { signal });
+                const outcome = runCall(
+                  callTool(call).pipe(Effect.tapError((error) => Deferred.fail(broken, error))),
+                  { signal },
+                );
                 slot.calls.add(outcome);
                 return outcome.finally(() => slot.calls.delete(outcome));
               },
@@ -274,6 +303,7 @@ export class Executions extends Context.Service<
               }),
           }),
           orUnavailable("Running the program"),
+          Effect.raceFirst(Deferred.await(broken)),
         );
 
         if (result.type === "suspended") {
@@ -300,7 +330,15 @@ export class Executions extends Context.Service<
             Effect.fnUntraced(function* (slot) {
               const now = yield* Clock.currentTimeMillis;
               const executionId = newId("exe");
-              const seed = { now, random: yield* Random.nextIntBetween(0, 0x7fffffff) };
+              const seed = {
+                now,
+                random: yield* Random.nextIntBetween(0, 0x7fffffff),
+                // Without the descriptions, which are large.
+                tools: (yield* gateway.tools({ agent })).map(({ server, tool }) => ({
+                  server: server.slug,
+                  name: tool.name,
+                })),
+              };
               const encrypted = yield* keyring.encrypt({
                 value: code,
                 context: `execution/${executionId}`,

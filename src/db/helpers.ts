@@ -24,6 +24,12 @@ export const orUnavailable =
       ),
     );
 
+/** For a statement that always returns a row. */
+export const onlyRow = <A>(rows: ReadonlyArray<A>): Effect.Effect<A> =>
+  rows[0] === undefined
+    ? Effect.die(new Error("The database returned no row"))
+    : Effect.succeed(rows[0]);
+
 /** The first row, or `error` when there is none. */
 export const firstOr = <A, E>(rows: ReadonlyArray<A>, error: E): Effect.Effect<A, E> =>
   rows[0] === undefined ? Effect.fail(error) : Effect.succeed(rows[0]);

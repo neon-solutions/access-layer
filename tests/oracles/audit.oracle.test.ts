@@ -26,6 +26,7 @@ whether somebody edited it.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Clock, Data, Effect, Fiber } from "effect";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import fc from "fast-check";
 import { afterAll } from "vitest";
@@ -716,6 +717,7 @@ const CHANGES = {
   alone: "An entry without a change around it.",
   saved: "A change with two entries.",
   refused: "A change that fails after two entries.",
+  "not committed": "A change that the database refuses at its end.",
   "part of a saved one": "A change with one entry inside of another one with one entry.",
   "part of a refused one": "The same, and the outer one fails after the inner one is done.",
   "refused part of a saved one": "The inner one fails, and the outer one goes on.",
@@ -740,6 +742,7 @@ const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
     case "refused part of a saved one":
       return [`${index} outer`];
     case "refused":
+    case "not committed":
     case "part of a refused one":
       return [];
   }
@@ -757,7 +760,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   },
   histories: {
     arbitrary: fc.record({
-      changes: fc.array(fc.constantFrom(...changes), { minLength: 1, maxLength: 6 }),
+      changes: fc.array(fc.constantFrom(...changes), { minLength: 1, maxLength: 7 }),
       sink: fc.constantFrom("takes them" as const, "fails" as const, "hangs" as const),
     }),
     runs: 30,
@@ -785,8 +788,10 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   model: ({ changes: made }) => made.flatMap(namesOf),
   driver: ({ changes: made, sink }, observe) =>
     attemptAsync(observe, async () => {
-      const { run, sinks, Audit } = await services.get();
+      const { run, query, sinks, Audit } = await services.get();
       const organizationId = newOrganization();
+      await query(`create table if not exists test_reference (id int primary key,
+        other int references test_reference deferrable initially deferred)`);
       const received: Array<AuditEvent> = [];
       const first: Array<AuditEvent> = [];
       sinks.first = async (event) => {
@@ -800,6 +805,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       await run(
         Effect.gen(function* () {
           const audit = yield* Audit;
+          const sql = yield* SqlClient.SqlClient;
           const record = (target: string) =>
             audit.record({ ...plain, detail: {}, outcome: "ok", organizationId, target });
           const change = (kind: Change, index: number) => {
@@ -815,6 +821,13 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 return record(`${index}a`).pipe(
                   Effect.andThen(record(`${index}b`)),
                   Effect.andThen(new Refused()),
+                  audit.together,
+                );
+              case "not committed":
+                return record(`${index}a`).pipe(
+                  // The database checks this reference with the commit.
+                  Effect.andThen(sql`insert into test_reference (id, other) values (1, 2)`),
+                  Effect.orDie,
                   audit.together,
                 );
               case "part of a saved one":
@@ -838,7 +851,10 @@ oracleProperty<Copies, ReadonlyArray<string>>({
             const fiber = yield* Effect.forkChild(
               change(kind, index).pipe(
                 Effect.as("saved"),
-                Effect.catchTag("Refused", () => Effect.succeed("refused")),
+                Effect.catchTags({
+                  Refused: () => Effect.succeed("refused"),
+                  Unavailable: () => Effect.succeed("not committed"),
+                }),
               ),
             );
             // A sink that hangs has five seconds for each entry.
@@ -871,7 +887,15 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   check: ({ changes: made, sink }, observations, expected) => {
     const seen = byCheckpoint(observations);
     for (const [index, kind] of made.entries()) {
-      const answer = kind === "refused" || kind === "part of a refused one" ? "refused" : "saved";
+      const answer = {
+        alone: "saved",
+        saved: "saved",
+        refused: "refused",
+        "not committed": "not committed",
+        "part of a saved one": "saved",
+        "part of a refused one": "refused",
+        "refused part of a saved one": "saved",
+      }[kind];
       const difference =
         differs("error", "copies", seen.get("error"), undefined) ??
         differs(`answer ${index}`, "copies", seen.get(`answer ${index}`), answer);

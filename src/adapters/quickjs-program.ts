@@ -118,6 +118,22 @@ export const runProgram = async (
   let suspended = false;
   let wake: (() => void) | undefined;
 
+  /** Answers that the program did not get yet. */
+  const inOrder = new Map<number, () => void>();
+  const unordered: Array<() => void> = [];
+  let position = 0;
+  /**
+   * One answer at a time, because the program could run in another order when two of them come
+   * together.
+   */
+  const nextAnswer = () => {
+    const answer = inOrder.get(position);
+    if (!answer) return unordered.shift();
+    inOrder.delete(position);
+    position += 1;
+    return answer;
+  };
+
   const settle = (deferred: QuickJSDeferredPromise, text: string) => {
     if (!context.alive || !deferred.alive) return;
     const handle = context.newString(text);
@@ -133,17 +149,22 @@ export const runProgram = async (
     running += 1;
     void run
       .callTool({ server, name, arguments: JSON.parse(args) })
-      .then(
-        (outcome) => {
-          // A suspended call never gets an answer in this run.
-          if (outcome.type === "suspend") suspended = true;
-          else if (outcome.type === "error")
-            settle(deferred, JSON.stringify({ error: outcome.message }));
-          else settle(deferred, `{"value":${outcome.json}}`);
-          return undefined;
-        },
-        (error: unknown) => settle(deferred, JSON.stringify({ error: describeError(error) })),
-      )
+      .catch((error: unknown) => ({ type: "error" as const, message: describeError(error) }))
+      .then((outcome) => {
+        // A suspended call never gets an answer in this run.
+        if (outcome.type === "suspend") {
+          suspended = true;
+          return;
+        }
+        const text =
+          outcome.type === "error"
+            ? JSON.stringify({ error: outcome.message })
+            : `{"value":${outcome.json}}`;
+        const answer = () => settle(deferred, text);
+        if ("position" in outcome && outcome.position !== undefined) {
+          inOrder.set(outcome.position, answer);
+        } else unordered.push(answer);
+      })
       .finally(() => {
         running -= 1;
         wake?.();
@@ -219,7 +240,17 @@ export const runProgram = async (
         return { type: "completed", value: JSON.parse(text), logs };
       }
       if (state.type === "rejected") return failed(state.error);
+      const answer = nextAnswer();
+      if (answer) {
+        answer();
+        continue;
+      }
       if (running === 0) {
+        if (inOrder.size > 0) {
+          const error =
+            "The program made other calls than in its first run, so it was stopped. Run it again with the calls that are left.";
+          return { type: "failed", error, logs };
+        }
         if (suspended) return { type: "suspended", logs };
         return {
           type: "failed",

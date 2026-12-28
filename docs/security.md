@@ -34,13 +34,15 @@ Some services do not name themselves in that answer. A hostile server can then s
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again. A program that is not done after five minutes ends with an error.
+
+When a call needs an approval that nobody gives in time, the program is put aside. `resume` starts it again from the top, with the same tools, time and random numbers, and gives it the answers of its finished calls in the same order as before. So it takes the same path, and no call goes out twice. When the server stopped during a call, nobody knows if that call took effect. The program gets an error for it, and access-layer does not repeat it. Only the agent that started a program can resume it, for 24 hours.
 
 ## Approvals
 
 A person reads the arguments of a call and answers it. An approval serves one call: this agent, this tool, these arguments, and this place in the program. It works for one hour, and only once, also when equal calls come at the same time. The order of the arguments does not matter.
 
-A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, and only people of its organization see it.
+A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, only people of its organization see it, and it is gone when somebody removes the agent.
 
 A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
 
