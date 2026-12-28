@@ -482,7 +482,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
   owns: ["src/core/declarations.ts"],
   law: {
     statement:
-      "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows, and a call with nothing when the shape allows `{}`. A result with the same schema has the same type. Only a choice has parentheses.",
+      "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows, and a call with nothing when the shape allows `{}`. A result with the same schema has the same type. Only a choice has parentheses, and `Record<string, unknown>` never stands next to another type.",
     authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
     limits:
       "Extra arguments are judged only when the schema mentions them, and arguments of a choice that is not used can go either way. `not`, `if`, `patternProperties`, `$anchor` and references to other documents are not generated.",
@@ -646,12 +646,16 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
     );
     observe("syntax errors", syntax);
     observe("parentheses", signature.slice(1).includes("("));
-    const result = declareTool({
-      server: "s",
-      name: "t",
-      inputSchema: {},
-      outputSchema: schema,
-      needsApproval: false,
+    observe("filler", /Record<string, unknown> &|& Record<string, unknown>/u.test(signature));
+    let result = "";
+    attempt(observe, () => {
+      result = declareTool({
+        server: "s",
+        name: "t",
+        inputSchema: {},
+        outputSchema: schema,
+        needsApproval: false,
+      });
     });
     observe(
       "result has the same type",
@@ -679,6 +683,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
       (choice.length > 0 || oneNeeded
         ? undefined
         : differs("parentheses", "types fit", seen.get("parentheses"), false)) ??
+      differs("filler", "types fit", seen.get("filler"), false) ??
       differs(
         "result has the same type",
         "types fit",

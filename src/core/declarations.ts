@@ -25,8 +25,8 @@ const isObject = Predicate.isReadonlyObject;
 interface Printed {
   /** The alternatives, which ` | ` joins. */
   readonly types: ReadonlyArray<string>;
-  /** Whether `{}` fits. A program can then leave the arguments out. */
-  readonly empty: boolean;
+  /** `{}` fits, so a program can leave the arguments out. */
+  readonly empty?: boolean;
 }
 
 interface Place {
@@ -60,7 +60,7 @@ const textOf = ({ types }: Printed) => types.join(" | ");
 
 const unionOf = (parts: ReadonlyArray<Printed>): Printed => {
   const types = [...new Set(parts.flatMap((part) => part.types))];
-  return types.length === 0 ? UNKNOWN : { types, empty: parts.some(({ empty }) => empty) };
+  return types.length === 0 ? UNKNOWN : { types, empty: parts.some(({ empty }) => empty === true) };
 };
 
 const intersectionOf = (parts: ReadonlyArray<Printed>): Printed => {
@@ -69,7 +69,7 @@ const intersectionOf = (parts: ReadonlyArray<Printed>): Printed => {
   const [first = known[0] ?? UNKNOWN, ...others] = precise;
   if (others.length === 0) return first;
   const texts = precise.map((type) => (type.types.length > 1 ? `(${textOf(type)})` : textOf(type)));
-  return { types: [texts.join(" & ")], empty: precise.every(({ empty }) => empty) };
+  return { types: [texts.join(" & ")], empty: precise.every(({ empty }) => empty === true) };
 };
 
 /** Puts a type inside another one, like `Array<` and `>`. */
@@ -110,7 +110,7 @@ const printReference = (reference: string, place: Place) => {
 };
 
 const printLiterals = (values: ReadonlyArray<unknown>, place: Place) => {
-  const literals = { types: values.map((value) => JSON.stringify(value)), empty: false };
+  const literals = { types: values.map((value) => JSON.stringify(value)) };
   return fits(place, textOf(literals).length) ? unionOf([literals]) : UNKNOWN;
 };
 
@@ -160,10 +160,10 @@ const printType = (
     case "string":
     case "boolean":
     case "null":
-      return { types: [type], empty: false };
+      return { types: [type] };
     case "number":
     case "integer":
-      return { types: ["number"], empty: false };
+      return { types: ["number"] };
     case "array":
       return wrap("Array<", "prefixItems" in schema ? undefined : schema["items"], place);
     case "object":
