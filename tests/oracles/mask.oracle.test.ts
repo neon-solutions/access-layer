@@ -23,6 +23,8 @@ The laws:
 - "spellings": For every value, `***` also stands for its usual spellings and for each of its lines.
   README, the same section.
 
+Values and lines with fewer than 6 characters stay in all three laws. README, the same section.
+
 The values are made of two letters, so that one starts inside another one all the time.
 */
 import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
@@ -540,7 +542,7 @@ oracleProperty<Numbers, string>({
   owns: ["src/cli/mask.ts", "src/core/readings.ts"],
   law: {
     statement:
-      "For every value and every choice of characters that a URL has as numbers, the output has one `***` instead of the value, no chunk shows a part of it, and the text after it does not wait for more output.",
+      "For every value of 6 or more characters and every choice of characters that a URL has as numbers, the output has one `***` instead of the value, no chunk shows a part of it, and the text after it does not wait for more output. A shorter value stays.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
     limits:
