@@ -144,13 +144,15 @@ describe("a server on the internet", () => {
   });
 
   it("limits the number of secrets of an organization", async () => {
-    const app = await startApp();
+    const { storage, query } = await emptyDatabase();
+    const app = await startApp({ storage });
     const agent = await app.createAgent([{ capability: "secrets.write.default.*" }]);
     const write = (n: number) => agent.call("PUT", `/secrets/default/KEY_${n}`, { value: "x" });
-    for (let first = 0; first < 2000; first += 100) {
-      const written = await Promise.all(Array.from({ length: 100 }, (_, i) => write(first + i)));
-      expect(written.every(({ status }) => status === 200)).toBe(true);
-    }
+    expect((await write(0)).status).toBe(200);
+    await query(`insert into al_secret (id, org_id, project, name, note, tags)
+      select 'sec_' || n, org_id, project, 'KEY_' || n, note, tags
+      from al_secret, generate_series(1, 1998) as n`);
+    expect((await write(1999)).status).toBe(200);
     const refused = await write(2000);
     expect(refused.status).toBe(409);
     expect(refused.body.message).toContain("can have 2000 secrets");
@@ -374,6 +376,28 @@ describe("data at rest", () => {
 });
 
 describe("maintenance", () => {
+  it("checks the other servers when one check cannot finish", async () => {
+    const { storage, query } = await emptyDatabase();
+    const app = await startApp({ storage });
+    const tracker = await startTracker();
+    await app.owner("POST", "/api/v1/secrets", { name: "KEY", value: tracker.state.apiKey });
+    tracker.state.apiKey = "";
+    for (const headers of [{ "x-other": "${secrets.KEY}" }, {}]) {
+      const slug = "x-other" in headers ? "broken" : "healthy";
+      const input = { slug, name: slug, url: tracker.url, auth: "none", headers };
+      const { body } = await app.owner("POST", "/api/v1/servers", input);
+      expect(body.status).toBe("connected");
+    }
+    await query("update al_secret_value set value = 'damaged'");
+    await query("update al_server set checked_at = null");
+    expect(await app.maintain()).toEqual({ ran: true, serversChecked: 2, serversFailed: 1 });
+    expect(await query("select slug from al_server where checked_at is not null")).toEqual([
+      { slug: "healthy" },
+    ]);
+    await app.close();
+    await tracker.close();
+  });
+
   it("runs once a minute, whoever asks", async () => {
     const app = await startApp();
     const visitor = browser(app.fetch);

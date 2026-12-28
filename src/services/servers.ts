@@ -394,8 +394,12 @@ export class Servers extends Context.Service<
           ({ id, org_id }) =>
             find({ organizationId: org_id, id }).pipe(
               Effect.flatMap(probe),
-              // Somebody removed it in the meantime.
-              Effect.catchTag("NotFound", () => Effect.succeed("connected" as const)),
+              Effect.catchTags({
+                // Somebody removed it in the meantime.
+                NotFound: () => Effect.succeed("connected" as const),
+                // The log has the cause. The servers of other organizations still need their check.
+                Unavailable: () => Effect.succeed("error" as const),
+              }),
             ),
           { concurrency: CHECKS_AT_ONCE / 2 },
         );
