@@ -23,7 +23,7 @@ two sets of fields. A spelling is how the schema says it: inline, behind a `$ref
 The laws:
 
 - "types fit": For every shape and every spelling of it, TypeScript accepts exactly the arguments
-  that the shape allows. README, "Over MCP": `search` "returns their TypeScript types".
+  that the shape allows, and a call with nothing when the shape allows `{}`. README, "Over MCP": `search` "returns their TypeScript types".
 - "size limit": For every schema, also one that contains itself, the declaration has at most 20,000
   characters, plus one line for each argument. docs/security.md, "Limits".
 - "call path": For every name and description that a server chooses, the text before the
@@ -410,10 +410,6 @@ const samplesOf = (args: Arguments): ReadonlyArray<JsonObject> => {
   ];
 };
 
-/** Without a name in the schema, a program can call the tool with nothing. */
-const canBeOmitted = ({ fields, choice, oneNeeded }: Arguments) =>
-  fields.length === 0 && choice.length === 0 && !oneNeeded;
-
 interface TypePlan {
   readonly args: Arguments;
   readonly schema: JsonObject;
@@ -486,7 +482,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
   owns: ["src/core/declarations.ts"],
   law: {
     statement:
-      "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows. A result with the same schema has the same type. Only a choice has parentheses.",
+      "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows, and a call with nothing when the shape allows `{}`. A result with the same schema has the same type. Only a choice has parentheses.",
     authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
     limits:
       "Extra arguments are judged only when the schema mentions them, and arguments of a choice that is not used can go either way. `not`, `if`, `patternProperties`, `$anchor` and references to other documents are not generated.",
@@ -503,6 +499,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
       "allOf",
       "nested record",
       "open",
+      "nothing needed",
     ],
     constructed: [
       {
@@ -580,6 +577,24 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
         build: (base): Arguments => inline({ fields: [], open: "pattern" }, base),
       },
       {
+        name: "a type for every argument, and no names",
+        enters: ["open", "nothing needed"],
+        build: (base): Arguments => inline({ fields: [], open: "schema" }, base),
+      },
+      {
+        name: "a choice in which one side needs nothing",
+        enters: ["choice beside fields", "nothing needed"],
+        build: (base): Arguments =>
+          inline(
+            {
+              fields: [text(false)],
+              choice: [[text(false)], [number(true)]],
+              choiceSpelling: "beside",
+            },
+            base,
+          ),
+      },
+      {
         name: "a choice inside allOf inside allOf",
         enters: ["choice in allOf", "allOf"],
         build: (base): Arguments =>
@@ -604,6 +619,7 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
     ...(args.spelling.includes("allOf") ? ["allOf"] : []),
     ...(args.fields.some((each) => each.shape.kind === "record") ? ["nested record"] : []),
     ...(args.open === "no" ? [] : ["open"]),
+    ...(fitsArguments(args, {}) ? ["nothing needed"] : []),
   ],
   // One verdict for each sample, and one for a call without arguments. The model reads the shape, never the schema.
   model: ({ args, samples }) => [
@@ -611,7 +627,8 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
       if (!fitsArguments(args, sample)) return "refused";
       return strayChoice(args, sample) ? "either" : "accepted";
     }),
-    canBeOmitted(args) ? "accepted" : "refused",
+    // A call with nothing is a call with `{}`.
+    fitsArguments(args, {}) ? "accepted" : "refused",
   ],
   driver: ({ schema, samples }, observe) => {
     let declaration = "";

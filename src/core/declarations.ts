@@ -22,8 +22,12 @@ const shorten = (text: unknown, characters: number) =>
 
 const isObject = Predicate.isReadonlyObject;
 
-/** The alternatives of a type, which ` | ` joins. */
-type Printed = ReadonlyArray<string>;
+interface Printed {
+  /** The alternatives, which ` | ` joins. */
+  readonly types: ReadonlyArray<string>;
+  /** Whether `{}` fits. A program can then leave the arguments out. */
+  readonly empty: boolean;
+}
 
 interface Place {
   readonly root: unknown;
@@ -35,11 +39,11 @@ interface Place {
   readonly inside: ReadonlyArray<unknown>;
 }
 
-const UNKNOWN: Printed = ["unknown"];
+const UNKNOWN: Printed = { types: ["unknown"], empty: true };
 /** Says nothing next to another type, because each of them is an object. */
-const ANY_OBJECT: Printed = ["Record<string, unknown>"];
+const ANY_OBJECT: Printed = { types: ["Record<string, unknown>"], empty: true };
 /** The schema says that it allows more than the names it lists. */
-const OPEN_OBJECT: Printed = ["{ [name: string]: unknown }"];
+const OPEN_OBJECT: Printed = { types: ["{ [name: string]: unknown }"], empty: true };
 
 /** Each schema costs at least a short type and the ` | ` before it. */
 const SHORT_TYPE = 10;
@@ -52,25 +56,27 @@ const fits = ({ budget }: Place, characters: number) => {
   return enough;
 };
 
-const textOf = (type: Printed) => type.join(" | ");
+const textOf = ({ types }: Printed) => types.join(" | ");
 
-const unionOf = (types: ReadonlyArray<Printed>): Printed => {
-  const alternatives = [...new Set(types.flat())];
-  return alternatives.length === 0 ? UNKNOWN : alternatives;
+const unionOf = (parts: ReadonlyArray<Printed>): Printed => {
+  const types = [...new Set(parts.flatMap((part) => part.types))];
+  return types.length === 0 ? UNKNOWN : { types, empty: parts.some(({ empty }) => empty) };
 };
 
-const intersectionOf = (types: ReadonlyArray<Printed>): Printed => {
-  const known = types.filter((type) => textOf(type) !== textOf(UNKNOWN));
+const intersectionOf = (parts: ReadonlyArray<Printed>): Printed => {
+  const known = parts.filter((type) => textOf(type) !== textOf(UNKNOWN));
   const precise = known.filter((type) => textOf(type) !== textOf(ANY_OBJECT));
   const [first = known[0] ?? UNKNOWN, ...others] = precise;
-  return others.length === 0
-    ? first
-    : [precise.map((type) => (type.length > 1 ? `(${textOf(type)})` : textOf(type))).join(" & ")];
+  if (others.length === 0) return first;
+  const texts = precise.map((type) => (type.types.length > 1 ? `(${textOf(type)})` : textOf(type)));
+  return { types: [texts.join(" & ")], empty: precise.every(({ empty }) => empty) };
 };
 
 /** Puts a type inside another one, like `Array<` and `>`. */
-const wrap = (start: string, schema: unknown, place: Place): Printed =>
-  fits(place, start.length) ? [`${start}${textOf(print(schema, place))}>`] : UNKNOWN;
+const wrap = (start: "Array<" | "Record<string, ", schema: unknown, place: Place): Printed =>
+  fits(place, start.length)
+    ? { types: [`${start}${textOf(print(schema, place))}>`], empty: start !== "Array<" }
+    : UNKNOWN;
 
 const decoded = (part: string) => {
   try {
@@ -104,7 +110,7 @@ const printReference = (reference: string, place: Place) => {
 };
 
 const printLiterals = (values: ReadonlyArray<unknown>, place: Place) => {
-  const literals = values.map((value) => JSON.stringify(value));
+  const literals = { types: values.map((value) => JSON.stringify(value)), empty: false };
   return fits(place, textOf(literals).length) ? unionOf([literals]) : UNKNOWN;
 };
 
@@ -142,7 +148,7 @@ const printObject = (schema: Readonly<Record<string, unknown>>, place: Place): P
     const type = textOf(print(properties[name], { ...place, indent }));
     return `${described ? (comments[index] ?? "") : ""}${starts[index] ?? ""}${type};\n`;
   });
-  return [`{\n${lines.join("")}${end}`];
+  return { types: [`{\n${lines.join("")}${end}`], empty: required.size === 0 };
 };
 
 const printType = (
@@ -154,10 +160,10 @@ const printType = (
     case "string":
     case "boolean":
     case "null":
-      return [type];
+      return { types: [type], empty: false };
     case "number":
     case "integer":
-      return ["number"];
+      return { types: ["number"], empty: false };
     case "array":
       return wrap("Array<", "prefixItems" in schema ? undefined : schema["items"], place);
     case "object":
@@ -204,7 +210,7 @@ const print = (schema: unknown, outer: Place): Printed => {
 const typePrinter = () => {
   const budget = { left: MAX_CHARACTERS };
   return (schema: unknown) =>
-    textOf(print(schema, { root: schema, budget, depth: 0, indent: "", inside: [schema] }));
+    print(schema, { root: schema, budget, depth: 0, indent: "", inside: [schema] });
 };
 
 export interface DeclaredTool {
@@ -224,10 +230,9 @@ export const declareTool = (tool: DeclaredTool) => {
   ]);
   const typeOf = typePrinter();
   const input = typeOf(tool.inputSchema);
-  const optional = [UNKNOWN, ANY_OBJECT, OPEN_OBJECT].some((type) => textOf(type) === input);
-  const output = tool.outputSchema === undefined ? "unknown" : typeOf(tool.outputSchema);
+  const output = textOf(tool.outputSchema === undefined ? UNKNOWN : typeOf(tool.outputSchema));
   const call = memberAccess(memberAccess("tools", tool.server), tool.name);
-  return `${comment}${call}(args${optional ? "?" : ""}: ${input}): Promise<${output}>`;
+  return `${comment}${call}(args${input.empty ? "?" : ""}: ${textOf(input)}): Promise<${output}>`;
 };
 
 const comparable = (text: string) => text.normalize("NFC").toLowerCase();
