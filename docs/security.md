@@ -48,6 +48,7 @@ These limits protect the memory of the server:
 | Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
 | Arguments of all open calls of an organization         | 16 million characters                      |
 | Arguments of a call that a person has to approve       | 50,000 characters                          |
+| Secrets of an organization                             | 2,000                                      |
 | Description of a tool                                  | 100,000 characters                         |
 | Descriptions of all tools of an organization           | 2 million characters                       |
 | Name of a project, server or agent                     | 80 characters                              |

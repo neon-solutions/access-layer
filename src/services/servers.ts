@@ -9,7 +9,7 @@ import {
   UpstreamError,
 } from "../api/errors.ts";
 import type { CreateServer, McpServer, UpdateServer } from "../api/schema.ts";
-import { truncate } from "../core/json.ts";
+import { mapStrings, storable, truncate } from "../core/json.ts";
 import { secretPath, secretReferences } from "../core/references.ts";
 import { jsonb, newId, orUnavailable } from "../db/helpers.ts";
 import { Connections } from "../downstream/connections.ts";
@@ -38,7 +38,7 @@ const MAX_TOOL_CHARACTERS = 100_000;
 const MAX_CHARACTERS_OF_ALL_TOOLS = 2_000_000;
 
 /** The server or its sign-in service can choose the text of an error. */
-const statusMessage = (text: string) => truncate(text, 1000);
+const statusMessage = (text: string) => storable(truncate(text, 1000));
 
 /** The downstream MCP servers of an organization. */
 export class Servers extends Context.Service<
@@ -196,7 +196,7 @@ export class Servers extends Context.Service<
         const saved = yield* (
           result.status === "connected"
             ? sql`update al_server set status = 'connected', status_message = null,
-              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, result.tools)}
+              checked_at = ${now}, protocol = ${result.protocol}, tools = ${jsonb(sql, mapStrings(result.tools, storable))}
               where id = ${server.id} and revision = ${server.revision} returning id`
             : sql`update al_server set status = ${result.status},
               status_message = ${result.message}, checked_at = ${now}

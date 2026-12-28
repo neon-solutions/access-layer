@@ -58,6 +58,9 @@ export interface SecretLookup {
   readonly problems: ReadonlyArray<string>;
 }
 
+/** Lists for agents and people load all secrets of an organization with their notes. */
+const MAX_SECRETS = 2000;
+
 const expiredMessage = (path: string, at: Date) =>
   `${path} expired on ${at.toISOString().slice(0, 10)}. Somebody has to renew it in access-layer.`;
 
@@ -284,6 +287,15 @@ export class Secrets extends Context.Service<
       create: Effect.fn("secrets.create")(function* (input) {
         const { organizationId, project, name } = input;
         yield* ensureProject(organizationId, project);
+        const [all] = yield* sql<{ secrets: number }>`select count(*)::integer as secrets
+          from al_secret where org_id = ${organizationId}`.pipe(
+          orUnavailable("Reading the secrets"),
+        );
+        if ((all?.secrets ?? 0) >= MAX_SECRETS) {
+          return yield* new Conflict({
+            message: `An organization can have ${MAX_SECRETS} secrets. Delete one that nobody needs.`,
+          });
+        }
         const [row] = yield* sql<SecretRow>`insert into al_secret
             (id, org_id, project, name, note, tags, expires_at)
             values (${newId("sec")}, ${organizationId}, ${project}, ${name}, ${input.note ?? ""},

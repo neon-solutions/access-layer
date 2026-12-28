@@ -143,6 +143,58 @@ describe("a server on the internet", () => {
     await server.close();
   });
 
+  it("limits the number of secrets of an organization", async () => {
+    const app = await startApp();
+    const agent = await app.createAgent([{ capability: "secrets.write.default.*" }]);
+    const write = (n: number) => agent.call("PUT", `/secrets/default/KEY_${n}`, { value: "x" });
+    for (let first = 0; first < 2000; first += 100) {
+      const written = await Promise.all(Array.from({ length: 100 }, (_, i) => write(first + i)));
+      expect(written.every(({ status }) => status === 200)).toBe(true);
+    }
+    const refused = await write(2000);
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toContain("can have 2000 secrets");
+    expect((await write(0)).status).toBe(200);
+    await app.close();
+  });
+
+  it("saves the check of a server that sends characters that Postgres refuses", async () => {
+    const app = await startApp();
+    const server = await listen(async (request) => {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const { id, method } = await request.json();
+      if (id === undefined) return new Response(null, { status: 202 });
+      const answer = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") {
+        return answer({
+          protocolVersion: "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "nul", version: "1" },
+        });
+      }
+      if (method !== "tools/list" || new URL(request.url).pathname === "/error") {
+        const error = { code: -32000, message: "a\u0000b" };
+        return Response.json({ jsonrpc: "2.0", id, error });
+      }
+      const tool = { name: "t", description: "a\u0000b", inputSchema: { type: "object" } };
+      return answer({ tools: [tool] });
+    });
+    const add = async (slug: string) => {
+      const input = { slug, name: slug, url: `${server.url}/${slug}`, auth: "none" };
+      return (await app.owner("POST", "/api/v1/servers", input)).body;
+    };
+    expect(await add("error")).toMatchObject({
+      status: "error",
+      statusMessage: expect.stringContaining("a\uFFFDb"),
+    });
+    expect(await add("tool")).toMatchObject({
+      status: "connected",
+      tools: [{ name: "t", description: "a\uFFFDb" }],
+    });
+    await app.close();
+    await server.close();
+  });
+
   it("limits the tool lists of the servers of an organization", async () => {
     const app = await startApp();
     let pages = 0;

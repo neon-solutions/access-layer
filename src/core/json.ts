@@ -17,6 +17,9 @@ export const canonicalJson = (value: unknown): string => {
 export const truncate = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}… (${text.length - limit} more characters)` : text;
 
+/** Postgres stores neither NUL nor half of a surrogate pair. */
+export const storable = (text: string) => text.toWellFormed().replaceAll("\u0000", "\uFFFD");
+
 /** Applies `change` to every string in a JSON value, including the keys. */
 export const mapStrings = (value: unknown, change: (text: string) => string): unknown => {
   if (typeof value === "string") return change(value);

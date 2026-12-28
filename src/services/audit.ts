@@ -3,7 +3,7 @@ import { SqlClient } from "effect/sql";
 
 import type { AuditEntry } from "../api/schema.ts";
 import type { AuditEvent, AuditSink } from "../adapters/contracts.ts";
-import { canonicalJson, mapStrings, truncate } from "../core/json.ts";
+import { canonicalJson, mapStrings, storable, truncate } from "../core/json.ts";
 import { hash } from "../core/keyring.ts";
 import { jsonb, orUnavailable } from "../db/helpers.ts";
 import { Unavailable } from "../api/errors.ts";
@@ -87,9 +87,7 @@ const CONCURRENT_WRITES = 3;
 /** People read many entries at once, and other servers and agents choose some of these texts. */
 const MAX_TEXT = 5000;
 
-/** Postgres stores neither NUL nor half of a surrogate pair. */
-const storable = (text: string) =>
-  truncate(text, MAX_TEXT).toWellFormed().replaceAll("\u0000", "\uFFFD");
+const entryText = (text: string) => storable(truncate(text, MAX_TEXT));
 
 /** The entries of an open transaction. The sinks get them after the commit. */
 const Uncommitted = Context.Reference<Array<AuditEvent> | undefined>(
@@ -134,7 +132,7 @@ export class Audit extends Context.Service<
         const at = new Date(yield* Clock.currentTimeMillis);
         // A round trip through JSON gives the exact value that the database returns later.
         const detail: Record<string, unknown> = JSON.parse(
-          JSON.stringify(mapStrings(input.detail ?? {}, storable)),
+          JSON.stringify(mapStrings(input.detail ?? {}, entryText)),
         );
         const event = {
           organizationId: org,
@@ -142,9 +140,9 @@ export class Audit extends Context.Service<
           at: at.toISOString(),
           actorType: input.actor.type,
           actorId: input.actor.id,
-          actorName: storable(input.actor.name),
+          actorName: entryText(input.actor.name),
           action: input.action,
-          target: storable(input.target),
+          target: entryText(input.target),
           outcome: input.outcome ?? "ok",
           detail,
         };

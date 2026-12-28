@@ -147,13 +147,20 @@ export class Executions extends Context.Service<
         const { slot, executionId } = input;
         const { agent } = slot;
         const context = `execution/${executionId}`;
-        const rows = yield* sql<{ call_ref: string; outcome: string | null }>`
-          select call_ref, outcome from al_execution_call where execution_id = ${executionId}`.pipe(
-          orUnavailable("Reading the execution"),
-        );
-        const journal = new Map(rows.map((row) => [row.call_ref, row.outcome]));
+        // Without the answers, because all of them together can be larger than the memory.
+        const rows = yield* sql<{ call_ref: string; finished: boolean }>`
+          select call_ref, outcome is not null as finished from al_execution_call
+          where execution_id = ${executionId}`.pipe(orUnavailable("Reading the execution"));
+        const journal = new Map(rows.map((row) => [row.call_ref, row.finished]));
         const occurrences = new Map<string, number>();
         const pending: Array<PendingApproval> = [];
+
+        const stored = Effect.fn("executions.stored")(function* (callRef: string) {
+          const [row] = yield* sql<{ outcome: string }>`select outcome from al_execution_call
+            where execution_id = ${executionId} and call_ref = ${callRef}`;
+          const value = yield* keyring.decrypt({ value: row?.outcome ?? "", context });
+          return yield* Schema.decodeEffect(StoredOutcome)(value);
+        }, orUnavailable("Reading the execution"));
 
         const save = (callRef: string, outcome: ToolOutcome) =>
           keyring.encrypt({ value: JSON.stringify(outcome), context }).pipe(
@@ -183,21 +190,14 @@ export class Executions extends Context.Service<
           occurrences.set(base, occurrence + 1);
           const callRef = `${base}:${occurrence}`;
 
-          const known = journal.get(callRef);
-          if (known === null) {
+          const finished = journal.get(callRef);
+          if (finished === false) {
             return {
               type: "error",
               message: `An earlier run stopped during this call to ${call.server}.${call.name}, so nobody knows if it took effect. It was not repeated.`,
             } as const;
           }
-          if (known !== undefined) {
-            return yield* keyring
-              .decrypt({ value: known, context })
-              .pipe(
-                Effect.flatMap(Schema.decodeUnknownEffect(StoredOutcome)),
-                orUnavailable("Reading the execution"),
-              );
-          }
+          if (finished) return yield* stored(callRef);
           const outcome = yield* gateway
             .callTool({
               agent,
