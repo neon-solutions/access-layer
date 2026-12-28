@@ -125,7 +125,7 @@ describe("access-layer serve", () => {
   });
 
   it("refuses a body that would fill its memory", async () => {
-    const large = { email: OWNER.email, password: "x".repeat(10_000_001) };
+    const large = { email: OWNER.email, password: "x".repeat(2_000_001) };
     const visitor = browser(fetch, `http://localhost:${port}`);
     expect((await visitor("POST", "/api/v1/setup", large)).status).toBe(413);
     expect((await visitor("POST", "/api/auth/sign-in/email", large)).status).toBe(413);

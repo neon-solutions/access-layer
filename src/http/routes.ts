@@ -29,7 +29,7 @@ const unavailable = <E extends { readonly message: string }, R>(
 
 /** Sign-in and setup read a body before they know who sent it, so no body may fill the memory. */
 export const bodyLimit = HttpRouter.middleware(
-  (answer) => Effect.provideService(answer, HttpServerRequest.MaxBodySize, ByteSize.megabytes(10)),
+  (answer) => Effect.provideService(answer, HttpServerRequest.MaxBodySize, ByteSize.megabytes(2)),
   { global: true },
 );
 

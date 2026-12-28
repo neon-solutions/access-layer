@@ -406,7 +406,8 @@ class AgentGroup extends HttpApiGroup.make("agent")
       params: { server: Schema.String, tool: Schema.String },
       query: { waitSeconds: WaitSeconds },
       payload: Schema.Struct({
-        arguments: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+        // The body was JSON, and to check that again takes most of the time of a large call.
+        arguments: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
       }),
       success: Schema.Struct({ result: Schema.Json }),
       error: [ApprovalPending, Forbidden, UpstreamError, Unavailable],

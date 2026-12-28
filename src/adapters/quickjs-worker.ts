@@ -42,7 +42,7 @@ let calls = 0;
  * server. So only this many calls and characters are on their way, and the others wait here.
  */
 const CALLS_AT_ONCE = 50;
-const MAX_CHARACTERS = 8_000_000;
+const MAX_CHARACTERS = 2_000_000;
 const queue = new Array<Call>();
 const open = new Map<number, Call>();
 let openCharacters = 0;

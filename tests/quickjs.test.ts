@@ -174,7 +174,7 @@ test("calls with large arguments wait too, and one that is too large fails", asy
   let open = 0;
   let most = 0;
   const result = await run(
-    `const s = "x".repeat(3_000_000);
+    `const s = "x".repeat(900_000);
      await Promise.all(Array.from({ length: 4 }, (_, a) => tools.math.add({ a, b: 1, s })));
      return await tools.math.add({ s: s + s + s }).catch((error) => error.message);`,
     async (call) => {
@@ -188,7 +188,7 @@ test("calls with large arguments wait too, and one that is too large fails", asy
   );
   expect(result).toMatchObject({
     type: "completed",
-    value: "The arguments have 9000008 characters, and the limit is 8000000",
+    value: "The arguments have 2700008 characters, and the limit is 2000000",
   });
   expect(most).toBe(2);
 });

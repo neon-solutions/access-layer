@@ -7,7 +7,7 @@ import {
   type InvalidRequest,
   type NotFound,
   type SecretExpired,
-  type Unavailable,
+  Unavailable,
   UpstreamError,
 } from "../api/errors.ts";
 import type { AgentAccess, ApprovalMode, Secret, UpdateSecret } from "../api/schema.ts";
@@ -32,6 +32,12 @@ import { Secrets } from "./secrets.ts";
 import { Servers } from "./servers.ts";
 
 const LOGGED_ARGUMENTS = 4000;
+/**
+ * Characters of the arguments of all calls that run or wait for an approval. As objects they can
+ * take almost 30 times as much memory.
+ */
+const OPEN_CHARACTERS = 32_000_000;
+const OPEN_CHARACTERS_PER_ORGANIZATION = 16_000_000;
 
 export interface ToolAccess {
   readonly server: ServerRow;
@@ -102,6 +108,33 @@ export class Gateway extends Context.Service<
     const secrets = yield* Secrets;
     const servers = yield* Servers;
     const connections = yield* Connections;
+
+    const open = new Set<{ readonly organizationId: string; readonly characters: number }>();
+    const openCharacters = (calls: Iterable<{ readonly characters: number }>) =>
+      [...calls].reduce((sum, { characters }) => sum + characters, 0);
+    const withinLimits = <A, E, R>(
+      call: Effect.Effect<A, E, R>,
+      input: { readonly agent: AgentIdentity; readonly arguments: Args },
+    ) =>
+      Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          const { organizationId } = input.agent;
+          const entry = { organizationId, characters: JSON.stringify(input.arguments).length };
+          const own = [...open].filter((other) => other.organizationId === organizationId);
+          if (
+            openCharacters(own) + entry.characters > OPEN_CHARACTERS_PER_ORGANIZATION ||
+            openCharacters(open) + entry.characters > OPEN_CHARACTERS
+          ) {
+            const message =
+              "Too many calls with large arguments run at the moment. Try again in a few seconds.";
+            return Effect.fail(new Unavailable({ message }));
+          }
+          open.add(entry);
+          return Effect.succeed(entry);
+        }),
+        () => call,
+        (entry) => Effect.sync(() => open.delete(entry)),
+      );
 
     const rulesFor = Effect.fn("gateway.rules")(function* (agent: AgentIdentity) {
       const rules = yield* grants.active({ agentId: agent.agentId });
@@ -300,7 +333,7 @@ export class Gateway extends Context.Service<
             ),
           ),
         );
-      }),
+      }, withinLimits),
       readSecret: Effect.fn("gateway.read_secret")(function* ({
         agent,
         project,

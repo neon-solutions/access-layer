@@ -5,7 +5,7 @@ import { guardedFetch, isInternalAddress } from "../src/downstream/network.ts";
 import { type AuditEvent, createAccessLayer } from "../src/index.ts";
 import { browser, OWNER, SECRET, startApp, type TestApp } from "./support/app.ts";
 import { emptyDatabase, type TestDatabase } from "./support/database.ts";
-import { listen } from "./support/downstream.ts";
+import { listen, startTracker } from "./support/downstream.ts";
 
 describe("requests to servers that a user configured", () => {
   it("recognizes every notation of an internal address", () => {
@@ -55,11 +55,11 @@ describe("requests to servers that a user configured", () => {
 });
 
 describe("a server on the internet", () => {
-  it("reads no more than 10 MB of a body, also before it knows who sent it", async () => {
+  it("reads no more than 2 MB of a body, also before it knows who sent it", async () => {
     const app = await startApp();
     const { token } = await app.createAgent([]);
     const visitor = browser(app.fetch);
-    const large = { email: "ada@example.com", password: "x".repeat(10_000_001) };
+    const large = { email: "ada@example.com", password: "x".repeat(2_000_001) };
     expect((await visitor("POST", "/api/v1/setup", large)).status).toBe(413);
     expect((await visitor("POST", "/api/auth/sign-in/email", large)).status).toBe(413);
     const mcp = await app.fetch(
@@ -71,6 +71,30 @@ describe("a server on the internet", () => {
     );
     expect(mcp.status).toBe(413);
     await app.close();
+  });
+
+  it("limits the arguments of the calls that wait for a person", async () => {
+    const app = await startApp();
+    const tracker = await startTracker();
+    tracker.state.apiKey = "";
+    const server = { slug: "tracker", name: "Tracker", url: tracker.url, auth: "none" };
+    await app.owner("POST", "/api/v1/servers", server);
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.delete_repo", approval: "required" },
+    ]);
+    const call = (repo: string, waitSeconds: number) =>
+      agent.call("POST", `/tools/tracker/delete_repo?waitSeconds=${waitSeconds}`, {
+        arguments: { repo },
+      });
+    const large = "x".repeat(1_900_000);
+    const waiting = Array.from({ length: 10 }, (_, index) => call(`${large}${index}`, 5));
+    const results = await Promise.all(waiting);
+    // 8 calls of 1.9 million characters are below the limit of 16 million.
+    expect(results.filter(({ body }) => body._tag === "ApprovalPending")).toHaveLength(8);
+    expect(results.filter(({ status }) => status === 503)).toHaveLength(2);
+    expect((await call(large, 0)).body._tag).toBe("ApprovalPending");
+    await app.close();
+    await tracker.close();
   });
 
   it("lets only its operator create the first owner", async () => {
