@@ -55,7 +55,8 @@ const prelude = (run: Program) => `
   for (const { server, name } of names) {
     tools[server] ??= Object.create(null);
     tools[server][name] = async (args = {}) => {
-      const answer = JSON.parse(await call(server, name, JSON.stringify(args ?? {})));
+      // JSON has no text for a function.
+      const answer = JSON.parse(await call(server, name, JSON.stringify(args ?? {}) ?? "null"));
       if (answer.error !== undefined) throw new Error(answer.error);
       return answer.value;
     };
@@ -144,11 +145,13 @@ export const runProgram = async (
   };
 
   const callTool = (vm: QuickJSContext, server: string, name: string, args: string) => {
+    // It throws when the program replaced `JSON.stringify`, so it comes before the call counts.
+    const values: unknown = JSON.parse(args);
     const deferred = vm.newPromise();
     waiting.add(deferred);
     running += 1;
     void run
-      .callTool({ server, name, arguments: JSON.parse(args) })
+      .callTool({ server, name, arguments: values })
       .catch((error: unknown) => ({ type: "error" as const, message: describeError(error) }))
       .then((outcome) => {
         // A suspended call never gets an answer in this run.

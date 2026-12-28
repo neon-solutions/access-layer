@@ -15,7 +15,7 @@ import type { CodeRuntime, ToolOutcome } from "../adapters/contracts.ts";
 import { NotFound, Conflict, Unavailable } from "../api/errors.ts";
 import { canonicalJson } from "../core/json.ts";
 import { hash, Keyring } from "../core/keyring.ts";
-import { newId, orUnavailable } from "../db/helpers.ts";
+import { firstOr, newId, orUnavailable } from "../db/helpers.ts";
 import { agentActor, type AgentIdentity } from "./agents.ts";
 import { Audit } from "./audit.ts";
 import { Gateway } from "./gateway.ts";
@@ -184,9 +184,10 @@ export class Executions extends Context.Service<
         const pending: Array<PendingApproval> = [];
 
         const stored = Effect.fn("executions.stored")(function* (callRef: string) {
-          const [row] = yield* sql<{ outcome: string }>`select outcome from al_execution_call
+          const rows = yield* sql<{ outcome: string }>`select outcome from al_execution_call
             where execution_id = ${executionId} and call_ref = ${callRef}`;
-          const value = yield* keyring.decrypt({ value: row?.outcome ?? "", context });
+          const { outcome } = yield* Effect.fromNullishOr(rows[0]);
+          const value = yield* keyring.decrypt({ value: outcome, context });
           return yield* Schema.decodeEffect(StoredOutcome)(value);
         }, orUnavailable("Reading the execution"));
 
@@ -367,10 +368,13 @@ export class Executions extends Context.Service<
             Effect.fnUntraced(function* (slot) {
               const now = yield* Clock.currentTimeMillis;
               const context = `execution/${executionId}`;
-              const [row] = yield* sql<ExecutionRow>`select * from al_execution
+              const rows = yield* sql<ExecutionRow>`select * from al_execution
             where id = ${executionId} and agent_id = ${agent.agentId}
               and expires_at > ${new Date(now)}`.pipe(orUnavailable("Reading the execution"));
-              if (!row) return yield* new NotFound({ message: "There is no such execution" });
+              const row = yield* firstOr(
+                rows,
+                new NotFound({ message: "There is no such execution" }),
+              );
               if (row.outcome !== null) {
                 return yield* keyring
                   .decrypt({ value: row.outcome, context })
@@ -385,9 +389,7 @@ export class Executions extends Context.Service<
               or (status = 'running' and running_until < ${new Date(now)})) returning id`.pipe(
                 orUnavailable("Resuming the execution"),
               );
-              if (claimed.length === 0) {
-                return yield* new Conflict({ message: "This execution is still running" });
-              }
+              yield* firstOr(claimed, new Conflict({ message: "This execution is still running" }));
               const code = yield* keyring
                 .decrypt({ value: row.code, context })
                 .pipe(orUnavailable("Reading the execution"));

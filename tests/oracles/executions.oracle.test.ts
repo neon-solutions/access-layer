@@ -21,7 +21,7 @@ The laws:
 - "interrupted": A call that was on its way when the server stopped is not repeated, and the program
   hears about it. The same section.
 - "resumed by": Only the agent that started a program resumes it, for 24 hours. The same section.
-- "time": A program has five minutes. The same section.
+- "time": A program has five minutes, and the agent hears when the runtime fails. The same section.
 - "places": An agent, an organization and a server run only so many programs at the same time.
   docs/security.md, "Limits".
 
@@ -47,8 +47,11 @@ afterAll(programs.close);
 type Tool = "note" | "publish";
 interface Branch {
   readonly tool: Tool;
-  /** Some calls are equal, and some depend on the time and on random numbers. */
-  readonly text: "a" | "b" | "random";
+  /**
+   * Some calls are equal, and some depend on the time and on random numbers. A string or a function
+   * is no object with arguments, so that call goes nowhere.
+   */
+  readonly text: "a" | "b" | "random" | "string" | "function";
   /** How long the server takes. */
   readonly ms: number;
   /** A second call, which sends what the program has seen until then. */
@@ -70,7 +73,7 @@ const plan: fc.Arbitrary<Plan> = fc.record({
   branches: fc.array(
     fc.record({
       tool,
-      text: fc.constantFrom("a" as const, "a" as const, "b" as const, "random" as const),
+      text: fc.constantFrom<Branch["text"]>("a", "a", "b", "b", "random", "string", "function"),
       ms: fc.constantFrom(0, 10, 20),
       next: fc.option(tool, { nil: null }),
     }),
@@ -85,8 +88,9 @@ const codeOf = ({ branches }: Plan, run: string) => `
   const seen = [];
   const tools_ = Object.keys(tools.notebook).length;
   const call = async (tool, text, ms) => {
+    const wrong = { string: "text", function: () => "text" }[text];
     try {
-      seen.push(await tools.notebook[tool]({ run: ${JSON.stringify(run)}, text, ms }));
+      seen.push(await tools.notebook[tool](wrong ?? { run: ${JSON.stringify(run)}, text, ms }));
     } catch (error) {
       seen.push(error.message);
     }
@@ -98,8 +102,14 @@ const codeOf = ({ branches }: Plan, run: string) => `
   console.log("done");
   return seen;`;
 
+const isWrong = ({ text }: Branch) => text === "string" || text === "function";
+
+/** The calls that need a server. */
 const callsOf = (branches: ReadonlyArray<Branch>) =>
-  branches.flatMap(({ tool: first, next }) => (next ? [first, next] : [first]));
+  branches.flatMap((branch) => [
+    ...(isWrong(branch) ? [] : [branch.tool]),
+    ...(branch.next ? [branch.next] : []),
+  ]);
 
 const note: Branch = { tool: "note", text: "a", ms: 0, next: null };
 const calm = { answers: "all", refuse: [], newTool: false } as const;
@@ -107,16 +117,18 @@ const calm = { answers: "all", refuse: [], newTool: false } as const;
 interface Expected {
   readonly calls: number;
   readonly refused: number;
+  readonly wrong: number;
 }
 
 const DENIED = "This call was denied: Not now";
+const WRONG = "A tool takes one object with named arguments";
 
 oracleProperty<Plan, Expected>({
   id: "executions/same-path",
   owns: ["src/services/executions.ts"],
   law: {
     statement:
-      "For every program, whatever order its answers come in and whenever a person answers, each call reaches the server exactly once, and the program sees all answers in one order, however often it is resumed. It ends with every answer, and a refusal is an error in the program.",
+      "For every program, whatever order its answers come in and whenever a person answers, each call reaches the server exactly once, and the program sees all answers in one order, however often it is resumed. It ends with every answer, and a refusal is an error in the program, like a call without named arguments.",
     authority:
       'README.md, "MCP": `resume` continues the program without repeating the calls that finished. docs/security.md, "Code mode": how a program goes on after an approval.',
     limits: "At most four calls at the same time, and one more after each of them.",
@@ -134,8 +146,25 @@ oracleProperty<Plan, Expected>({
       "answers in another order than the calls",
       "new tool while it waits",
       "random",
+      "wrong arguments",
     ],
+    // The gap check judges the schemas of the module with the first history only.
     constructed: [
+      {
+        name: "two approvals one after the other",
+        enters: ["resumed twice", "refused", "wrong arguments"],
+        build: () => ({
+          ...calm,
+          answers: "one",
+          refuse: [true],
+          branches: [
+            { ...note, tool: "publish", next: "note" },
+            { ...note, tool: "publish", text: "b", next: "publish" },
+            { ...note, text: "function" },
+            { ...note, text: "string", next: "note" },
+          ],
+        }),
+      },
       {
         name: "the later call answers first",
         enters: ["no approval", "answers in another order than the calls"],
@@ -171,19 +200,6 @@ oracleProperty<Plan, Expected>({
         }),
       },
       {
-        name: "two approvals one after the other",
-        enters: ["resumed twice", "refused"],
-        build: () => ({
-          ...calm,
-          answers: "one",
-          refuse: [true],
-          branches: [
-            { ...note, tool: "publish", next: "note" },
-            { ...note, tool: "publish", text: "b", next: "publish" },
-          ],
-        }),
-      },
-      {
         name: "another tool appears while the program waits",
         enters: ["resumed", "new tool while it waits", "random"],
         build: () => ({
@@ -203,6 +219,7 @@ oracleProperty<Plan, Expected>({
     const equal = branches.filter(
       (each, index) =>
         each.text !== "random" &&
+        !isWrong(each) &&
         branches.some(
           (one, at) =>
             at < index && one.tool === each.tool && one.text === each.text && one.ms === each.ms,
@@ -220,6 +237,7 @@ oracleProperty<Plan, Expected>({
       ],
       ["new tool while it waits", newTool && rounds > 0],
       ["random", branches.some(({ text }) => text === "random")],
+      ["wrong arguments", branches.some(isWrong)],
     ];
     return states.flatMap(([state, entered]) => (entered ? [state] : []));
   },
@@ -229,6 +247,7 @@ oracleProperty<Plan, Expected>({
     return {
       calls: calls.length,
       refused: refuse.slice(0, publishes).filter(Boolean).length,
+      wrong: branches.filter(isWrong).length,
     };
   },
   driver: (history, observe) =>
@@ -299,7 +318,7 @@ oracleProperty<Plan, Expected>({
         }),
       );
     }),
-  check: (_, observations, { calls, refused }) => {
+  check: (_, observations, { calls, refused, wrong }) => {
     const seen = byCheckpoint(observations);
     const result = seen.get("result");
     const arrivals = seen.get("arrivals");
@@ -336,14 +355,16 @@ oracleProperty<Plan, Expected>({
       differs(
         "answers",
         "once",
-        answers.flatMap((answer) => (answer === DENIED ? [] : [String(answer)])).toSorted(),
+        answers
+          .flatMap((answer) => (answer === DENIED || answer === WRONG ? [] : [String(answer)]))
+          .toSorted(),
         texts.map((_text, index) => `#${index + 1}`).toSorted(),
       ) ??
       differs(
         "refusals",
         "answers",
-        answers.filter((answer) => answer === DENIED).length,
-        refused,
+        [DENIED, WRONG].map((error) => answers.filter((answer) => answer === error).length),
+        [refused, wrong],
       ) ??
       differs(
         "path",
@@ -876,45 +897,80 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
   ],
 });
 
-oracleProperty<number, string>({
+interface Timed {
+  /** When the program ends. */
+  readonly seconds: number;
+  /** The runtime can fail, such as when it finds no memory for a thread. */
+  readonly runtime: "works" | "fails";
+}
+
+oracleProperty<Timed, string>({
   id: "executions/time",
   owns: ["src/services/executions.ts"],
   law: {
-    statement: "A program that is not done after five minutes ends with an error.",
-    authority: 'docs/security.md, "Code mode": how long a program may take.',
+    statement:
+      "A program that is not done after five minutes ends with an error. When the runtime itself fails before that, the agent gets an error too.",
+    authority:
+      'docs/security.md, "Code mode": how long a program may take, and what happens when the runtime fails.',
     limits: "The program runs on an adapter that waits on the clock of the test.",
   },
   histories: {
-    arbitrary: fc.constantFrom(1, 299, 300, 301, 400),
+    arbitrary: fc.record({
+      seconds: fc.constantFrom(1, 299, 300, 301, 400),
+      runtime: fc.constantFrom("works" as const, "works" as const, "fails" as const),
+    }),
     runs: 4,
     fixedSeeds: [1],
-    states: ["in time", "too long"],
+    states: ["in time", "too long", "the runtime fails"],
     constructed: [
-      { name: "one second less", enters: ["in time"], build: () => 299 },
-      { name: "one second more", enters: ["too long"], build: () => 301 },
+      {
+        name: "one second less",
+        enters: ["in time"],
+        build: () => ({ seconds: 299, runtime: "works" }),
+      },
+      {
+        name: "one second more",
+        enters: ["too long"],
+        build: () => ({ seconds: 301, runtime: "works" }),
+      },
+      {
+        name: "the runtime fails after a second",
+        enters: ["the runtime fails"],
+        build: () => ({ seconds: 1, runtime: "fails" }),
+      },
     ],
   },
-  reached: (seconds) => (seconds === 300 ? [] : [seconds < 300 ? "in time" : "too long"]),
-  model: (seconds) => {
-    if (seconds === 300) return "either";
-    return seconds < 300 ? "completed" : "failed: The program took longer than 5 minutes";
+  reached: ({ seconds, runtime }) => {
+    if (seconds === 300) return [];
+    if (seconds > 300) return ["too long"];
+    return [runtime === "works" ? "in time" : "the runtime fails"];
   },
-  driver: (seconds, observe) =>
+  model: ({ seconds, runtime }) => {
+    if (seconds === 300) return "either";
+    if (seconds > 300) return "failed: The program took longer than 5 minutes";
+    return runtime === "works"
+      ? "completed"
+      : "Unavailable: Running the program failed. The server log has the cause.";
+  },
+  driver: ({ seconds, runtime }, observe) =>
     attemptAsync(observe, async () => {
       const { run, Executions } = await programs.get();
       const clock = { end: () => {}, started: false, stopped: false };
       const slow: CodeRuntime = {
         run: ({ signal }) =>
-          new Promise((resolve) => {
+          new Promise((resolve, reject) => {
             clock.started = true;
-            clock.end = () => resolve({ type: "completed", value: null, logs: [] });
+            clock.end = () =>
+              runtime === "works"
+                ? resolve({ type: "completed", value: null, logs: [] })
+                : reject(new Error("No memory for a thread"));
             signal.addEventListener("abort", () => {
               clock.stopped = true;
             });
           }),
       };
       const agent = {
-        agentId: `slow_${seconds}`,
+        agentId: `slow_${seconds}_${runtime}`,
         name: "Claude",
         organizationId: "slow",
         organization: "Acme",
@@ -930,11 +986,16 @@ oracleProperty<number, string>({
           yield* settle;
           yield* TestClock.adjust(`${seconds} seconds`);
           clock.end();
-          return yield* Fiber.join(fiber);
+          return yield* Effect.result(Fiber.join(fiber));
         }).pipe(Effect.provide(TestClock.layer())),
         slow,
       );
-      observe("result", result.status === "failed" ? `failed: ${result.error}` : result.status);
+      const textOf = () => {
+        if (Result.isFailure(result)) return `${result.failure._tag}: ${result.failure.message}`;
+        const { success } = result;
+        return success.status === "failed" ? `failed: ${success.error}` : success.status;
+      };
+      observe("result", textOf());
       observe("stopped", clock.stopped);
     }),
   check: (_, observations, expected) => {
@@ -944,7 +1005,7 @@ oracleProperty<number, string>({
     return (
       differs("error", "time", seen.get("error"), undefined) ??
       differs("result", "time", seen.get("result"), expected) ??
-      differs("stopped", "time", seen.get("stopped"), expected !== "completed") ??
+      differs("stopped", "time", seen.get("stopped"), expected.startsWith("failed")) ??
       pass
     );
   },

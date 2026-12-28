@@ -265,6 +265,22 @@ test("calls that still wait when a program ends never run for the next one", asy
   expect(foreign).toEqual([]);
 });
 
+test("a call with a function as its argument answers and does not hold up the program", async () => {
+  const sent: Array<unknown> = [];
+  const result = await run(
+    `try { await tools.math.add(() => 1); } catch {}
+     JSON.stringify = () => "{";
+     try { await tools.math.add({}); } catch {}
+     await new Promise(() => {});`,
+    async (call) => {
+      sent.push(call.arguments);
+      return { type: "error", message: "No" };
+    },
+  );
+  expect(result).toMatchObject({ type: "failed", error: expect.stringContaining("never happens") });
+  expect(sent).toEqual([null]);
+});
+
 test("empty lines count as output", async () => {
   const result = await run(`for (let i = 0; i < 20000; i += 1) console.log("");`);
   expect(result.logs).toHaveLength(10_001);
