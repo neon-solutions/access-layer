@@ -18,6 +18,8 @@ The laws:
 - "stream": After every chunk, the output so far is the program's output with `***` for each stretch
   of characters that belong to a value, without an end that can still become a value. So the way
   that the system cuts the output has no effect. README, "Give a secret to a program".
+- "numbers": In a URL, programs write different characters as numbers. However they do it, `***`
+  stands for the whole value, and no chunk shows a part of it. README, the same section.
 - "spellings": For every value, `***` also stands for its usual spellings and for each of its lines.
   README, the same section.
 
@@ -95,6 +97,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
       "false start",
       "touch in two chunks",
       "can become a longer value",
+      "starts inside itself",
     ],
     constructed: [
       {
@@ -106,6 +109,11 @@ oracleProperty<Output, ReadonlyArray<string>>({
         name: "a chunk ends in a value that starts inside another one",
         enters: ["overlap in two chunks"],
         build: () => ({ values: ["aaabbb", "bbbaaa"], text: "aaabbbaaa ", cuts: [6] }),
+      },
+      {
+        name: "a value that starts inside itself, after a part that repeats",
+        enters: ["starts inside itself"],
+        build: () => ({ values: ["aabaaab"], text: "aabaaabaaab ", cuts: [] }),
       },
       {
         name: "the start of a value and then something else",
@@ -140,6 +148,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
       found.filter(([from]) => start < from && from < end).map(([from]) => [from, end] as const),
     );
     return [
+      ...(overlaps.length > 0 ? ["starts inside itself"] : []),
       ...(ends.some((cut) => found.some(([start, end]) => start < cut && cut < end))
         ? ["value in two chunks"]
         : []),
@@ -269,6 +278,8 @@ const SPELLINGS = [
   "in a path, with Python",
   "in a form, with JavaScript",
   "in a form, with Python",
+  "as the password in a URL",
+  "Base64 in a URL",
   "in JSON",
   "line by line",
 ] as const;
@@ -322,6 +333,13 @@ const spell = ({ secret, spelling }: Print): string => {
     // `urllib.parse.quote_plus(value)`
     case "in a form, with Python":
       return percent(bytes, "-_.~ ").replaceAll(" ", "+");
+    case "as the password in a URL": {
+      const url = new URL("https://example.com");
+      url.password = value;
+      return url.password;
+    }
+    case "Base64 in a URL":
+      return encodeURIComponent(base64);
     case "in JSON":
       return JSON.stringify([value]).slice(2, -2);
     case "line by line":
@@ -337,8 +355,7 @@ oracleProperty<Print, string>({
       "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line.",
     authority:
       'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
-    limits:
-      "Base64 in lines of 76 characters, Base64 of more than the value, and URLs with numbers in small letters are not found.",
+    limits: "Base64 in lines of 76 characters, and Base64 of more than the value, are not found.",
   },
   histories: {
     arbitrary: fc.record({
@@ -393,6 +410,124 @@ oracleProperty<Print, string>({
       law: "spellings",
       history: { constructed: "a key hex" },
       corrupt: () => [{ checkpoint: "screen", value: "key=2d2d2d done\n" }],
+    },
+  ],
+});
+
+// "numbers". Each byte of a value can be there as it is, or as `%` and its number.
+
+interface Numbers {
+  readonly secret: number;
+  /** Which bytes are numbers. It starts again after the last one. */
+  readonly numbers: ReadonlyArray<boolean>;
+  readonly small: boolean;
+  readonly space: " " | "+";
+  readonly cuts: ReadonlyArray<number>;
+}
+
+const written = ({ secret, numbers, small, space }: Numbers) =>
+  [...new TextEncoder().encode(SECRETS[secret] ?? "")]
+    .map((byte, index) => {
+      const character = String.fromCodePoint(byte);
+      if (character === " " && space === "+") return "+";
+      // The bytes after these are a part of one character. And a form that has `+` for spaces
+      // writes every other `+` as a number.
+      const needed = byte > 127 || (character === "+" && space === "+");
+      if (!needed && !numbers[index % numbers.length]) return character;
+      const number = byte.toString(16).padStart(2, "0");
+      return `%${small ? number : number.toUpperCase()}`;
+    })
+    .join("");
+
+oracleProperty<Numbers, string>({
+  id: "mask/numbers",
+  owns: ["src/cli/mask.ts"],
+  law: {
+    statement:
+      "For every value and every choice of characters that a URL has as numbers, the output has one `***` instead of the value, and no chunk shows a part of it.",
+    authority:
+      'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
+    limits:
+      "A program that writes numbers twice is not covered. A `%` at the end of the output so far waits for the next characters.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      secret: fc.nat({ max: SECRETS.length - 1 }),
+      numbers: fc.array(fc.boolean(), { minLength: 1, maxLength: 7 }),
+      small: fc.boolean(),
+      space: fc.constantFrom(" " as const, "+" as const),
+      cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
+    }),
+    runs: 300,
+    fixedSeeds: [1],
+    states: ["every byte", "small letters", "spaces as `+`", "a number in two chunks"],
+    constructed: [
+      {
+        name: "every byte is a number, in small letters",
+        enters: ["every byte", "small letters"],
+        build: () => ({ secret: 4, numbers: [true], small: true, space: " ", cuts: [] }),
+      },
+      {
+        name: "a form with spaces",
+        enters: ["spaces as `+`"],
+        build: () => ({ secret: 5, numbers: [false], small: false, space: "+", cuts: [] }),
+      },
+      {
+        name: "chunks end after `%` and after the first digit",
+        enters: ["a number in two chunks"],
+        // `key=` has four characters.
+        build: () => ({ secret: 4, numbers: [true], small: false, space: " ", cuts: [5, 4, 3] }),
+      },
+    ],
+  },
+  reached: (plan) => {
+    const { secret, numbers, small, space, cuts } = plan;
+    const text = written(plan);
+    return [
+      ...(numbers.every(Boolean) ? ["every byte"] : []),
+      ...(small && /%\d?[a-f]/u.test(text) ? ["small letters"] : []),
+      ...(space === "+" && (SECRETS[secret] ?? "").includes(" ") ? ["spaces as `+`"] : []),
+      ...(chunksOf({ values: [], text: `key=${text}`, cuts })
+        .slice(0, -1)
+        .some((chunk) => /%.?$/u.test(chunk))
+        ? ["a number in two chunks"]
+        : []),
+    ];
+  },
+  model: () => "key=*** done\n",
+  driver: (plan, observe) => {
+    attempt(observe, () => {
+      const masker = makeMasker([SECRETS[plan.secret] ?? ""]);
+      const text = Buffer.from(`key=${written(plan)} done\n`).toString("latin1");
+      const parts = [
+        ...chunksOf({ values: [], text, cuts: plan.cuts }).map((chunk) =>
+          masker.push(Buffer.from(chunk, "latin1")),
+        ),
+        masker.end(),
+      ].map((part) => Buffer.from(part).toString());
+      observe(
+        "screens",
+        parts.map((_, index) => parts.slice(0, index + 1).join("")),
+      );
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    const screens = seen.get("screens");
+    const error = differs("error", "numbers", seen.get("error"), undefined);
+    if (error) return error;
+    const all = Array.isArray(screens) ? screens.map(String) : [];
+    const early = all.find((screen) => !expected.startsWith(screen));
+    return early === undefined
+      ? (differs("screens", "numbers", all.at(-1), expected) ?? pass)
+      : violation("screens", `${JSON.stringify(early)} is not in ${expected}`, "numbers");
+  },
+  calibrations: [
+    {
+      name: "the first character of the value",
+      law: "numbers",
+      history: { constructed: "every byte is a number, in small letters" },
+      corrupt: () => [{ checkpoint: "screens", value: ["key=%70", "key=*** done\n"] }],
     },
   ],
 });

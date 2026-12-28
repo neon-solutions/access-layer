@@ -1,24 +1,10 @@
 import { Stream } from "effect";
 
-import { finderOf } from "../core/occurrences.ts";
+import { finderOf, joined } from "../core/occurrences.ts";
 import { inJson, SHORTEST_SECRET } from "../core/references.ts";
 
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
-
-/** Programs disagree about the characters that a URL can have as they are, and about spaces. */
-const inUrls = (value: string) => {
-  const component = encodeURIComponent(value);
-  const strict = component.replaceAll(
-    /[!'()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-  const inForm = new URLSearchParams([["", value]]).toString().slice(1);
-  return [component, strict, strict.replaceAll("%2F", "/"), inForm].flatMap((text) => [
-    text.replaceAll("+", "%20"),
-    text.replaceAll("%20", "+"),
-  ]);
-};
 
 /** How programs usually print a value. */
 const forms = (value: string) => {
@@ -31,12 +17,47 @@ const forms = (value: string) => {
     bytes.toString("base64url"),
     bytes.toString("hex"),
     bytes.toString("hex").toUpperCase(),
-    ...inUrls(value),
     inJson(value),
     // Programs print keys and certificates line by line.
     ...value.split(/\r?\n/u).map((line) => line.trim()),
   ];
 };
+
+/** What the program printed, and where each character of `text` starts in it. */
+interface Reading {
+  readonly text: string;
+  readonly startOf: (index: number) => number;
+}
+
+/** Reads every `%` with a number as the character that it stands for, and `+` as `plus`. */
+const readUrl = (printed: string, plus: string): Reading => {
+  // The next characters decide what an unfinished number is.
+  const end = printed.search(/%[\da-f]?$/iu);
+  const known = end === -1 ? printed : printed.slice(0, end);
+  const characters = [...known.matchAll(/%[\da-f]{2}|[^]/giu)];
+  return {
+    text: characters
+      .map(([written]) =>
+        written.length === 3
+          ? String.fromCharCode(Number.parseInt(written.slice(1), 16))
+          : written === "+"
+            ? plus
+            : written,
+      )
+      .join(""),
+    startOf: (index) => characters[index]?.index ?? known.length,
+  };
+};
+
+/**
+ * Programs disagree about the characters that have to be numbers in a URL, and about spaces. So
+ * the values are searched in what a URL means, too.
+ */
+const readingsOf = (printed: string): ReadonlyArray<Reading> => [
+  { text: printed, startOf: (index) => index },
+  ...(/[%+]/u.test(printed) ? [readUrl(printed, "+")] : []),
+  ...(printed.includes("+") ? [readUrl(printed, " ")] : []),
+];
 
 export interface Masker {
   readonly push: (chunk: Uint8Array) => Uint8Array;
@@ -60,8 +81,18 @@ export const makeMasker = (values: ReadonlyArray<string>): Masker => {
   let endsWithMask = false;
 
   const mask = (text: string, final: boolean) => {
-    const { stretches, unfinished } = find(text);
-    const held = final ? text.length : text.length - unfinished;
+    const found = readingsOf(text).map((reading) => {
+      const { stretches, unfinished } = find(reading.text);
+      return {
+        stretches: stretches.map(({ start, end }) => ({
+          start: reading.startOf(start),
+          end: reading.startOf(end),
+        })),
+        held: reading.startOf(reading.text.length - unfinished),
+      };
+    });
+    const stretches = joined(found.flatMap((each) => each.stretches));
+    const held = final ? text.length : Math.min(...found.map((each) => each.held));
     let output = "";
     let at = hidden;
     for (const { start, end } of stretches) {

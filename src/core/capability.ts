@@ -20,6 +20,8 @@ export const covers = (granted: string, requested: string) =>
 
 type ConstraintValue = Constraints[string];
 
+const isOneOf = (values: ReadonlyArray<unknown>, actual: unknown) => values.includes(actual);
+
 const satisfies = (constraint: ConstraintValue, actual: unknown) => {
   if (typeof constraint !== "object") return actual === constraint;
   const { eq, min, max, in: among, not_in: except } = constraint;
@@ -27,9 +29,9 @@ const satisfies = (constraint: ConstraintValue, actual: unknown) => {
     (eq === undefined || actual === eq) &&
     (min === undefined || (typeof actual === "number" && actual >= min)) &&
     (max === undefined || (typeof actual === "number" && actual <= max)) &&
-    (among === undefined || among.some((value) => value === actual)) &&
+    (among === undefined || isOneOf(among, actual)) &&
     // An absent argument can make the server use a default that `not_in` excludes.
-    (except === undefined || (actual !== undefined && !except.some((value) => value === actual)))
+    (except === undefined || (actual !== undefined && !isOneOf(except, actual)))
   );
 };
 
@@ -122,7 +124,7 @@ const examplesFor = (constraints: ReadonlyArray<ConstraintValue>): ReadonlyArray
     .slice(1)
     .map((number, index) => number / 2 + (numbers[index] ?? number) / 2);
   // No constraint names an object, so it stands for every other value.
-  return [...named, ...numbers, ...between, {}, undefined];
+  return [...new Set([...named, ...numbers, ...between, {}, undefined])];
 };
 
 /** Whether the newer grant allows every call that the older one allows. */
@@ -146,9 +148,12 @@ export const listedApproval = (
 ): ApprovalMode | null => {
   const candidates = deciding(grants, capability);
   if (candidates.length === 0) return null;
-  // A grant never decides when a newer one allows all of its calls.
-  const used = candidates.filter(
-    (grant, index) => !candidates.slice(0, index).some((newer) => includes(newer, grant)),
+  // A grant never decides when a newer one allows all of its calls. Several newer ones can do that
+  // together too, but then the lists only leave out that a person approves every call.
+  const isAutomatic = candidates.some(
+    (grant, index) =>
+      grant.approval === "auto" &&
+      !candidates.slice(0, index).some((newer) => includes(newer, grant)),
   );
-  return used.every(({ approval }) => approval === "required") ? "required" : "auto";
+  return isAutomatic ? "auto" : "required";
 };

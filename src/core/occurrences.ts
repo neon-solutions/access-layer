@@ -8,7 +8,8 @@ export interface Stretch {
 const overlapsOf = (value: string) => {
   const overlaps = new Uint32Array(value.length);
   let length = 0;
-  for (let at = 1; at < value.length; at += 1) {
+  for (const index of overlaps.subarray(1).keys()) {
+    const at = index + 1;
     while (length > 0 && value[at] !== value[length]) length = overlaps[length - 1] ?? 0;
     if (value[at] === value[length]) length += 1;
     overlaps[at] = length;
@@ -27,13 +28,17 @@ const add = (stretches: Array<Stretch>, next: Stretch) => {
   return stretches;
 };
 
+/** Joins stretches that overlap or touch, and sorts them. */
+export const joined = (stretches: ReadonlyArray<Stretch>) =>
+  stretches.toSorted((a, b) => a.start - b.start).reduce<Array<Stretch>>(add, []);
+
 const makeSearch = (value: string) => {
   let overlaps: Uint32Array | undefined;
   return (text: string) => {
     const stretches: Array<Stretch> = [];
     const first = text.indexOf(value);
     // Only the end of a text without the value can still be the start of one.
-    let at = first === -1 ? Math.max(0, text.length - value.length + 1) : first;
+    let at = first === -1 ? Math.max(0, text.length - value.length) : first;
     overlaps ??= overlapsOf(value);
     let length = 0;
     for (; at < text.length; at += 1) {
@@ -57,10 +62,7 @@ export const finderOf = (values: ReadonlyArray<string>) => {
   return (text: string) => {
     const found = searches.map((search) => search(text));
     return {
-      stretches: found
-        .flatMap(({ stretches }) => stretches)
-        .toSorted((a, b) => a.start - b.start)
-        .reduce<Array<Stretch>>(add, []),
+      stretches: joined(found.flatMap(({ stretches }) => stretches)),
       /** How many characters at the end of the text can be the start of a value. */
       unfinished: Math.max(0, ...found.map(({ unfinished }) => unfinished)),
     };

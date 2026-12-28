@@ -94,6 +94,7 @@ export const startPrograms = async () => {
     Executions,
     Grants,
     notebook,
+    quickJs,
     organizationId: String(person.organization_id),
     userId: String(person.user_id),
     /** Builds the service again for each history, so that each one also covers how it starts. */

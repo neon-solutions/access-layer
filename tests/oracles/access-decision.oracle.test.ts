@@ -464,10 +464,10 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
   owns: ["src/core/capability.ts"],
   law: {
     statement:
-      "For every set of grants, a tool is in the list exactly when a grant includes it, and the list says that a person approves it exactly when a person would approve every call that is allowed.",
+      "For every set of grants, a tool is in the list exactly when a grant includes it. The list says that a person approves it only when a person would approve every call that is allowed, and always when no automatic grant is left after the ones that a single newer grant replaces.",
     authority: 'The answer of `search`: "(A person approves every call.)".',
     limits:
-      "The list can go either way when only several newer grants together replace an automatic one, and when no argument satisfies the limits of a grant.",
+      "When only several newer grants together replace an automatic one, the list does not promise an approval. It can go either way when no argument satisfies the limits of an automatic grant.",
   },
   histories: {
     arbitrary: planArbitrary,
@@ -479,6 +479,7 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
       "not listed",
       "replaced by one with the same limits",
       "replaced by one with wider limits",
+      "replaced by several together",
     ],
     constructed: [
       {
@@ -541,6 +542,20 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
         }),
       },
       {
+        name: "two newer grants together need approval",
+        enters: ["replaced by several together"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { repo: { in: ["api", "web"] } }),
+            grant("one", "required", { repo: "api" }),
+            grant("one", "required", { repo: "web" }),
+          ],
+          reversed: false,
+          call,
+          args: {},
+        }),
+      },
+      {
         name: "no grant",
         enters: ["not listed"],
         build: (): Plan => ({ grants: [], reversed: false, call, args: {} }),
@@ -548,8 +563,17 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
     ],
   },
   reached: (plan) => {
-    const [newest, next] = deciding(plan);
+    const candidates = deciding(plan);
+    const [newest, next, oldest] = candidates;
     if (!newest) return ["not listed"];
+    if (oldest?.approval === "auto") {
+      const newer = [newest, next].flatMap((each) => (each ? [allowedBy(each)] : []));
+      const calls = allowedBy(oldest);
+      const together = new Set(newer.flatMap((each) => [...each]));
+      if (isWithin(calls, together) && !newer.some((each) => isWithin(calls, each))) {
+        return ["replaced by several together"];
+      }
+    }
     if (isUnlimited(newest) || !next || next.approval === newest.approval) return [];
     if (newest.approval === "required" && isWithin(allowedBy(next), allowedBy(newest))) {
       const isSame = JSON.stringify(next.constraints) === JSON.stringify(newest.constraints);
@@ -564,19 +588,15 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
   model: (plan) => {
     const candidates = deciding(plan).map((each) => ({ ...each, calls: allowedBy(each) }));
     if (candidates.length === 0) return null;
-    const left = new Set(EVERY_CALL);
-    let isAutomatic = false;
-    let isUnclear = false;
-    for (const [index, { approval, calls }] of candidates.entries()) {
-      if (approval === "auto") {
-        isAutomatic ||= [...calls].some((each) => left.has(each));
-        isUnclear ||=
-          calls.size === 0 ||
-          !candidates.slice(0, index).some((newer) => isWithin(calls, newer.calls));
-      }
-      for (const each of calls) left.delete(each);
-    }
-    if (isAutomatic) return "auto";
+    const automatic = candidates.filter(
+      ({ approval, calls }, index) =>
+        approval === "auto" &&
+        !candidates.slice(0, index).some((newer) => isWithin(calls, newer.calls)),
+    );
+    if (automatic.length > 0) return "auto";
+    const isUnclear = candidates.some(
+      ({ approval, calls }) => approval === "auto" && calls.size === 0,
+    );
     return isUnclear ? "either" : "required";
   },
   driver: (plan, observe) => {
@@ -591,6 +611,7 @@ oracleProperty<Plan, "auto" | "required" | "either" | null>({
       (expected === "either"
         ? undefined
         : differs("listed", "listed approval", seen.get("listed"), expected)) ??
+      differs("in the list", "listed approval", seen.get("listed") !== null, expected !== null) ??
       pass
     );
   },

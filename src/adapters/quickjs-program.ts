@@ -62,7 +62,7 @@ const prelude = (run: Program) => `
     tools[server] ??= Object.create(null);
     tools[server][name] = async (args = {}) => {
       // JSON has no text for a function.
-      const answer = JSON.parse(await call(server, name, JSON.stringify(args ?? {}) ?? "null"));
+      const answer = JSON.parse(await call(server, name, JSON.stringify(args) ?? "null"));
       if (answer.error !== undefined) throw new Error(answer.error);
       return answer.value;
     };

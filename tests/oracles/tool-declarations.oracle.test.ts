@@ -1044,25 +1044,47 @@ oracleProperty<Knot, Printed>({
 
 // "depth". One type can also be inside another one without a reference.
 
-oracleProperty<{ readonly levels: number }, boolean>({
+interface Nested {
+  readonly levels: number;
+  /** A list type, or a value that the schema names. */
+  readonly as: "type" | "const" | "enum";
+}
+const nestedAs = fc.constantFrom<Nested["as"]>("type", "const", "enum");
+
+oracleProperty<Nested, boolean>({
   id: "declarations/depth",
   owns: ["src/core/declarations.ts"],
   law: {
     statement:
       "For every type inside other types, the declaration shows it when it is at most 20 levels deep, counted from the arguments, and it is `unknown` when it is deeper.",
     authority: 'docs/security.md, "Limits": the levels of a type in an answer of `search`.',
-    limits: "Lists inside lists.",
+    limits: "Lists inside lists, and values that have lists and objects inside each other.",
   },
   histories: {
-    arbitrary: fc.record({ levels: fc.oneof(fc.nat({ max: 30 }), fc.nat({ max: 5000 })) }),
-    runs: 40,
+    arbitrary: fc.record({
+      levels: fc.oneof(fc.nat({ max: 30 }), fc.nat({ max: 5000 })),
+      as: nestedAs,
+    }),
+    runs: 60,
     fixedSeeds: [1],
     states: ["last level", "too deep", "very deep"],
-    constructed: [
-      { name: "the last level", enters: ["last level"], build: () => ({ levels: 18 }) },
-      { name: "one level too deep", enters: ["too deep"], build: () => ({ levels: 19 }) },
-      { name: "4,000 levels", enters: ["very deep"], build: () => ({ levels: 4000 }) },
-    ],
+    constructed: (["type", "const", "enum"] as const).flatMap((as) => [
+      {
+        name: `the last level (${as})`,
+        enters: ["last level"],
+        build: (): Nested => ({ levels: 18, as }),
+      },
+      {
+        name: `one level too deep (${as})`,
+        enters: ["too deep"],
+        build: (): Nested => ({ levels: 19, as }),
+      },
+      {
+        name: `4,000 levels (${as})`,
+        enters: ["very deep"],
+        build: (): Nested => ({ levels: 4000, as }),
+      },
+    ]),
   },
   reached: ({ levels }) => [
     ...(levels === 18 ? ["last level"] : []),
@@ -1071,11 +1093,18 @@ oracleProperty<{ readonly levels: number }, boolean>({
   ],
   // The arguments are the first level, and the argument is the second.
   model: ({ levels }) => levels + 2 <= 20,
-  driver: ({ levels }, observe) => {
-    const type = Array.from({ length: levels }).reduce<JsonObject>(
+  driver: ({ levels, as }, observe) => {
+    const list = Array.from({ length: levels }).reduce<JsonObject>(
       (items) => ({ type: "array", items }),
       { type: "string" },
     );
+    const value = Array.from({ length: levels }).reduce<Json>(
+      // Objects and lists have levels.
+      (inner, _, at) => (at % 2 === 0 ? [inner] : { a: inner }),
+      "string",
+    );
+    const type: JsonObject =
+      as === "type" ? list : as === "const" ? { const: value } : { enum: [value] };
     attempt(observe, () => {
       observe("shown", declare({ type: "object", properties: { p: type } }).includes("string"));
     });
@@ -1092,7 +1121,7 @@ oracleProperty<{ readonly levels: number }, boolean>({
     {
       name: "a type that is shown although it is too deep",
       law: "depth",
-      history: { constructed: "one level too deep" },
+      history: { constructed: "one level too deep (type)" },
       corrupt: () => [{ checkpoint: "shown", value: true }],
     },
   ],
@@ -1609,6 +1638,8 @@ type Rule =
   | "an object or an empty one"
   | "at least one argument"
   | "at least no argument"
+  | "items for a list"
+  | "a definition that is missing"
   | "anything"
   | "nothing at all"
   | "the whole schema"
@@ -1637,6 +1668,8 @@ const simpleRule = fc.constantFrom<Rule>(
   "an object or an empty one",
   "at least one argument",
   "at least no argument",
+  "items for a list",
+  "a definition that is missing",
   "anything",
   "nothing at all",
   "the whole schema",
@@ -1666,13 +1699,16 @@ const { rule: ruleArbitrary } = fc.letrec<{ rule: Rule; parts: ReadonlyArray<Rul
 
 const ONE_NAME: JsonObject = { type: "object", properties: { id: { type: "string" } } };
 
+/** The empty name is a name too. */
+const nameAt = (index: number) => (index === 0 ? "" : `${index}`);
+
 const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
   const definitions = new Map<string, JsonObject>();
   const put = (schema: JsonObject): JsonObject => {
     if (!shared) return schema;
     const key = JSON.stringify(schema);
     definitions.set(key, schema);
-    return { $ref: `#/$defs/${[...definitions.keys()].indexOf(key)}` };
+    return { $ref: `#/$defs/${nameAt([...definitions.keys()].indexOf(key))}` };
   };
   const spell = (part: Rule): JsonObject | boolean => {
     if (typeof part !== "string") {
@@ -1705,6 +1741,11 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
         return put({ minProperties: 1 });
       case "at least no argument":
         return put({ minProperties: 0 });
+      // It says nothing about an object.
+      case "items for a list":
+        return put({ items: { type: "number" } });
+      case "a definition that is missing":
+        return put({ $ref: "#/$defs/missing" });
       case "nothing at all":
         return false;
       case "anything":
@@ -1718,7 +1759,10 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
     { allOf: [spell(rule)] },
   );
   const all = [...definitions.values()];
-  return { ...root, $defs: Object.fromEntries(all.map((schema, index) => [index, schema])) };
+  return {
+    ...root,
+    $defs: Object.fromEntries(all.map((schema, index) => [nameAt(index), schema])),
+  };
 };
 
 /** Whether `{}` fits. A schema that asks for itself again does not ask for more. */
@@ -1729,6 +1773,8 @@ const allowsNothing = (rule: Rule): boolean => {
       "an empty object",
       "an object or an empty one",
       "at least no argument",
+      "items for a list",
+      "a definition that is missing",
       "anything",
       "the whole schema",
     ].includes(rule);
@@ -1828,13 +1874,19 @@ oracleProperty<Rules, boolean>({
           build: () => single({ all: ["an optional argument", needed] }),
         }),
       ),
-      ...(["an empty object", "an object or an empty one", "at least no argument"] as const).map(
-        (allowed) => ({
-          name: `the value is ${allowed}`,
-          enters: ["not needed"],
-          build: () => single(allowed),
-        }),
-      ),
+      ...(
+        [
+          "an empty object",
+          "an object or an empty one",
+          "at least no argument",
+          "items for a list",
+          "a definition that is missing",
+        ] as const
+      ).map((allowed) => ({
+        name: `the value is ${allowed}`,
+        enters: ["not needed"],
+        build: () => single(allowed),
+      })),
       ...([true, false] as const).map((first) => {
         const needed: Rule = { all: ["a needed argument"] };
         const deep: Rule = { deep: needed, by: 15 };
@@ -1911,6 +1963,7 @@ const PIECES = {
   "every type": { type: ["string", "number", "boolean", "null", "array", "object"] },
   "one of two types": { type: ["boolean", "null"] },
   "a choice": { anyOf: [{ type: "boolean" }, { type: "null" }] },
+  "a type or nothing": { anyOf: [{ type: "boolean" }, false] },
   "a list": { type: "array" },
   "a list of open objects": {
     type: "array",
@@ -1928,6 +1981,7 @@ const PIECE_TYPES: Readonly<Record<Piece, string>> = {
   "every type": "string | number | boolean | null | Array<unknown> | Record<string, unknown>",
   "one of two types": "boolean | null",
   "a choice": "boolean | null",
+  "a type or nothing": "boolean | unknown",
   "a list": "Array<unknown>",
   "a list of open objects": "Array<{ [name: string]: unknown }>",
   "a record": "Record<string, boolean>",

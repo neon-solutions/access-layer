@@ -26,6 +26,8 @@ The laws:
 - "references": For every URL or header, each reference becomes the value of its secret exactly
   once, a reference to an unknown secret stays, and the list of references has each secret once.
   docs/configuration.md, "MCP servers".
+- "paths": `project/NAME` is a secret in this project, and `NAME` alone is one in `default`. The same
+  section, and README.
 
 The secrets are made of few different letters, so that they overlap all the time.
 */
@@ -33,7 +35,13 @@ import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import fc from "fast-check";
 
 import { mapStrings } from "../../src/core/json.ts";
-import { fillReferences, redactor, secretReferences } from "../../src/core/references.ts";
+import {
+  fillReferences,
+  parseSecretPath,
+  redactor,
+  secretPath,
+  secretReferences,
+} from "../../src/core/references.ts";
 import { attempt, byCheckpoint } from "./support.ts";
 
 const MARKER = "[redacted]";
@@ -505,6 +513,72 @@ oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArra
       history: { constructed: "a value that looks like a reference" },
       corrupt: (trace) =>
         trace.map((entry) => (entry.checkpoint === "filled" ? { ...entry, value: "abc" } : entry)),
+    },
+  ],
+});
+
+// "paths". The CLI and the API write a secret as one text.
+
+interface Path {
+  /** Without one, the text has only the name. */
+  readonly project: string | null;
+  readonly name: string;
+}
+
+oracleProperty<Path, { readonly project: string; readonly name: string }>({
+  id: "redaction/paths",
+  owns: ["src/core/references.ts"],
+  law: {
+    statement:
+      "For every project and name, `project/NAME` means the secret with this name in this project, and `NAME` alone means the one in the project `default`.",
+    authority:
+      'README.md, "Give a secret to a program", for `billing/STRIPE_KEY`, and docs/configuration.md, "MCP servers", for the project `default`.',
+    limits: "Names without a slash, which the API refuses.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      project: fc.option(fc.constantFrom("billing", "a-b", "default", "x"), { nil: null }),
+      name: fc.constantFrom("KEY", "A", "STRIPE_KEY_2"),
+    }),
+    runs: 30,
+    fixedSeeds: [1],
+    states: ["with a project", "only a name"],
+    constructed: [
+      {
+        name: "a secret in a project",
+        enters: ["with a project"],
+        build: () => ({ project: "billing", name: "KEY" }),
+      },
+      {
+        name: "a name alone",
+        enters: ["only a name"],
+        build: () => ({ project: null, name: "KEY" }),
+      },
+    ],
+  },
+  reached: ({ project }) => [project === null ? "only a name" : "with a project"],
+  model: ({ project, name }) => ({ project: project ?? "default", name }),
+  driver: ({ project, name }, observe) => {
+    attempt(observe, () => {
+      observe("path", parseSecretPath(project === null ? name : `${project}/${name}`));
+      observe("text", secretPath(project ?? "default", name));
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "paths", seen.get("error"), undefined) ??
+      differs("path", "paths", seen.get("path"), expected) ??
+      differs("text", "paths", seen.get("text"), `${expected.project}/${expected.name}`) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a name that is taken for a project",
+      law: "paths",
+      history: { constructed: "a name alone" },
+      corrupt: () => [{ checkpoint: "path", value: { project: "KEY", name: "" } }],
     },
   ],
 });

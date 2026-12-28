@@ -48,10 +48,10 @@ type Tool = "note" | "publish";
 interface Branch {
   readonly tool: Tool;
   /**
-   * Some calls are equal, and some depend on the time and on random numbers. A string or a function
-   * is no object with arguments, so that call goes nowhere.
+   * Some calls are equal, and some depend on the time and on random numbers. A string, a function
+   * or `null` is no object with arguments, so that call goes nowhere.
    */
-  readonly text: "a" | "b" | "random" | "string" | "function";
+  readonly text: "a" | "b" | "random" | "string" | "function" | "null";
   /** How long the server takes. */
   readonly ms: number;
   /** Tries a call with more arguments than a call can have, after the first one. */
@@ -75,7 +75,16 @@ const plan: fc.Arbitrary<Plan> = fc.record({
   branches: fc.array(
     fc.record({
       tool,
-      text: fc.constantFrom<Branch["text"]>("a", "a", "b", "b", "random", "string", "function"),
+      text: fc.constantFrom<Branch["text"]>(
+        "a",
+        "a",
+        "b",
+        "b",
+        "random",
+        "string",
+        "function",
+        "null",
+      ),
       ms: fc.constantFrom(0, 10, 20),
       tooMuch: fc.constantFrom(false, false, false, false, true),
       next: fc.option(tool, { nil: null }),
@@ -91,9 +100,9 @@ const codeOf = ({ branches }: Plan, run: string) => `
   const seen = [];
   const tools_ = Object.keys(tools.notebook).length;
   const call = async (tool, text, ms) => {
-    const wrong = { string: "text", function: () => "text" }[text];
+    const wrong = { string: "text", function: () => "text", null: null };
     try {
-      seen.push(await tools.notebook[tool](wrong ?? { run: ${JSON.stringify(run)}, text, ms }));
+      seen.push(await tools.notebook[tool](text in wrong ? wrong[text] : { run: ${JSON.stringify(run)}, text, ms }));
     } catch (error) {
       seen.push(error.message);
     }
@@ -106,7 +115,7 @@ const codeOf = ({ branches }: Plan, run: string) => `
   console.log("done");
   return seen;`;
 
-const isWrong = ({ text }: Branch) => text === "string" || text === "function";
+const isWrong = ({ text }: Branch) => ["string", "function", "null"].includes(text);
 
 /** The calls that need a server. */
 const callsOf = (branches: ReadonlyArray<Branch>) =>
@@ -169,7 +178,7 @@ oracleProperty<Plan, Expected>({
             { ...note, tool: "publish", next: "note" },
             { ...note, tool: "publish", text: "b", next: "publish" },
             { ...note, text: "function" },
-            { ...note, text: "string", next: "note" },
+            { ...note, tool: "publish", text: "null", next: "note" },
           ],
         }),
       },
@@ -274,12 +283,32 @@ oracleProperty<Plan, Expected>({
   },
   driver: (history, observe) =>
     attemptAsync(observe, async () => {
+      const all = await programs.get();
       const { run, createAgent, organizationId, userId, notebook, Approvals, Executions, Grants } =
-        await programs.get();
+        all;
       const agent = await createAgent([
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
+      /** What each run of the program got, where the position says when. */
+      const runs: Array<Array<{ readonly position: number; readonly answer: string }>> = [];
+      const recorded: CodeRuntime = {
+        run: (one) => {
+          const got: (typeof runs)[number] = [];
+          runs.push(got);
+          return all.quickJs.run({
+            ...one,
+            callTool: async (call) => {
+              const outcome = await one.callTool(call);
+              if (outcome.type !== "suspend") {
+                const answer = outcome.type === "error" ? outcome.message : outcome.json;
+                got.push({ position: outcome.position ?? -1, answer });
+              }
+              return outcome;
+            },
+          });
+        },
+      };
       const actor = { type: "user", id: userId, name: "Ada" } as const;
       await run(
         Effect.gen(function* () {
@@ -362,7 +391,26 @@ oracleProperty<Plan, Expected>({
             const again = yield* executions.resume({ agent, executionId, waitMs: 0 });
             observe("again", JSON.stringify(again) === JSON.stringify(result));
           }
+          const orders = runs.map((got) =>
+            got.toSorted((one, two) => one.position - two.position).map(({ answer }) => answer),
+          );
+          const last = orders.at(-1) ?? [];
+          observe(
+            "runs agree",
+            orders.every((order) => order.every((answer, index) => answer === last[index])),
+          );
+          observe(
+            "result has the order of the last run",
+            JSON.stringify(
+              answers.flatMap((answer) =>
+                isTooMuch(answer)
+                  ? []
+                  : [String(answer).startsWith("#") ? JSON.stringify(answer) : answer],
+              ),
+            ) === JSON.stringify(last),
+          );
         }),
+        recorded,
       );
     }),
   check: (_, observations, { calls, refused, wrong, tooMuch, requests }) => {
@@ -384,6 +432,13 @@ oracleProperty<Plan, Expected>({
       ) ??
       differs("refusals", "answers", seen.get("refusals"), [refused, wrong, tooMuch]) ??
       differs("path", "same path", seen.get("path"), []) ??
+      differs("runs agree", "same path", seen.get("runs agree"), true) ??
+      differs(
+        "result has the order of the last run",
+        "same path",
+        seen.get("result has the order of the last run"),
+        true,
+      ) ??
       differs("approvals", "answers", seen.get("approvals"), true) ??
       differs("requests", "same path", seen.get("requests"), requests) ??
       (seen.has("again") ? differs("again", "answers", seen.get("again"), true) : undefined) ??

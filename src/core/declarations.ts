@@ -93,13 +93,12 @@ const decoded = (part: string) => {
   }
 };
 
-/** Follows a reference like `#/$defs/issue`. References to other documents lead nowhere. */
+/** Follows a reference like `#/$defs/issue`. Other names and other documents lead nowhere. */
 const targetOf = (reference: string, root: unknown) =>
-  reference.startsWith("#")
+  /^#(?:\/|$)/u.test(reference)
     ? reference
-        .slice(1)
         .split("/")
-        .filter(Boolean)
+        .slice(1)
         .map((part) => decoded(part).replaceAll("~1", "/").replaceAll("~0", "~"))
         .reduce<unknown>(
           (value, key) =>
@@ -115,7 +114,14 @@ const printReference = (reference: string, place: Place) => {
     : print(target, { ...place, inside: [...place.inside, target] });
 };
 
+/** Whether a value has at most so many lists and objects inside each other. */
+const hasLevels = (value: unknown, levels: number): boolean =>
+  typeof value !== "object" ||
+  value === null ||
+  (levels > 0 && Object.values(value).every((item) => hasLevels(item, levels - 1)));
+
 const printLiterals = (values: ReadonlyArray<unknown>, place: Place) => {
+  if (!values.every((value) => hasLevels(value, MAX_DEPTH - place.depth))) return UNKNOWN;
   const literals = values.map((value) => JSON.stringify(value));
   return fits(place, textOf(literals).length) ? unionOf([literals]) : UNKNOWN;
 };
@@ -200,7 +206,7 @@ const typesOf = (schema: Readonly<Record<string, unknown>>): ReadonlyArray<unkno
 /** Everything that a schema says has to hold at the same time, so its parts are joined with `&`. */
 const print = (schema: unknown, outer: Place): Printed => {
   const place = { ...outer, depth: outer.depth + 1, paid: false };
-  if (!isObject(schema) || place.depth > MAX_DEPTH || !(outer.paid || fits(place, SHORT_TYPE))) {
+  if (place.depth > MAX_DEPTH || !(outer.paid || fits(place, SHORT_TYPE)) || !isObject(schema)) {
     return UNKNOWN;
   }
   if (Array.isArray(schema["enum"])) return printLiterals(schema["enum"], place);
@@ -254,13 +260,13 @@ const acceptsNothing = (root: unknown) => {
   const fitsNothing = (part: unknown) => answers.get(part) ?? true;
   const judge = (schema: unknown) => {
     if (!isObject(schema)) return schema !== false;
-    const types = typesOf(schema);
+    const { type } = schema;
     const reference = schema["$ref"];
     const [anyOf, oneOf] = [listOf(schema["anyOf"]), listOf(schema["oneOf"])];
     return (
       (!Array.isArray(schema["enum"]) || schema["enum"].some(isEmptyObject)) &&
       (!("const" in schema) || isEmptyObject(schema["const"])) &&
-      (types.length === 0 || types.includes("object")) &&
+      (type === undefined || type === "object" || listOf(type).includes("object")) &&
       requiredBy(schema).length === 0 &&
       !(Number(schema["minProperties"]) > 0) &&
       (typeof reference !== "string" || fitsNothing(targetOf(reference, root))) &&
