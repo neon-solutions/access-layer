@@ -9,6 +9,8 @@ const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1")
 /** How programs usually print a value. */
 const forms = (value: string) => {
   const bytes = Buffer.from(value, "utf8");
+  // A form writes a space as `+`, and more characters as numbers than `encodeURIComponent`.
+  const inForm = new URLSearchParams([["", value]]).toString().slice(1);
   const base64 = bytes.toString("base64");
   return [
     value,
@@ -16,7 +18,10 @@ const forms = (value: string) => {
     base64.replace(/=+$/u, ""),
     bytes.toString("base64url"),
     bytes.toString("hex"),
+    bytes.toString("hex").toUpperCase(),
     encodeURIComponent(value),
+    inForm,
+    inForm.replaceAll("+", "%20"),
     inJson(value),
     // Programs print keys and certificates line by line.
     ...value.split(/\r?\n/u).map((line) => line.trim()),

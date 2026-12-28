@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+
 import type { ApprovalMode, Constraints } from "../api/schema.ts";
 
 /**
@@ -67,8 +69,6 @@ export type Decision =
   | { readonly allowed: true; readonly grant: GrantRule }
   | { readonly allowed: false; readonly violated: ReturnType<typeof violations> };
 
-const isUnlimited = ({ constraints }: GrantRule) => Object.keys(constraints ?? {}).length === 0;
-
 /**
  * The grants that count for a capability, from the newest to the oldest. The most specific ones
  * replace the wider ones, so `tools.github.*` can be automatic while `tools.github.delete_repo`
@@ -100,6 +100,42 @@ export const decide = (
   return { allowed: false, violated: violations(candidates[0]?.constraints ?? null, args) };
 };
 
+/** One value for each way in which these constraints can treat an argument. */
+const examplesFor = (constraints: ReadonlyArray<ConstraintValue>): ReadonlyArray<unknown> => {
+  const named = constraints.flatMap((constraint) =>
+    typeof constraint === "object"
+      ? [
+          constraint.eq,
+          constraint.min,
+          constraint.max,
+          ...(constraint.in ?? []),
+          ...(constraint.not_in ?? []),
+        ]
+      : [constraint],
+  );
+  const numbers = [
+    -Infinity,
+    ...named.filter(Predicate.isNumber).toSorted((a, b) => a - b),
+    Infinity,
+  ];
+  const between = numbers
+    .slice(1)
+    .map((number, index) => number / 2 + (numbers[index] ?? number) / 2);
+  // No constraint names an object, so it stands for every other value.
+  return [...named, ...numbers, ...between, {}, undefined];
+};
+
+/** Whether the newer grant allows every call that the older one allows. */
+const includes = (newer: GrantRule, older: GrantRule) => {
+  const limits = Object.entries(older.constraints ?? {});
+  return Object.entries(newer.constraints ?? {}).every(([key, constraint]) => {
+    const own = limits.filter(([name]) => name === key).map(([, limit]) => limit);
+    return examplesFor([constraint, ...own])
+      .filter((example) => own.every((limit) => satisfies(limit, example)))
+      .every((example) => satisfies(constraint, example));
+  });
+};
+
 /**
  * What the lists of tools and secrets say: `required` when a person approves every call that is
  * allowed, and `null` when no grant covers the capability.
@@ -110,8 +146,9 @@ export const listedApproval = (
 ): ApprovalMode | null => {
   const candidates = deciding(grants, capability);
   if (candidates.length === 0) return null;
-  // Nothing older than a grant without constraints ever decides.
-  const last = candidates.findIndex(isUnlimited);
-  const used = last === -1 ? candidates : candidates.slice(0, last + 1);
+  // A grant never decides when a newer one allows all of its calls.
+  const used = candidates.filter(
+    (grant, index) => !candidates.slice(0, index).some((newer) => includes(newer, grant)),
+  );
   return used.every(({ approval }) => approval === "required") ? "required" : "auto";
 };

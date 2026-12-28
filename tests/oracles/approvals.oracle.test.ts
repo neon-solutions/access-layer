@@ -626,6 +626,142 @@ oracleProperty<AtOnce, { readonly go: number; readonly open: number }>({
   ],
 });
 
+const MOVES = ["approve", "deny", "call"] as const;
+type Move = (typeof MOVES)[number];
+
+oracleProperty<{ readonly moves: readonly [Move, Move] }, ReadonlyArray<string>>({
+  id: "approvals/answer-and-call",
+  owns: ["src/services/approvals.ts"],
+  law: {
+    statement:
+      "An answer and the same call at the same time end like one after the other. While a refusal holds, no request for the same call is open.",
+    authority: 'docs/security.md, "Approvals": a refusal holds for one hour.',
+    limits: "Two at the same time. PGlite has one connection, so they overlap only on Postgres.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      moves: fc.tuple(fc.constantFrom(...MOVES), fc.constantFrom(...MOVES)),
+    }),
+    runs: 9,
+    fixedSeeds: [1],
+    states: ["call during an answer", "answer during a call", "two answers"],
+    constructed: [
+      {
+        name: "the call comes again while a person refuses it",
+        enters: ["call during an answer"],
+        build: () => ({ moves: ["deny", "call"] }),
+      },
+      {
+        name: "the call comes again while a person approves it",
+        enters: ["call during an answer"],
+        build: () => ({ moves: ["approve", "call"] }),
+      },
+      {
+        name: "a person refuses while the call comes again",
+        enters: ["answer during a call"],
+        build: () => ({ moves: ["call", "deny"] }),
+      },
+      {
+        name: "one person approves and another one refuses",
+        enters: ["two answers"],
+        build: () => ({ moves: ["approve", "deny"] }),
+      },
+    ],
+  },
+  reached: ({ moves: [first, second] }) => {
+    if (first !== "call" && second !== "call") return ["two answers"];
+    if (first === second) return [];
+    return [first === "call" ? "answer during a call" : "call during an answer"];
+  },
+  // A request is open at the start. The last item is the same call once more, when all is saved.
+  model: ({ moves }) => {
+    let status = "waits";
+    return [...moves, "call" as const].map((move) => {
+      if (move !== "call") {
+        if (status !== "waits") return "NotFound";
+        status = move === "approve" ? "approved" : "Forbidden";
+        return "saved";
+      }
+      if (status !== "approved") return status;
+      // The approval is used, so the next call asks again.
+      status = "waits";
+      return "goes";
+    });
+  },
+  driver: ({ moves }, observe) =>
+    attemptAsync(observe, async () => {
+      const { organizationId, userId, run, overlap, query, createAgent, Approvals } =
+        await services.get();
+      const agent = await createAgent();
+      const asked = inAgent(
+        { organizationId, agents: [agent] },
+        { agent: 0, tool: "x", args: 0, ref: "1" },
+      );
+      const check = Effect.gen(function* () {
+        const approvals = yield* Approvals;
+        return yield* approvals.check(asked);
+      });
+      const first = await run(check);
+      const approvalId = first.approved ? "" : first.approvalId;
+      const make = (move: Move) =>
+        Effect.gen(function* () {
+          if (move === "call") return (yield* check).approved ? "goes" : "waits";
+          const approvals = yield* Approvals;
+          yield* approvals.decide({
+            organizationId,
+            approvalId,
+            decision: move,
+            reason: undefined,
+            userId,
+            actor: { type: "user", id: userId, name: "Ada" },
+          });
+          return "saved";
+        }).pipe(
+          Effect.catchTags({
+            NotFound: () => Effect.succeed("NotFound"),
+            Forbidden: () => Effect.succeed("Forbidden"),
+          }),
+        );
+      const answers = await overlap(
+        organizationId,
+        moves.map((move) => () => run(make(move))),
+      );
+      const [held] = await query(
+        `select count(*) filter (where status = 'denied')::int as denied,
+           count(*) filter (where status = 'pending')::int as open
+         from al_approval where agent_id = $1`,
+        [agent],
+      );
+      observe("open next to a refusal", held.denied > 0 && held.open > 0);
+      observe("answers", [...answers, await run(make("call"))]);
+    }),
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "answer and call", seen.get("error"), undefined) ??
+      differs(
+        "open next to a refusal",
+        "answer and call",
+        seen.get("open next to a refusal"),
+        false,
+      ) ??
+      differs("answers", "answer and call", seen.get("answers"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "the refused call has a new request",
+      law: "answer and call",
+      history: { constructed: "the call comes again while a person refuses it" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "answers" ? { ...entry, value: ["saved", "waits", "waits"] } : entry,
+        ),
+    },
+  ],
+});
+
 interface Waiting {
   /** The answer comes in the middle of this second. Null means never. */
   readonly answered: number | null;

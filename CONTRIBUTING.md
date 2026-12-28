@@ -58,10 +58,11 @@ npx vitest run --config vitest.oracle.config.ts
 The gap check changes the code of one module, one place at a time, and reports each change that no law notices. A finished change of an owned module has 0 gaps:
 
 ```bash
+export TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/postgres"
 pnpm run gaps:oracles --source src/services/grants.ts --contexts 2
 ```
 
-It takes up to 15 minutes for a module, and a workflow runs it for all of them every week.
+The modules in `src/services` need a Postgres server for it. PGlite has one connection, so changes never happen at the same time there, and a missing lock goes unnoticed. The check takes up to 15 minutes for a module, and a workflow runs it for all of them every week.
 
 ## Publishing to npm
 

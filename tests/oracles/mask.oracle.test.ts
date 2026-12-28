@@ -254,6 +254,7 @@ const SECRETS = [
   "-----BEGIN KEY-----\nMIIEvQ==\n-----END KEY-----",
   "日本語の鍵です",
   "plain-token-1",
+  "two words (and more)",
 ] as const;
 const SPELLINGS = [
   "as it is",
@@ -261,7 +262,9 @@ const SPELLINGS = [
   "Base64 without padding",
   "Base64 for URLs",
   "hex",
+  "hex in capital letters",
   "in a URL",
+  "in a form",
   "in JSON",
   "line by line",
 ] as const;
@@ -287,10 +290,13 @@ const spell = ({ secret, spelling }: Print): string => {
       return base64.replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
     case "hex":
       return bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    case "hex in capital letters":
+      return spell({ secret, spelling: "hex", cut: 0 }).toUpperCase();
+    // A form has `+` instead of a space, and more characters in the other notation.
+    case "in a form":
+      return new URLSearchParams([["v", value]]).toString().slice(2);
     case "in a URL":
-      return new URL(`https://x.dev/?${new URLSearchParams([["v", value]])}`).search
-        .slice(3)
-        .replaceAll("+", "%20");
+      return spell({ secret, spelling: "in a form", cut: 0 }).replaceAll("+", "%20");
     case "in JSON":
       return JSON.stringify([value]).slice(2, -2);
     case "line by line":
@@ -303,9 +309,9 @@ oracleProperty<Print, string>({
   owns: ["src/cli/mask.ts"],
   law: {
     statement:
-      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL, in JSON, or line by line.",
+      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL or a form, in JSON, or line by line.",
     authority:
-      'README.md: "also when the program prints them as Base64, hex, in a URL, in JSON, or line by line".',
+      'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line".',
     limits: "Base64 in lines of 76 characters, and Base64 of more than the value, are not found.",
   },
   histories: {

@@ -5,7 +5,15 @@ import { Forbidden, NotFound, type Unavailable } from "../api/errors.ts";
 import type { Approval, ApprovalStatus } from "../api/schema.ts";
 import { canonicalJson } from "../core/json.ts";
 import { hash, Keyring } from "../core/keyring.ts";
-import { firstOr, isoDate, isoDateOrNull, newId, onlyRow, orUnavailable } from "../db/helpers.ts";
+import {
+  firstOr,
+  isoDate,
+  isoDateOrNull,
+  lockAgent,
+  newId,
+  onlyRow,
+  orUnavailable,
+} from "../db/helpers.ts";
 import { type Actor, Audit } from "./audit.ts";
 import { agentActor, type AgentIdentity } from "./agents.ts";
 
@@ -157,7 +165,7 @@ export class Approvals extends Context.Service<
         });
       }
       return { approved: false as const, approvalId: request.id };
-    }, audit.together);
+    });
 
     const tooLong = ({ agent, capability }: CallToApprove, characters: number) =>
       audit
@@ -180,6 +188,8 @@ export class Approvals extends Context.Service<
         );
 
     const checkReadable = Effect.fnUntraced(function* (call: CallToApprove) {
+      // A person can answer at this moment. The call sees all of that answer, or nothing of it.
+      yield* lockAgent(sql, sql`${call.agent.agentId}`).pipe(orUnavailable("Using the approval"));
       const at = new Date(yield* Clock.currentTimeMillis);
       const argsHash = yield* hash(canonicalJson(call.arguments));
       const same = sql`agent_id = ${call.agent.agentId} and capability = ${call.capability}
@@ -208,7 +218,7 @@ export class Approvals extends Context.Service<
             }),
           )
         : ask(call, argsHash);
-    });
+    }, audit.together);
 
     return Approvals.of({
       get,
@@ -238,6 +248,10 @@ export class Approvals extends Context.Service<
         return yield* Effect.forEach(rows, (row) => toApproval(row));
       }),
       decide: Effect.fn("approvals.decide")(function* (input) {
+        yield* lockAgent(
+          sql,
+          sql`(select agent_id from al_approval where id = ${input.approvalId})`,
+        ).pipe(orUnavailable("Saving the decision"));
         const now = yield* Clock.currentTimeMillis;
         const approve = input.decision === "approve";
         const answered = yield* sql<{ id: string }>`update al_approval set

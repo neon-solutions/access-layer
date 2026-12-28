@@ -85,7 +85,7 @@ access-layer refuses private, loopback, link-local and other special addresses, 
 
 Each entry contains the hash of the one before it, and the log keeps the number and the hash of the newest one. So it shows whether somebody changed, removed or added an entry. The page Audit log checks the chain and names the first entry that does not fit. Somebody who can write to the database can also compute a new chain, or remove the newest entries and set the log back, so send a copy to another system with `auditSinks` when you need proof against your own operators.
 
-A sink gets each entry once and in order, after the database saved it. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error.
+A sink gets each entry once, after the database saved it. Entries that are saved at the same time can arrive in another order, and `seq` has the order of the log. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error.
 
 The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
 

@@ -464,7 +464,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       "After every sequence of changes, exactly the grants count that a person gave, that nobody revoked, that are not over, and that no lasting grant for the same capability came after. The open requests are the unanswered ones, once for each capability. A change succeeds exactly when its grant or request is open. The list shows the whole history, and each change writes one entry that says who changed what.",
     authority:
       'README.md, "Access": how grants with and without an expiry replace each other, and what the list of an agent shows. docs/security.md, "Audit log": what the entry of a grant says.',
-    limits: "One agent. Changes at the same time are not generated.",
+    limits: "One agent, and changes one after the other.",
   },
   histories: {
     arbitrary: fc.array(anyCommand, { minLength: 1, maxLength: 10 }),
@@ -839,6 +839,181 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                 }
               : value,
         })),
+    },
+  ],
+});
+
+const CHANGES = ["give api", "give web", "approve", "ask"] as const;
+type Overlapping = (typeof CHANGES)[number];
+interface AtOnce {
+  /** The second one starts before the first one is saved. */
+  readonly changes: readonly [Overlapping, Overlapping];
+}
+interface Result {
+  readonly answers: ReadonlyArray<"saved" | "NotFound">;
+  /** The limits of the grants that count. */
+  readonly counts: ReadonlyArray<string>;
+  readonly open: number;
+}
+
+oracleProperty<AtOnce, Result>({
+  id: "grants/at-once",
+  owns: ["src/services/grants.ts"],
+  law: {
+    statement:
+      "Two changes for the same capability at the same time end like the same changes one after the other. One lasting grant is left, and one open request at most.",
+    authority:
+      'README.md, "Access": a grant without an expiry replaces the earlier ones for the same capability.',
+    limits: "Two changes. PGlite has one connection, so they overlap only on Postgres.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      changes: fc.tuple(fc.constantFrom(...CHANGES), fc.constantFrom(...CHANGES)),
+    }),
+    runs: 10,
+    fixedSeeds: [1],
+    states: ["two grants", "a grant and an answer", "two requests", "two answers"],
+    constructed: [
+      {
+        name: "two people give access",
+        enters: ["two grants"],
+        build: () => ({ changes: ["give api", "give web"] }),
+      },
+      {
+        name: "one gives access while another one approves the request",
+        enters: ["a grant and an answer"],
+        build: () => ({ changes: ["give api", "approve"] }),
+      },
+      {
+        name: "one approves the request while another one gives access",
+        enters: ["a grant and an answer"],
+        build: () => ({ changes: ["approve", "give web"] }),
+      },
+      {
+        name: "the agent asks twice",
+        enters: ["two requests"],
+        build: () => ({ changes: ["ask", "ask"] }),
+      },
+      {
+        name: "two people approve the same request",
+        enters: ["two answers"],
+        build: () => ({ changes: ["approve", "approve"] }),
+      },
+    ],
+  },
+  reached: ({ changes: [first, second] }) => {
+    const gives = [first, second].filter((each) => each.startsWith("give")).length;
+    if (gives === 2) return ["two grants"];
+    if (first === second) return [first === "ask" ? "two requests" : "two answers"];
+    return gives === 1 && [first, second].includes("approve") ? ["a grant and an answer"] : [];
+  },
+  // A request is open at the start, except when the agent asks twice.
+  model: ({ changes }) => {
+    let open = changes.every((each) => each === "ask") ? 0 : 1;
+    let counts: ReadonlyArray<string> = [];
+    const answers = changes.map((each) => {
+      if (each === "ask") {
+        open = 1;
+        return "saved";
+      }
+      if (each === "approve" && open === 0) return "NotFound";
+      open = 0;
+      counts = [each === "approve" ? "everything" : each.slice("give ".length)];
+      return "saved";
+    });
+    return { answers, counts, open };
+  },
+  driver: ({ changes }, observe) =>
+    attemptAsync(observe, async () => {
+      const { organizationId, userId, userName, run, overlap, createAgent, Grants } =
+        await services.get();
+      const agentId = await createAgent();
+      const actor = { type: "user", id: userId, name: userName } as const;
+      const askAgain = Effect.gen(function* () {
+        const grants = yield* Grants;
+        return yield* grants.request({
+          organizationId,
+          agentId,
+          capabilities: ["tools.a.x"],
+          reason: "Deploy",
+          actor,
+        });
+      });
+      const requestId = changes.every((each) => each === "ask")
+        ? ""
+        : String((await run(askAgain))[0]?.id);
+      const make = (change: Overlapping) =>
+        Effect.gen(function* () {
+          const grants = yield* Grants;
+          switch (change) {
+            case "ask":
+              return yield* askAgain;
+            case "approve":
+              return yield* grants.decide({
+                organizationId,
+                requestId,
+                decision: "approve",
+                options: {},
+                userId,
+                actor,
+              });
+            case "give api":
+            case "give web":
+              return yield* grants.add({
+                organizationId,
+                agentId,
+                agentName: "Claude",
+                userId,
+                actor,
+                grant: {
+                  capability: "tools.a.x",
+                  constraints: { repo: change.slice("give ".length) },
+                },
+              });
+          }
+        }).pipe(
+          Effect.as("saved"),
+          Effect.catchTag("NotFound", () => Effect.succeed("NotFound")),
+        );
+      observe(
+        "answers",
+        await overlap(
+          organizationId,
+          changes.map((change) => () => run(make(change))),
+        ),
+      );
+      await run(
+        Effect.gen(function* () {
+          const grants = yield* Grants;
+          const active = yield* grants.active({ agentId });
+          observe(
+            "counts",
+            active.map(({ constraints }) => constraints?.["repo"] ?? "everything"),
+          );
+          const open = yield* grants.requests({ organizationId });
+          observe("open", open.filter((each) => each.agentId === agentId).length);
+        }),
+      );
+    }),
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "at once", seen.get("error"), undefined) ??
+      differs("answers", "at once", seen.get("answers"), expected.answers) ??
+      differs("counts", "at once", seen.get("counts"), expected.counts) ??
+      differs("open", "at once", seen.get("open"), expected.open) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "both grants count",
+      law: "at once",
+      history: { constructed: "two people give access" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "counts" ? { ...entry, value: ["api", "web"] } : entry,
+        ),
     },
   ],
 });

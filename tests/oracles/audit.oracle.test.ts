@@ -311,6 +311,9 @@ const FIELDS = [
   "hash",
 ] as const;
 
+/** The lowest number that the database can store. */
+const FAR_BEFORE = -(2 ** 63);
+
 /** The numbers count from the first entry and start again after the last one. */
 interface Tampering {
   readonly entries: number;
@@ -322,8 +325,11 @@ interface Tampering {
   } | null;
   readonly remove: number | null;
   readonly swap: readonly [number, number] | null;
-  /** A copy of an entry before the first one, right after the last one, or further away. */
-  readonly copy: { readonly entry: number; readonly to: "before" | "after" | "far" } | null;
+  /** A copy of an entry somewhere before the first one, right after the last one, or further away. */
+  readonly copy: {
+    readonly entry: number;
+    readonly to: "before" | "far before" | "after" | "far";
+  } | null;
   readonly head:
     | null
     | { readonly is: "removed" }
@@ -362,7 +368,11 @@ const tableOf = ({ entries, edit, remove, swap, copy, head }: Tampering): Table 
     rows.set(entry, { entry, edited: edit.rehash ? "with its hash" : "yes" });
   }
   const copied = copy && rows.get(at(copy.entry, entries));
-  if (copied) rows.set({ before: 0, after: entries + 1, far: entries + 3 }[copy.to], copied);
+  if (copied)
+    rows.set(
+      { before: 0, after: entries + 1, far: entries + 3, "far before": FAR_BEFORE }[copy.to],
+      copied,
+    );
   if (remove !== null) rows.delete(at(remove, entries));
   if (swap) {
     const [one, two] = [at(swap[0], entries), at(swap[1], entries)];
@@ -416,7 +426,12 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
       copy: rarely(
         fc.record({
           entry: place,
-          to: fc.constantFrom("before" as const, "after" as const, "far" as const),
+          to: fc.constantFrom(
+            "before" as const,
+            "far before" as const,
+            "after" as const,
+            "far" as const,
+          ),
         }),
       ),
       head: rarely(
@@ -437,6 +452,7 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
       "swapped",
       "added",
       "added before the first",
+      "added far before the first",
       "head removed",
       "head set back",
       "another hash in the head",
@@ -486,6 +502,11 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
         build: () => ({ ...untouched, copy: { entry: 0, to: "before" } }),
       },
       {
+        name: "somebody added an entry far before the first one",
+        enters: ["added far before the first"],
+        build: () => ({ ...untouched, copy: { entry: 0, to: "far before" } }),
+      },
+      {
         name: "the head is gone",
         enters: ["head removed"],
         build: () => ({ ...untouched, head: { is: "removed" } }),
@@ -524,8 +545,9 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
       ["removed", remove !== null && !last],
       ["last one removed", last && !head],
       ["swapped", swap !== null && at(swap[0], entries) !== at(swap[1], entries)],
-      ["added", copy !== null && copy.to !== "before"],
+      ["added", copy?.to === "after" || copy?.to === "far"],
       ["added before the first", copy?.to === "before"],
+      ["added far before the first", copy?.to === "far before"],
       ["head removed", head?.is === "removed"],
       ["head set back", head?.is === "back" && at(head.to, entries) < entries],
       ["another hash in the head", head?.is === "another hash"],
@@ -637,7 +659,13 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
               }
             }
             if (copy) {
-              const to = { before: 0, after: entries + 1, far: entries + 3 }[copy.to];
+              const to = {
+                before: 0,
+                // The smallest number that the database can store.
+                "far before": "-9223372036854775808",
+                after: entries + 1,
+                far: entries + 3,
+              }[copy.to];
               await query(
                 `insert into al_audit select org_id, $3, at, actor_type, actor_id, actor_name,
                    action, target, outcome, detail, hash
@@ -752,7 +780,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   owns: ["src/services/audit.ts"],
   law: {
     statement:
-      "For every order of changes, a sink gets each saved entry once and in order, with its hash, and nothing about a change that was not saved. A sink that fails or hangs stops neither the change nor the other sink.",
+      "For every order of changes, a sink gets each saved entry once, with its hash, the entries of one change after those of the change before it, and nothing about a change that was not saved. A sink that fails or hangs stops neither the change nor the other sink.",
     authority:
       'docs/security.md, "Audit log": a change and its entry are saved together, or neither, and what a sink gets.',
     limits: "Changes one after the other.",

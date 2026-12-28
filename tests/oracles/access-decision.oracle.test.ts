@@ -423,14 +423,51 @@ oracleProperty<{ readonly constraint: Constraint; readonly value: Value }, boole
   ],
 });
 
-oracleProperty<Plan, "auto" | "required" | null>({
+/** One value for every way in which the limits of the plans can treat an argument. */
+const VALUES = [
+  "api",
+  "web",
+  "1",
+  0,
+  1,
+  1.5,
+  2,
+  2.5,
+  3,
+  4,
+  true,
+  false,
+  "else",
+  undefined,
+] as const;
+const ARGUMENTS = ["repo", "count", "toString"] as const;
+
+/** Every call that differs for a limit, as the values of the three arguments. */
+const EVERY_CALL = VALUES.flatMap((repo) =>
+  VALUES.flatMap((count) => VALUES.map((toString) => [repo, count, toString] as const)),
+);
+
+/** The calls that a grant allows. */
+const allowedBy = ({ constraints: limits }: PlannedGrant) => {
+  const fits = ARGUMENTS.map((name) => {
+    const limit = Object.entries(limits ?? {}).find(([limited]) => limited === name)?.[1];
+    return new Set(VALUES.filter((value) => limit === undefined || allows(limit, value)));
+  });
+  return new Set(EVERY_CALL.filter((values) => values.every((value, at) => fits[at]?.has(value))));
+};
+
+const isWithin = <A>(inner: ReadonlySet<A>, outer: ReadonlySet<A>) =>
+  [...inner].every((each) => outer.has(each));
+
+oracleProperty<Plan, "auto" | "required" | "either" | null>({
   id: "access/listed-approval",
   owns: ["src/core/capability.ts"],
   law: {
     statement:
       "For every set of grants, a tool is in the list exactly when a grant includes it, and the list says that a person approves it exactly when a person would approve every call that is allowed.",
     authority: 'The answer of `search`: "(A person approves every call.)".',
-    limits: "Constraints that no argument can satisfy count as ones that some argument satisfies.",
+    limits:
+      "The list can go either way when only several newer grants together replace an automatic one, and when no argument satisfies the limits of a grant.",
   },
   histories: {
     arbitrary: planArbitrary,
@@ -440,6 +477,8 @@ oracleProperty<Plan, "auto" | "required" | null>({
       "newest is limited and automatic",
       "newest is limited and needs approval",
       "not listed",
+      "replaced by one with the same limits",
+      "replaced by one with wider limits",
     ],
     constructed: [
       {
@@ -463,6 +502,45 @@ oracleProperty<Plan, "auto" | "required" | null>({
         }),
       },
       {
+        name: "a newer grant with the same limits needs approval",
+        enters: ["replaced by one with the same limits"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { repo: "api" }),
+            grant("one", "required", { repo: "api" }),
+          ],
+          reversed: false,
+          call,
+          args: {},
+        }),
+      },
+      {
+        name: "a newer grant with wider limits needs approval",
+        enters: ["replaced by one with wider limits"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { count: { min: 2, max: 2 }, repo: { in: ["api"] } }),
+            grant("one", "required", { count: { min: 1, max: 3 } }),
+          ],
+          reversed: false,
+          call,
+          args: {},
+        }),
+      },
+      {
+        name: "only the ends of a range need approval",
+        enters: ["newest is limited and needs approval"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { count: { min: 1, max: 3 } }),
+            grant("one", "required", { count: { in: [1, 3] } }),
+          ],
+          reversed: false,
+          call,
+          args: {},
+        }),
+      },
+      {
         name: "no grant",
         enters: ["not listed"],
         build: (): Plan => ({ grants: [], reversed: false, call, args: {} }),
@@ -473,6 +551,10 @@ oracleProperty<Plan, "auto" | "required" | null>({
     const [newest, next] = deciding(plan);
     if (!newest) return ["not listed"];
     if (isUnlimited(newest) || !next || next.approval === newest.approval) return [];
+    if (newest.approval === "required" && isWithin(allowedBy(next), allowedBy(newest))) {
+      const isSame = JSON.stringify(next.constraints) === JSON.stringify(newest.constraints);
+      return [`replaced by one with ${isSame ? "the same" : "wider"} limits`];
+    }
     return [
       newest.approval === "auto"
         ? "newest is limited and automatic"
@@ -480,12 +562,22 @@ oracleProperty<Plan, "auto" | "required" | null>({
     ];
   },
   model: (plan) => {
-    const candidates = deciding(plan);
-    // Nothing older than the first grant without limits ever decides.
-    const last = candidates.findIndex(isUnlimited);
-    const used = last === -1 ? candidates : candidates.slice(0, last + 1);
-    if (used.length === 0) return null;
-    return used.every(({ approval }) => approval === "required") ? "required" : "auto";
+    const candidates = deciding(plan).map((each) => ({ ...each, calls: allowedBy(each) }));
+    if (candidates.length === 0) return null;
+    const left = new Set(EVERY_CALL);
+    let isAutomatic = false;
+    let isUnclear = false;
+    for (const [index, { approval, calls }] of candidates.entries()) {
+      if (approval === "auto") {
+        isAutomatic ||= [...calls].some((each) => left.has(each));
+        isUnclear ||=
+          calls.size === 0 ||
+          !candidates.slice(0, index).some((newer) => isWithin(calls, newer.calls));
+      }
+      for (const each of calls) left.delete(each);
+    }
+    if (isAutomatic) return "auto";
+    return isUnclear ? "either" : "required";
   },
   driver: (plan, observe) => {
     attempt(observe, () => {
@@ -496,7 +588,9 @@ oracleProperty<Plan, "auto" | "required" | null>({
     const seen = byCheckpoint(observations);
     return (
       differs("error", "listed approval", seen.get("error"), undefined) ??
-      differs("listed", "listed approval", seen.get("listed"), expected) ??
+      (expected === "either"
+        ? undefined
+        : differs("listed", "listed approval", seen.get("listed"), expected)) ??
       pass
     );
   },

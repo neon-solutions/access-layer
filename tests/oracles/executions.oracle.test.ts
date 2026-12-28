@@ -376,57 +376,84 @@ oracleProperty<Plan, Expected>({
 });
 
 interface Stopped {
-  /** How many calls come before the one that the server is working on when it stops. */
-  readonly before: number;
-  readonly after: number;
-  /** The last call needs approval, so the program starts a third time. */
-  readonly publish: boolean;
+  /** Calls that start together. The server answers the quick ones before it stops. */
+  readonly quick: number;
+  readonly slow: number;
+  /** How many of the quick answers it could not save. */
+  readonly unsaved: number;
+  /** What comes after them, one after the other. Each call sends what the program has seen. */
+  readonly later: ReadonlyArray<Tool>;
 }
 
 const LOST =
   "An earlier run stopped during this call to notebook.note, so nobody knows if it took effect. It was not repeated.";
 
-oracleProperty<Stopped, ReadonlyArray<string>>({
+/** The calls whose answers got lost. One of them has to be on its way when the server stops. */
+const lostOf = ({ quick, slow, unsaved }: Stopped) => slow + Math.min(unsaved, quick);
+
+oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonly waits: number }>({
   id: "executions/interrupted",
   owns: ["src/services/executions.ts"],
   law: {
     statement:
-      "For every moment in which the server stops, no call goes out twice. The program gets an error for the call that was on its way, and goes on with the others.",
+      "For every moment in which the server stops, no call goes out twice. The program gets an error for each call that was on its way, and goes on with the others. When it starts again later, it sees everything in the same order again.",
     authority: 'docs/security.md, "Code mode": what happens when the server stops during a call.',
-    limits: "Calls one after the other.",
+    limits: "The server stops once. A row without an answer stands for one that was not saved.",
   },
   histories: {
     arbitrary: fc.record({
-      before: fc.nat({ max: 2 }),
-      after: fc.nat({ max: 2 }),
-      publish: fc.boolean(),
+      quick: fc.nat({ max: 3 }),
+      slow: fc.integer({ min: 1, max: 2 }),
+      unsaved: fc.nat({ max: 2 }),
+      later: fc.array(tool, { maxLength: 4 }),
     }),
-    runs: 5,
+    runs: 8,
     fixedSeeds: [1],
-    states: ["finished calls before", "goes on", "starts a third time"],
+    states: [
+      "finished calls before",
+      "several lost",
+      "unsaved before saved",
+      "starts a third time",
+    ],
     constructed: [
       {
         name: "the server stops during the second call",
-        enters: ["finished calls before", "goes on"],
-        build: () => ({ before: 1, after: 1, publish: false }),
+        enters: ["finished calls before"],
+        build: () => ({ quick: 1, slow: 1, unsaved: 0, later: ["note"] }),
       },
       {
-        name: "the program waits for an approval after the server stopped",
-        enters: ["starts a third time"],
-        build: () => ({ before: 1, after: 0, publish: true }),
+        name: "two answers were not saved, and the program waits for two approvals later",
+        enters: [
+          "finished calls before",
+          "several lost",
+          "unsaved before saved",
+          "starts a third time",
+        ],
+        build: () => ({
+          quick: 3,
+          slow: 1,
+          unsaved: 2,
+          later: ["note", "publish", "note", "publish"],
+        }),
       },
     ],
   },
-  reached: ({ before, after, publish }) => [
-    ...(before > 0 ? ["finished calls before"] : []),
-    ...(after > 0 ? ["goes on"] : []),
-    ...(publish ? ["starts a third time"] : []),
-  ],
-  model: ({ before, after, publish }) => {
-    const calls = before + 1 + after + Number(publish);
-    return Array.from({ length: calls }, (_, index) => (index === before ? LOST : `#${index + 1}`));
+  reached: (stopped) => {
+    const { quick, slow, unsaved, later } = stopped;
+    const saved = quick + slow - lostOf(stopped);
+    return [
+      ...(saved > 0 ? ["finished calls before"] : []),
+      ...(lostOf(stopped) > 1 ? ["several lost"] : []),
+      ...(saved > 0 && unsaved > 0 ? ["unsaved before saved"] : []),
+      ...(later.includes("publish") ? ["starts a third time"] : []),
+    ];
   },
-  driver: ({ before, after, publish }, observe) =>
+  model: (stopped) => ({
+    calls: stopped.quick + stopped.slow + stopped.later.length,
+    lost: lostOf(stopped),
+    waits: stopped.later.filter((each) => each === "publish").length,
+  }),
+  driver: ({ quick, slow, unsaved, later }, observe) =>
     attemptAsync(observe, async () => {
       const { run, query, createAgent, organizationId, userId, notebook, Approvals, Executions } =
         await programs.get();
@@ -434,25 +461,36 @@ oracleProperty<Stopped, ReadonlyArray<string>>({
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
-      const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId).length;
-      const branches = [
-        ...Array.from({ length: before }, () => ({ tool: "note", ms: 0 })),
+      const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId);
+      const together = Array.from({ length: quick + slow }, (_, index) =>
         // Long enough for a slow computer to stop the server in the middle of it.
-        { tool: "note", ms: 1000 },
-        ...Array.from({ length: after }, () => ({ tool: "note", ms: 0 })),
-        ...(publish ? [{ tool: "publish", ms: 0 }] : []),
-      ];
+        index < quick ? 0 : 1500,
+      );
       const code = `const seen = [];
-        for (const { tool, ms } of ${JSON.stringify(branches)}) {
-          const call = { run: ${JSON.stringify(agent.agentId)}, text: "a", ms };
-          seen.push(await tools.notebook[tool](call).catch((error) => error.message));
-        }
+        const call = async (tool, text, ms) => {
+          const args = { run: ${JSON.stringify(agent.agentId)}, text, ms };
+          seen.push(await tools.notebook[tool](args).catch((error) => error.message));
+        };
+        await Promise.all(${JSON.stringify(together)}.map((ms, index) => call("note", "first " + index, ms)));
+        for (const tool of ${JSON.stringify(later)}) await call(tool, JSON.stringify(seen), 0);
         return seen;`;
+      const answered = (after: string) =>
+        query(
+          `select c.call_ref from al_execution_call c join al_execution e on e.id = c.execution_id
+           where e.agent_id = $1 and c.position is not null ${after}`,
+          [agent.agentId],
+        );
       await run(
         Effect.gen(function* () {
           const executions = yield* Executions;
+          const approvals = yield* Approvals;
           const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
-          while (arrivals() <= before) yield* Effect.sleep("2 millis");
+          while (
+            arrivals().length < together.length ||
+            (yield* Effect.promise(() => answered(""))).length < quick
+          ) {
+            yield* Effect.sleep("2 millis");
+          }
           yield* Fiber.interrupt(fiber);
           const [stopped] = yield* Effect.promise(() =>
             query(`select id from al_execution where agent_id = $1`, [agent.agentId]),
@@ -461,17 +499,26 @@ oracleProperty<Stopped, ReadonlyArray<string>>({
           const early = yield* Effect.result(executions.resume({ agent, executionId, waitMs: 0 }));
           // Another server could still be working on it, until its time is over.
           observe("early", Result.isFailure(early) ? early.failure._tag : "resumed");
-          yield* Effect.promise(() =>
-            query(
+          yield* Effect.promise(async () => {
+            for (const { call_ref: ref } of (await answered("order by c.position")).slice(
+              0,
+              unsaved,
+            )) {
+              await query(
+                `update al_execution_call set outcome = null, position = null
+                 where execution_id = $1 and call_ref = $2`,
+                [executionId, ref],
+              );
+            }
+            await query(
               `update al_execution set running_until = running_until - interval '6 minutes'
                where id = $1`,
               [executionId],
-            ),
-          );
+            );
+          });
           let result = yield* executions.resume({ agent, executionId, waitMs: 0 });
-          if (publish) {
-            observe("waits", result.status);
-            const approvals = yield* Approvals;
+          let waits = 0;
+          for (; result.status === "awaiting_approval" && waits < 10; waits += 1) {
             const open = yield* approvals.list({ organizationId, pending: true });
             for (const { id, agentId } of open) {
               if (agentId !== agent.agentId) continue;
@@ -486,28 +533,39 @@ oracleProperty<Stopped, ReadonlyArray<string>>({
             }
             result = yield* executions.resume({ agent, executionId, waitMs: 0 });
           }
-          observe("result", result);
-          observe("arrivals", arrivals());
+          observe("waits", waits);
+          const answers: ReadonlyArray<unknown> =
+            result.status === "completed" && Array.isArray(result.result) ? result.result : [];
+          observe("status", result.status);
+          observe("answers", answers.length);
+          observe("lost", answers.filter((answer) => answer === LOST).length);
+          observe("different answers", new Set(answers.filter((answer) => answer !== LOST)).size);
+          observe("arrivals", arrivals().length);
+          // The order of the first calls depends on the speed of the computer.
+          const starts = new Set(
+            answers.map((_, length) => JSON.stringify(answers.slice(0, length))),
+          );
+          observe(
+            "path",
+            arrivals().flatMap(({ text }) =>
+              text.startsWith("first") || starts.has(text) ? [] : [text],
+            ),
+          );
         }),
       );
     }),
-  check: ({ publish }, observations, expected) => {
+  check: (_, observations, { calls, lost, waits }) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "interrupted", seen.get("error"), undefined) ??
       differs("early", "interrupted", seen.get("early"), "Conflict") ??
-      differs(
-        "waits",
-        "interrupted",
-        seen.get("waits"),
-        publish ? "awaiting_approval" : undefined,
-      ) ??
-      differs("result", "interrupted", seen.get("result"), {
-        status: "completed",
-        result: expected,
-        logs: [],
-      }) ??
-      differs("arrivals", "interrupted", seen.get("arrivals"), expected.length) ??
+      differs("status", "interrupted", seen.get("status"), "completed") ??
+      differs("path", "interrupted", seen.get("path"), []) ??
+      differs("waits", "interrupted", seen.get("waits"), waits) ??
+      differs("answers", "interrupted", seen.get("answers"), calls) ??
+      differs("lost", "interrupted", seen.get("lost"), lost) ??
+      differs("different answers", "interrupted", seen.get("different answers"), calls - lost) ??
+      differs("arrivals", "interrupted", seen.get("arrivals"), calls) ??
       pass
     );
   },

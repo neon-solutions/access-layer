@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 import { InvalidRequest, NotFound, type Unavailable } from "../api/errors.ts";
 import type { AccessRequest, ApprovalMode, Constraints, Grant, NewGrant } from "../api/schema.ts";
 import { covers, type GrantRule } from "../core/capability.ts";
-import { firstOr, isoDate, isoDateOrNull, newId, orUnavailable } from "../db/helpers.ts";
+import { firstOr, isoDate, isoDateOrNull, lockAgent, newId, orUnavailable } from "../db/helpers.ts";
 import { type Actor, Audit } from "./audit.ts";
 
 export interface GrantRow {
@@ -219,6 +219,7 @@ export class Grants extends Context.Service<
           createdAt: new Date(now),
         };
         yield* Effect.gen(function* () {
+          yield* lockAgent(sql, sql`${row.agentId}`);
           yield* sql`insert into "agentCapabilityGrant"
             (id, "agentId", capability, approval, constraints, status, reason, "grantedBy",
               "expiresAt", "createdAt", "updatedAt")
@@ -273,6 +274,7 @@ export class Grants extends Context.Service<
         const expiresAt = expiry(now, input.expiresInMinutes);
         return yield* Effect.forEach([...new Set<string>(input.capabilities)], (capability) =>
           Effect.gen(function* () {
+            yield* lockAgent(sql, sql`${input.agentId}`);
             // The person sees one request, and it says what the agent wants now.
             const [open] = yield* sql<{ id: string }>`update "agentCapabilityGrant"
               set reason = ${input.reason}, constraints = null, "expiresAt" = ${expiresAt}, "createdAt" = ${at},
@@ -326,6 +328,10 @@ export class Grants extends Context.Service<
           minutes === undefined
             ? sql`${at}::timestamptz + (g."expiresAt" - g."createdAt")`
             : sql`${expiry(now, minutes ?? undefined)}::timestamptz`;
+        yield* lockAgent(
+          sql,
+          sql`(select "agentId" from "agentCapabilityGrant" where id = ${input.requestId})`,
+        ).pipe(orUnavailable("Saving the decision"));
         const decided = yield* (
           approve
             ? sql<Decided>`update "agentCapabilityGrant" g

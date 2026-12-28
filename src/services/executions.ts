@@ -171,11 +171,13 @@ export class Executions extends Context.Service<
         const rows = yield* sql<{ call_ref: string; position: number | null }>`
           select call_ref, position from al_execution_call where execution_id = ${executionId}
           order by position nulls last`.pipe(orUnavailable("Reading the execution"));
-        // The server can stop before it saved an earlier answer, so the positions can have holes.
+        // The server can stop before it saved an earlier answer, so the saved positions can have holes.
         const journal = new Map(
           rows.map((row, index) => [row.call_ref, row.position === null ? null : index]),
         );
         let positions = [...journal.values()].filter((position) => position !== null).length;
+        /** Puts new answers after all saved ones, also when those have holes. */
+        const offset = Math.max(-1, ...rows.map((row) => row.position ?? -1)) + 1 - positions;
         const occurrences = new Map<string, number>();
         /** Equal calls get their numbers in the order in which the program makes them. */
         const numbering = yield* Semaphore.make(1);
@@ -199,7 +201,7 @@ export class Executions extends Context.Service<
           positions += 1;
           const encrypted = yield* keyring.encrypt({ value: JSON.stringify(outcome), context });
           yield* sql`insert into al_execution_call (execution_id, call_ref, outcome, position)
-            values (${executionId}, ${callRef}, ${encrypted}, ${position})
+            values (${executionId}, ${callRef}, ${encrypted}, ${position + offset})
             on conflict (execution_id, call_ref)
               do update set outcome = excluded.outcome, position = excluded.position`;
           return { ...outcome, position };

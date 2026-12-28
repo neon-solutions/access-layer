@@ -26,6 +26,8 @@ The laws:
   that the shape allows, and a call with nothing when the shape allows `{}`. README, "Over MCP": `search` "returns their TypeScript types".
 - "size limit": For every schema, also one that contains itself, the declaration has at most 20,000
   characters, plus one line for each argument. docs/security.md, "Limits".
+- "left out": For every schema, a call can leave out the arguments exactly when `{}` fits. README,
+  "Over MCP".
 - "call path": For every name and description that a server chooses, the text before the
   arguments is a JavaScript expression for that tool. README, "Over MCP".
 - "found by words": For every query, a tool matches when one of the words of the query is in its
@@ -1400,6 +1402,343 @@ oracleProperty({
       law: "found by words",
       history: { constructed: "a query in another script" },
       corrupt: () => [{ checkpoint: "score", value: 0 }],
+    },
+  ],
+});
+
+// "wide". One type can have thousands of arguments itself.
+
+interface Wide {
+  readonly names: number;
+  /** Where the names are. */
+  readonly inside: "the arguments" | "an argument" | "allOf";
+  readonly type: "string" | "boolean" | "list";
+  readonly needed: boolean;
+}
+
+oracleProperty<
+  Wide,
+  { readonly atMost: number; readonly names: number; readonly optional: boolean }
+>({
+  id: "declarations/wide",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every number of names in one type, the declaration has at most 20,000 characters, plus one line for each argument. The names of the arguments are always there, and a call can leave out the arguments only when none is needed, also when they do not fit.",
+    authority: 'docs/security.md, "Limits": the types of a tool in an answer of `search`.',
+    limits: "At most 3,000 names. Arguments in `allOf` that do not fit are not named.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      names: fc.oneof(fc.integer({ min: 1, max: 100 }), fc.integer({ min: 500, max: 3000 })),
+      inside: fc.constantFrom("the arguments" as const, "an argument" as const, "allOf" as const),
+      type: fc.constantFrom("string" as const, "boolean" as const, "list" as const),
+      needed: fc.boolean(),
+    }),
+    runs: 40,
+    fixedSeeds: [1],
+    states: ["too many inside an argument", "too many in allOf", "many arguments", "fits"],
+    constructed: [
+      {
+        name: "1,500 names inside an argument",
+        enters: ["too many inside an argument"],
+        build: () => ({ names: 1500, inside: "an argument", type: "string", needed: false }),
+      },
+      {
+        name: "2,200 arguments in allOf",
+        enters: ["too many in allOf"],
+        build: () => ({ names: 2200, inside: "allOf", type: "string", needed: true }),
+      },
+      {
+        name: "2,000 arguments",
+        enters: ["many arguments"],
+        build: () => ({ names: 2000, inside: "the arguments", type: "list", needed: true }),
+      },
+      {
+        name: "20 names inside an argument",
+        enters: ["fits"],
+        build: () => ({ names: 20, inside: "an argument", type: "boolean", needed: true }),
+      },
+    ],
+  },
+  reached: ({ names, inside }) => {
+    if (names <= 100) return ["fits"];
+    if (inside === "the arguments") return ["many arguments"];
+    if (names < 2100)
+      return inside === "an argument" && names >= 1400 ? ["too many inside an argument"] : [];
+    return [inside === "allOf" ? "too many in allOf" : "too many inside an argument"];
+  },
+  model: ({ names, inside, needed }) => ({
+    atMost: MAX_CHARACTERS + (inside === "the arguments" ? names : 1) * 2 * LINE + CALL,
+    names: inside === "the arguments" || names <= 100 ? names : 0,
+    optional: !needed,
+  }),
+  driver: ({ names, inside, type, needed }, observe) => {
+    const of: JsonObject =
+      type === "list" ? { type: "array", items: { type: "string" } } : { type };
+    const wide: JsonObject = {
+      type: "object",
+      properties: Object.fromEntries(Array.from({ length: names }, (_, at) => [`p${at}`, of])),
+      ...(needed ? { required: ["p0"] } : {}),
+    };
+    const schema: JsonObject =
+      inside === "the arguments"
+        ? wide
+        : inside === "allOf"
+          ? { type: "object", allOf: [wide] }
+          : { type: "object", properties: { all: wide }, ...(needed ? { required: ["all"] } : {}) };
+    attempt(observe, () => {
+      const declaration = declare(schema);
+      observe("characters", declaration.length);
+      observe("names", [...declaration.matchAll(/^ +p\d+\??: /gmu)].length);
+      observe("optional", declaration.includes("(args?: "));
+    });
+  },
+  check: (_, observations, { atMost, names, optional }) => {
+    const seen = byCheckpoint(observations);
+    const error = differs("error", "wide", seen.get("error"), undefined);
+    if (error) return error;
+    const characters = Number(seen.get("characters"));
+    if (!(characters <= atMost)) {
+      return violation("characters", `${characters} is more than ${atMost}`, "wide");
+    }
+    return (
+      (names === 0 ? undefined : differs("names", "wide", seen.get("names"), names)) ??
+      differs("optional", "wide", seen.get("optional"), optional) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "needed arguments that a call can leave out",
+      law: "wide",
+      history: { constructed: "2,200 arguments in allOf" },
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "optional" ? { ...entry, value: true } : entry)),
+    },
+  ],
+});
+
+// "left out". Every part of a schema can need an argument, however it is written.
+
+type Rule =
+  | "an optional argument"
+  | "a needed argument"
+  | "a text"
+  | "one of two objects"
+  | "a constant object"
+  | "anything"
+  | "the whole schema"
+  | { readonly all: ReadonlyArray<Rule> }
+  | { readonly any: ReadonlyArray<Rule>; readonly as: "anyOf" | "oneOf" };
+
+interface Rules {
+  readonly rule: Rule;
+  /** The parts are in `$defs`, and equal parts are there once. */
+  readonly shared: boolean;
+  /** So many times, the rule is in another `allOf`. */
+  readonly levels: number;
+  /** How often each of these levels names the next one. */
+  readonly times: number;
+}
+
+const simpleRule = fc.constantFrom<Rule>(
+  "an optional argument",
+  "a needed argument",
+  "a text",
+  "one of two objects",
+  "a constant object",
+  "anything",
+  "the whole schema",
+);
+const { rule: ruleArbitrary } = fc.letrec<{ rule: Rule; parts: ReadonlyArray<Rule> }>((tie) => ({
+  parts: fc.array(tie("rule"), { minLength: 1, maxLength: 3 }),
+  rule: fc.oneof(
+    { maxDepth: 3 },
+    {
+      weight: 3,
+      arbitrary: simpleRule,
+    },
+    { weight: 1, arbitrary: fc.record({ all: tie("parts") }) },
+    {
+      weight: 1,
+      arbitrary: fc.record({
+        any: tie("parts"),
+        as: fc.constantFrom("anyOf" as const, "oneOf" as const),
+      }),
+    },
+  ),
+}));
+
+const ONE_NAME: JsonObject = { type: "object", properties: { id: { type: "string" } } };
+
+const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
+  const definitions = new Map<string, JsonObject>();
+  const put = (schema: JsonObject): JsonObject => {
+    if (!shared) return schema;
+    const key = JSON.stringify(schema);
+    definitions.set(key, schema);
+    return { $ref: `#/$defs/${[...definitions.keys()].indexOf(key)}` };
+  };
+  const spell = (part: Rule): JsonObject => {
+    if (typeof part !== "string") {
+      return put(
+        "all" in part ? { allOf: part.all.map(spell) } : { [part.as]: part.any.map(spell) },
+      );
+    }
+    switch (part) {
+      case "an optional argument":
+        return put(ONE_NAME);
+      case "a needed argument":
+        return put({ ...ONE_NAME, required: ["id"] });
+      case "a text":
+        return put({ type: "string" });
+      case "one of two objects":
+        return put({ enum: [{ id: "a" }, { id: "b" }] });
+      case "a constant object":
+        return put({ const: { id: "a" } });
+      case "anything":
+        return put({});
+      case "the whole schema":
+        return { $ref: "#" };
+    }
+  };
+  const root = Array.from({ length: levels }).reduce<JsonObject>(
+    (inner) => ({ allOf: Array.from({ length: times }, () => put(inner)) }),
+    typeof rule === "string" ? { allOf: [spell(rule)] } : spell(rule),
+  );
+  const all = [...definitions.values()];
+  return { ...root, $defs: Object.fromEntries(all.map((schema, index) => [index, schema])) };
+};
+
+/** Whether `{}` fits. A schema that asks for itself again does not ask for more. */
+const allowsNothing = (rule: Rule): boolean => {
+  if (typeof rule === "string") {
+    return ["an optional argument", "anything", "the whole schema"].includes(rule);
+  }
+  return "all" in rule ? rule.all.every(allowsNothing) : rule.any.some(allowsNothing);
+};
+
+const single = (rule: Rule): Rules => ({ rule, shared: false, levels: 0, times: 1 });
+
+oracleProperty<Rules, boolean>({
+  id: "declarations/left-out",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every schema, a call can leave out the arguments exactly when `{}` fits, also when parts of the schema repeat or contain the schema itself. A part that is more than 20 levels deep needs nothing.",
+    authority:
+      'README.md, "Over MCP": `search` "returns their TypeScript types". docs/security.md, "Limits": the levels of a type.',
+    limits: "An object in `enum` or `const` is never empty.",
+  },
+  histories: {
+    arbitrary: fc.oneof(
+      fc.record({
+        rule: ruleArbitrary,
+        shared: fc.boolean(),
+        levels: fc.constant(0),
+        times: fc.constant(1),
+      }),
+      fc.record({
+        rule: ruleArbitrary,
+        shared: fc.constant(true),
+        levels: fc.nat({ max: 4 }),
+        times: fc.integer({ min: 1, max: 12 }),
+      }),
+      fc.record({
+        rule: simpleRule,
+        shared: fc.constant(false),
+        levels: fc.oneof(fc.nat({ max: 25 }), fc.nat({ max: 5000 })),
+        times: fc.constant(1),
+      }),
+    ),
+    runs: 100,
+    fixedSeeds: [1],
+    states: ["needed", "not needed", "repeats", "contains itself", "last level", "too deep"],
+    constructed: [
+      {
+        name: "all of two parts, and one needs an argument",
+        enters: ["needed"],
+        build: () => single({ all: ["an optional argument", "a needed argument"] }),
+      },
+      {
+        name: "one of two parts, and one needs an argument",
+        enters: ["not needed"],
+        build: () => single({ any: ["a needed argument", "an optional argument"], as: "anyOf" }),
+      },
+      {
+        name: "one of two objects",
+        enters: ["needed"],
+        build: () => single("one of two objects"),
+      },
+      { name: "a constant object", enters: ["needed"], build: () => single("a constant object") },
+      { name: "a text", enters: ["needed"], build: () => single("a text") },
+      {
+        name: "one of two equal parts that need an argument",
+        enters: ["repeats", "needed"],
+        build: () => ({
+          ...single({ any: ["a needed argument", "a needed argument"], as: "oneOf" }),
+          shared: true,
+        }),
+      },
+      {
+        name: "each of four levels names the next one twelve times",
+        enters: ["repeats"],
+        build: () => ({ rule: "an optional argument", shared: true, levels: 4, times: 12 }),
+      },
+      {
+        name: "the whole schema twice",
+        enters: ["contains itself", "not needed"],
+        build: () => single({ all: ["the whole schema", "the whole schema"] }),
+      },
+      {
+        name: "an argument is needed on the last level",
+        enters: ["last level", "needed"],
+        build: () => ({ ...single("a needed argument"), levels: 18 }),
+      },
+      {
+        name: "an argument is needed below the last level",
+        enters: ["too deep"],
+        build: () => ({ ...single("a needed argument"), levels: 19 }),
+      },
+      {
+        name: "an argument is needed 5,000 levels down",
+        enters: ["too deep"],
+        build: () => ({ ...single("a needed argument"), levels: 5000 }),
+      },
+    ],
+  },
+  reached: ({ rule, shared, levels, times }) => [
+    ...(levels <= 18 ? [allowsNothing(rule) ? "not needed" : "needed"] : ["too deep"]),
+    ...(levels === 18 ? ["last level"] : []),
+    ...(shared && (levels > 0 ? times > 1 : JSON.stringify(rule).split("a needed").length > 2)
+      ? ["repeats"]
+      : []),
+    ...(JSON.stringify(rule).includes("the whole schema") ? ["contains itself"] : []),
+  ],
+  // The rule is one level below the last `allOf`, and the schema itself is the first level.
+  model: ({ rule, levels }) => levels + 2 > 20 || allowsNothing(rule),
+  driver: (rules, observe) => {
+    const schema = spellRules(rules);
+    attempt(observe, () => {
+      observe("optional", declare(schema).includes("(args?: "));
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "left out", seen.get("error"), undefined) ??
+      differs("optional", "left out", seen.get("optional"), expected) ??
+      pass
+    );
+  },
+  work: { ratio: 2 },
+  calibrations: [
+    {
+      name: "needed arguments that a call can leave out",
+      law: "left out",
+      history: { constructed: "a text" },
+      corrupt: () => [{ checkpoint: "optional", value: true }],
     },
   ],
 });

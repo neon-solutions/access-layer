@@ -244,13 +244,16 @@ export class Audit extends Context.Service<
             from al_audit_head h where h.org_id = ${organizationId}`.pipe(Effect.flatMap(onlyRow));
           const last = Number(log.seq);
           const lastHash = log.hash;
-          let read = Number.MIN_SAFE_INTEGER;
+          let read: number | undefined;
           let previous = "";
           let entries = 0;
           for (;;) {
-            const rows = yield* sql<AuditRow>`select * from al_audit
-              where org_id = ${organizationId} and seq > ${read} and seq <= ${log.newest}
-              order by seq limit ${VERIFY_PAGE}`;
+            // Without a lower bound at first, because somebody can add an entry before the first one.
+            const rows = yield* sql<AuditRow>`select * from al_audit where ${sql.and([
+              sql`org_id = ${organizationId}`,
+              sql`seq <= ${log.newest}`,
+              ...(read === undefined ? [] : [sql`seq > ${read}`]),
+            ])} order by seq limit ${VERIFY_PAGE}`;
             if (rows.length === 0) break;
             for (const row of rows) {
               const { hash: stored, ...entry } = toEntry(row);
