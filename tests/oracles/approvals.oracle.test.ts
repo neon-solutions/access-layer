@@ -70,7 +70,7 @@ type Command =
     }
   | { readonly do: "wait"; readonly minutes: number };
 
-const command: fc.Arbitrary<Command> = fc.oneof(
+const anyCommand: fc.Arbitrary<Command> = fc.oneof(
   {
     weight: 5,
     arbitrary: fc.record({
@@ -207,11 +207,11 @@ const logOf = (command: Command, { asked }: World, answer: string): ReadonlyArra
 };
 
 const START: World = { now: 0, asked: [] };
-const worldsOf = (commands: ReadonlyArray<Command>) =>
-  commands.reduce<ReadonlyArray<readonly [World, string]>>(
-    (worlds, each) => [...worlds, step(worlds.at(-1)?.[0] ?? START, each)],
-    [],
-  );
+const worldsOf = (commands: ReadonlyArray<Command>) => {
+  const worlds: Array<readonly [World, string]> = [];
+  for (const each of commands) worlds.push(step(worlds.at(-1)?.[0] ?? START, each));
+  return worlds;
+};
 
 const call: Command = { do: "call", agent: 0, tool: "x", args: 0, ref: "1" };
 const approve: Command = { do: "approve", back: 0, reason: null };
@@ -244,7 +244,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
     limits: "At most 100 requests of an organization are listed.",
   },
   histories: {
-    arbitrary: fc.array(command, { minLength: 1, maxLength: 10 }),
+    arbitrary: fc.array(anyCommand, { minLength: 1, maxLength: 10 }),
     runs: 40,
     fixedSeeds: [1],
     states: [
@@ -711,7 +711,7 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
             ),
           );
           yield* settle;
-          for (; after < 7 && ended === undefined;) {
+          while (after < 7 && fiber.pollUnsafe() === undefined) {
             yield* TestClock.adjust("500 millis");
             if (after === answered && decision === "remove the agent") {
               yield* Effect.promise(() => removeAgent(asked.agent.agentId));

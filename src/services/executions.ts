@@ -215,7 +215,7 @@ export class Executions extends Context.Service<
             const occurrence = occurrences.get(base) ?? 0;
             occurrences.set(base, occurrence + 1);
             return `${base}:${occurrence}`;
-          }).pipe(numbering.withPermit);
+          }).pipe((number) => numbering.withPermit(number));
 
           const position = journal.get(callRef);
           if (typeof position === "number") return { ...(yield* stored(callRef)), position };

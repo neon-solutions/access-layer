@@ -97,7 +97,7 @@ const minutes = fc.constantFrom(null, 5, 30);
 const back = fc.constantFrom(0, 0, 1, 2);
 /** Better Auth stores this text for an agent that gave no reason. */
 const NO_REASON = "Capability not pre-authorized by host";
-const command: fc.Arbitrary<Command> = fc.oneof(
+const anyCommand: fc.Arbitrary<Command> = fc.oneof(
   {
     weight: 3,
     arbitrary: fc.record({
@@ -411,11 +411,11 @@ const show = ([{ now, entries }, answer, logged]: Step): Shown => ({
 });
 
 const START: World = { now: 0, entries: [] };
-const stepsOf = (commands: ReadonlyArray<Command>) =>
-  commands.reduce<ReadonlyArray<Step>>(
-    (steps, each) => [...steps, step(steps.at(-1)?.[0] ?? START, each)],
-    [],
-  );
+const stepsOf = (commands: ReadonlyArray<Command>) => {
+  const steps: Array<Step> = [];
+  for (const each of commands) steps.push(step(steps.at(-1)?.[0] ?? START, each));
+  return steps;
+};
 
 const add = (
   of: Capability,
@@ -467,7 +467,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
     limits: "One agent. Changes at the same time are not generated.",
   },
   histories: {
-    arbitrary: fc.array(command, { minLength: 1, maxLength: 10 }),
+    arbitrary: fc.array(anyCommand, { minLength: 1, maxLength: 10 }),
     runs: 40,
     fixedSeeds: [1],
     states: [
@@ -649,12 +649,14 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
             .list({ organizationId, limit: 1 })
             .pipe(Effect.map(([entry]) => entry?.seq ?? 0));
 
+          const repoText = (constraints: Constraints | null) =>
+            constraints === null ? "any repo" : JSON.parse(JSON.stringify(constraints["repo"]));
           const textOf = (grant: Grant) =>
             [
               grant.capability,
               grant.status,
               grant.approval,
-              grant.constraints === null ? "any repo" : String(grant.constraints["repo"]),
+              repoText(grant.constraints),
               `since ${String(minute(grant.createdAt))}`,
               grant.expiresAt === null ? "lasting" : `until ${String(minute(grant.expiresAt))}`,
               grant.reason ?? "no reason",
@@ -664,7 +666,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
             [
               asked.capability,
               `since ${String(minute(asked.createdAt))}`,
-              asked.constraints === null ? "any repo" : String(asked.constraints["repo"]),
+              repoText(asked.constraints),
               asked.expiresInMinutes === null ? "lasting" : `for ${asked.expiresInMinutes}`,
               asked.reason ?? "no reason",
               asked.agentName,

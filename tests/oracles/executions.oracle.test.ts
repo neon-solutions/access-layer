@@ -35,6 +35,7 @@ import fc from "fast-check";
 import { afterAll } from "vitest";
 
 import type { CodeRuntime } from "../../src/adapters/contracts.ts";
+import type { Unavailable } from "../../src/api/errors.ts";
 import type { ExecutionResult } from "../../src/services/executions.ts";
 import { sharedPrograms } from "./shared.ts";
 import { attemptAsync, byCheckpoint } from "./support.ts";
@@ -51,7 +52,7 @@ interface Branch {
   /** How long the server takes. */
   readonly ms: number;
   /** A second call, which sends what the program has seen until then. */
-  readonly then: Tool | null;
+  readonly next: Tool | null;
 }
 interface Plan {
   /** They start at the same time. */
@@ -71,7 +72,7 @@ const plan: fc.Arbitrary<Plan> = fc.record({
       tool,
       text: fc.constantFrom("a" as const, "a" as const, "b" as const, "random" as const),
       ms: fc.constantFrom(0, 10, 20),
-      then: fc.option(tool, { nil: null }),
+      next: fc.option(tool, { nil: null }),
     }),
     { minLength: 1, maxLength: 4 },
   ),
@@ -90,17 +91,17 @@ const codeOf = ({ branches }: Plan, run: string) => `
       seen.push(error.message);
     }
   };
-  await Promise.all(${JSON.stringify(branches)}.map(async ({ tool, text, ms, then }) => {
+  await Promise.all(${JSON.stringify(branches)}.map(async ({ tool, text, ms, next }) => {
     await call(tool, text === "random" ? "random " + Math.random() + " " + Date.now() : text, ms);
-    if (then) await call(then, "after " + tools_ + JSON.stringify(seen), ms);
+    if (next) await call(next, "after " + tools_ + JSON.stringify(seen), ms);
   }));
   console.log("done");
   return seen;`;
 
 const callsOf = (branches: ReadonlyArray<Branch>) =>
-  branches.flatMap(({ tool: first, then }) => (then ? [first, then] : [first]));
+  branches.flatMap(({ tool: first, next }) => (next ? [first, next] : [first]));
 
-const note: Branch = { tool: "note", text: "a", ms: 0, then: null };
+const note: Branch = { tool: "note", text: "a", ms: 0, next: null };
 const calm = { answers: "all", refuse: [], newTool: false } as const;
 
 interface Expected {
@@ -142,7 +143,7 @@ oracleProperty<Plan, Expected>({
           ...calm,
           branches: [
             { ...note, ms: 20 },
-            { ...note, text: "b", then: "note" },
+            { ...note, text: "b", next: "note" },
           ],
         }),
       },
@@ -152,8 +153,8 @@ oracleProperty<Plan, Expected>({
         build: () => ({
           ...calm,
           branches: [
-            { ...note, ms: 20, then: "publish" },
-            { ...note, text: "b", then: "note" },
+            { ...note, ms: 20, next: "publish" },
+            { ...note, text: "b", next: "note" },
           ],
         }),
       },
@@ -163,8 +164,8 @@ oracleProperty<Plan, Expected>({
         build: () => ({
           ...calm,
           branches: [
-            { ...note, ms: 10, then: "note" },
-            { ...note, ms: 10, then: "publish" },
+            { ...note, ms: 10, next: "note" },
+            { ...note, ms: 10, next: "publish" },
             { ...note, ms: 10 },
           ],
         }),
@@ -177,8 +178,8 @@ oracleProperty<Plan, Expected>({
           answers: "one",
           refuse: [true],
           branches: [
-            { ...note, tool: "publish", then: "note" },
-            { ...note, tool: "publish", text: "b", then: "publish" },
+            { ...note, tool: "publish", next: "note" },
+            { ...note, tool: "publish", text: "b", next: "publish" },
           ],
         }),
       },
@@ -189,7 +190,7 @@ oracleProperty<Plan, Expected>({
           ...calm,
           newTool: true,
           branches: [
-            { ...note, text: "random", then: "note" },
+            { ...note, text: "random", next: "note" },
             { ...note, tool: "publish" },
           ],
         }),
@@ -259,7 +260,7 @@ oracleProperty<Plan, Expected>({
             observe(
               `round ${round}`,
               JSON.stringify(
-                result.approvals.map(({ url }) => url.split("/").at(-1)).toSorted(),
+                result.approvals.map(({ url }) => String(url.split("/").at(-1))).toSorted(),
               ) === JSON.stringify(open.map(({ id }) => id).toSorted()) && open.length > 0,
             );
             if (round === 0 && history.newTool) {
@@ -335,7 +336,7 @@ oracleProperty<Plan, Expected>({
       differs(
         "answers",
         "once",
-        answers.filter((answer) => answer !== DENIED).toSorted(),
+        answers.flatMap((answer) => (answer === DENIED ? [] : [String(answer)])).toSorted(),
         texts.map((_text, index) => `#${index + 1}`).toSorted(),
       ) ??
       differs(
@@ -805,19 +806,19 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
   driver: (moves, observe) =>
     attemptAsync(observe, async () => {
       const { run, Executions } = await programs.get();
-      let started = 0;
+      const started: Array<string> = [];
       const ends: Array<() => void> = [];
       const waiting: CodeRuntime = {
-        run: () =>
+        run: ({ code }) =>
           new Promise((resolve) => {
-            started += 1;
+            started.push(code);
             ends.push(() => resolve({ type: "completed", value: null, logs: [] }));
           }),
       };
       const accepted = await run(
         Effect.gen(function* () {
           const executions = yield* Executions;
-          const fibers: Array<Fiber.Fiber<unknown, unknown>> = [];
+          const fibers: Array<Fiber.Fiber<ExecutionResult, Unavailable>> = [];
           const counts: Array<number> = [];
           for (const move of moves) {
             if (move.do === "end") {
@@ -834,11 +835,9 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
             };
             let count = 0;
             for (let index = 0; index < move.programs; index += 1) {
-              const before = started;
-              const fiber = yield* Effect.forkChild(
-                executions.run({ agent, code: "return 1", waitMs: 0 }),
-              );
-              while (started === before && fiber.pollUnsafe() === undefined) {
+              const code = `return "${fibers.length} ${counts.length} ${index}"`;
+              const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
+              while (!started.includes(code) && fiber.pollUnsafe() === undefined) {
                 yield* Effect.sleep("1 millis");
               }
               const exit = fiber.pollUnsafe();
@@ -903,12 +902,11 @@ oracleProperty<number, string>({
   driver: (seconds, observe) =>
     attemptAsync(observe, async () => {
       const { run, Executions } = await programs.get();
-      let started = false;
-      const clock = { end: () => {}, stopped: false };
+      const clock = { end: () => {}, started: false, stopped: false };
       const slow: CodeRuntime = {
         run: ({ signal }) =>
           new Promise((resolve) => {
-            started = true;
+            clock.started = true;
             clock.end = () => resolve({ type: "completed", value: null, logs: [] });
             signal.addEventListener("abort", () => {
               clock.stopped = true;
@@ -928,7 +926,7 @@ oracleProperty<number, string>({
             executions.run({ agent, code: "return 1", waitMs: 0 }),
           );
           const settle = TestClock.withLive(Effect.sleep("2 millis"));
-          while (!started) yield* settle;
+          while (!clock.started) yield* settle;
           yield* settle;
           yield* TestClock.adjust(`${seconds} seconds`);
           clock.end();

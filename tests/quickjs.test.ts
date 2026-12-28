@@ -65,6 +65,37 @@ test("an unknown tool names itself in the error", async () => {
   expect(result.type === "failed" && result.error).toContain("tools.math.divide");
 });
 
+test("answers with a position arrive in that order, one at a time", async () => {
+  // Each answer starts two more steps, which would mix when two answers came together.
+  const code = `const seen = [];
+    await Promise.all([0, 1, 2].map(async (a) => {
+      await tools.math.add({ a });
+      seen.push("got " + a);
+      await null;
+      seen.push("used " + a);
+    }));
+    return seen;`;
+  const inOrder = await run(code, async ({ arguments: args }) => ({
+    type: "result",
+    json: "null",
+    position: 2 - Number(Object(args).a),
+  }));
+  expect(inOrder).toMatchObject({
+    type: "completed",
+    value: ["got 2", "used 2", "got 1", "used 1", "got 0", "used 0"],
+  });
+});
+
+test("a program that does not make the expected calls is stopped", async () => {
+  const result = await run(`return await tools.math.add({ a: 1, b: 1 });`, async () => ({
+    type: "result",
+    json: "2",
+    position: 1,
+  }));
+  expect(result).toMatchObject({ type: "failed" });
+  expect(result.type === "failed" && result.error).toContain("other calls than in its first run");
+});
+
 test("a suspended call stops the program after the other calls finished", async () => {
   const answered: Array<string> = [];
   const result = await run(

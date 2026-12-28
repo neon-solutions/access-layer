@@ -67,11 +67,11 @@ interface Recorded {
   readonly outcome: "ok" | "denied" | undefined;
   readonly detail: Readonly<Record<string, unknown>> | undefined;
 }
-const value = fc.oneof(text, fc.double({ noNaN: true, noDefaultInfinity: true }), fc.boolean());
+const anyValue = fc.oneof(text, fc.double({ noNaN: true, noDefaultInfinity: true }), fc.boolean());
 const nested = fc.oneof(
-  value,
-  fc.array(value, { maxLength: 3 }),
-  fc.dictionary(text, fc.oneof(value, fc.array(value, { maxLength: 2 }), fc.constant(null)), {
+  anyValue,
+  fc.array(anyValue, { maxLength: 3 }),
+  fc.dictionary(text, fc.oneof(anyValue, fc.array(anyValue, { maxLength: 2 }), fc.constant(null)), {
     maxKeys: 2,
     noNullPrototype: true,
   }),
@@ -260,10 +260,10 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
           });
           observe(
             "listed",
-            listed.map(({ at, hash: _, ...entry }) => ({
-              ...entry,
-              minute: (Date.parse(at) - start) / 60_000,
-            })),
+            listed.map((entry) => {
+              const { hash: _, at: written, ...rest } = entry;
+              return { ...rest, minute: (Date.parse(written) - start) / 60_000 };
+            }),
           );
           observe("hashes", new Set(listed.map((entry) => entry.hash)).size);
           observe("check", yield* audit.verify({ organizationId }));
@@ -658,7 +658,6 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
                 [two, one],
                 [-one, two],
               ]) {
-                // oxlint-disable-next-line no-await-in-loop -- The number is free after the first.
                 await query(`update al_audit set seq = $3 where org_id = $1 and seq = $2`, [
                   organizationId,
                   from,
@@ -710,7 +709,7 @@ oracleProperty<Tampering, { readonly brokenAt: number | null }>({
   ],
 });
 
-class Refused extends Data.TaggedError("Refused")<Record<never, never>> {}
+class Refused extends Data.TaggedError("Refused") {}
 
 /** What happens to the database at the end of each kind of change. */
 const CHANGES = {

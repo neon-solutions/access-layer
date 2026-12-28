@@ -154,7 +154,7 @@ export const runProgram = async (
         // A suspended call never gets an answer in this run.
         if (outcome.type === "suspend") {
           suspended = true;
-          return;
+          return undefined;
         }
         const text =
           outcome.type === "error"
@@ -164,6 +164,7 @@ export const runProgram = async (
         if ("position" in outcome && outcome.position !== undefined) {
           inOrder.set(outcome.position, answer);
         } else unordered.push(answer);
+        return undefined;
       })
       .finally(() => {
         running -= 1;

@@ -39,12 +39,29 @@ pnpm --filter access-layer-web run dev
 
 ```bash
 pnpm run lint
+pnpm run lint:oracles
 pnpm run format:check
 pnpm run typecheck
 pnpm run build && pnpm run test
 ```
 
 The tests run against a real database and real MCP servers on localhost. The default database is PGlite. For Postgres, set `TEST_DATABASE_URL`, and every test file creates a database there. CI runs both.
+
+### Oracles
+
+`tests/oracles` holds the promises of the README and of `docs/security.md` as laws, written with [`@tanstack/oracles`](https://github.com/TanStack/oracles). Each file starts with its laws. It generates inputs, such as a sequence of grants and revocations, and compares the code with a small model that states the rule in another way. `pnpm run test` runs them with all other tests, and this command runs only them:
+
+```bash
+npx vitest run --config vitest.oracle.config.ts
+```
+
+The gap check changes the code of one module, one place at a time, and reports each change that no law notices. A finished change of an owned module has 0 gaps:
+
+```bash
+pnpm run gaps:oracles --source src/services/grants.ts --contexts 2
+```
+
+It takes up to 15 minutes for a module, and a workflow runs it for all of them every week.
 
 ## Publishing to npm
 
