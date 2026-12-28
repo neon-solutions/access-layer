@@ -119,7 +119,7 @@ export const createAgentClient = (options: AgentClientOptions): AgentClient => {
             agent.callTool({
               params: { server, tool },
               query,
-              payload: { arguments: args },
+              payload: { arguments: JSON.parse(JSON.stringify(args)) },
             }),
         }).pipe(Effect.map(({ result }) => result)),
       ),
