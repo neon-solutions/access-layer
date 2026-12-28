@@ -79,6 +79,12 @@
         "vitest/no-standalone-expect": "off",
         "import/namespace": "off"
       }
+    },
+    {
+      "files": ["tests/oracles/**/*.ts"],
+      "rules": {
+        "import/no-named-as-default-member": "off"
+      }
     }
   ]
 }

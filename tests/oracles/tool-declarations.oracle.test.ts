@@ -1,0 +1,1383 @@
+/*
+This oracle owns what `search` tells an agent about a tool: the TypeScript type of its arguments,
+printed by `declareTool`. It owns `src/core/declarations.ts`.
+
+```ts
+declareTool({ server: "s", name: "t", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, needsApproval: false })
+// → 'tools.s.t(args: {\n  id: string;\n}): Promise<unknown>'
+declareTool({ server: "s", name: "slow-sum", inputSchema: {}, needsApproval: false })
+// → 'tools.s["slow-sum"](args?: unknown): Promise<unknown>'
+declareTool({ server: "s", name: "t", inputSchema: selfReferencing, needsApproval: false })
+// → at most 20,000 characters, plus one line for each argument
+```
+
+Why is it not enough to print `properties`? A schema can say the same thing in many ways. A server
+that needs `id` or `url` writes both under `properties` and adds
+`anyOf: [{ required: ["id"] }, { required: ["url"] }]`. A printer that looks at `anyOf` first shows
+an agent `unknown`, and the agent has to guess the names of the arguments.
+
+A shape is what the arguments mean: fields with types, some of them required, and sometimes one of
+two sets of fields. A spelling is how the schema says it: inline, behind a `$ref`, split over
+`allOf`, or next to an `anyOf`.
+
+The laws:
+
+- "types fit": For every shape and every spelling of it, TypeScript accepts exactly the arguments
+  that the shape allows. README, "Over MCP": `search` "returns their TypeScript types".
+- "size limit": For every schema, also one that contains itself, the declaration has at most 20,000
+  characters, plus one line for each argument. docs/security.md, "Limits".
+- "call path": For every name and description that a server chooses, the text before the
+  arguments is a JavaScript expression for that tool. README, "Over MCP".
+- "found by words": For every query, a tool matches when one of the words of the query is in its
+  name or description, and a word in the name counts more. The `search` tool: "Find the MCP tools
+  that you may call".
+
+The model of "types fit" is a small function that decides whether a JSON value fits a shape. It
+never sees a schema or a type. The driver writes each value into a program and asks the TypeScript
+compiler. The samples leave out required fields and give fields a wrong type, so a type that is too
+wide fails as well as one that is too narrow.
+
+Limits. Arguments that a shape does not mention are not judged, because JSON Schema allows them and
+TypeScript warns about them. `not`, `if`, `patternProperties`, `$anchor` and references to other
+documents are not generated; they print as wider types.
+*/
+
+import fc from "fast-check";
+import { differs, type Observation, oracleProperty, pass, violation } from "@tanstack/oracles";
+import ts from "typescript";
+
+import { declareTool, matches } from "../../src/core/declarations.ts";
+import { attempt, byCheckpoint } from "./support.ts";
+
+type Json =
+  string | number | boolean | null | ReadonlyArray<Json> | { readonly [key: string]: Json };
+type JsonObject = { readonly [key: string]: Json };
+
+const isObject = (value: Json | undefined): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Shapes: what the arguments mean.
+
+/** Schemas that say nothing which TypeScript could express. */
+const ANYTHING = [
+  {},
+  { type: "file" },
+  { $ref: "https://example.com/schema.json" },
+  { $ref: "#/$defs/missing/properties" },
+  { allOf: [{}, { allOf: [] }] },
+] as const;
+type Scalar = "string" | "number" | "boolean";
+type Simple =
+  | { readonly kind: "scalar"; readonly of: Scalar }
+  | { readonly kind: "literals"; readonly values: ReadonlyArray<string | number | boolean> }
+  | { readonly kind: "either"; readonly of: ReadonlyArray<Scalar>; readonly listed: boolean }
+  | { readonly kind: "list"; readonly of: Scalar; readonly typed: boolean }
+  | { readonly kind: "tuple" }
+  | { readonly kind: "values"; readonly of: Scalar }
+  | { readonly kind: "anything"; readonly written: number };
+type Shape = Simple | { readonly kind: "record"; readonly record: Fields<Simple> };
+
+interface Field<S> {
+  readonly shape: S;
+  readonly required: boolean;
+  readonly described: boolean;
+}
+type Spelling =
+  "inline" | "ref" | "allOf" | "beside allOf" | "beside ref" | "ref to a part" | "ref, not encoded";
+interface Fields<S> {
+  readonly fields: ReadonlyArray<Field<S>>;
+  readonly spelling: Spelling;
+}
+interface Arguments extends Fields<Shape> {
+  /** One of these sets of fields has to fit as well. Empty means that there is no choice. */
+  readonly choice: ReadonlyArray<ReadonlyArray<Field<Simple>>>;
+  readonly choiceSpelling: "beside" | "in allOf";
+  /** `a` or `b` has to be there, although neither is required alone. */
+  readonly oneNeeded: boolean;
+  /** How the schema says that other arguments are fine too. */
+  readonly open: "no" | "true" | "schema" | "pattern";
+}
+
+const NAMES = ["a", "b", "c-d", "e"] as const;
+const nameOf = (index: number, prefix = "") => `${prefix}${NAMES[index] ?? `f${index}`}`;
+const CHOICE_PREFIX = "x_";
+
+const scalar = fc.constantFrom<Scalar>("string", "number", "boolean");
+const simple: fc.Arbitrary<Simple> = fc.oneof(
+  fc.record({ kind: fc.constant("scalar" as const), of: scalar }),
+  fc.record({
+    kind: fc.constant("literals" as const),
+    values: fc.uniqueArray(fc.constantFrom<string | number | boolean>("on", "off", 1, -2.5, true), {
+      minLength: 1,
+      maxLength: 3,
+    }),
+  }),
+  fc.record({
+    kind: fc.constant("either" as const),
+    of: fc.uniqueArray(scalar, { minLength: 2, maxLength: 3 }),
+    listed: fc.boolean(),
+  }),
+  fc.record({ kind: fc.constant("list" as const), of: scalar, typed: fc.boolean() }),
+  fc.record({ kind: fc.constant("tuple" as const) }),
+  fc.record({ kind: fc.constant("values" as const), of: scalar }),
+  fc.record({
+    kind: fc.constant("anything" as const),
+    written: fc.nat({ max: ANYTHING.length - 1 }),
+  }),
+);
+const field = <S>(shape: fc.Arbitrary<S>) =>
+  fc.record({ shape, required: fc.boolean(), described: fc.boolean() });
+const spelling = fc.constantFrom<Spelling>(
+  "inline",
+  "ref",
+  "allOf",
+  "beside allOf",
+  "beside ref",
+  "ref to a part",
+  "ref, not encoded",
+);
+const shape: fc.Arbitrary<Shape> = fc.oneof(
+  { weight: 3, arbitrary: simple },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("record" as const),
+      record: fc.record({ fields: fc.array(field(simple), { maxLength: 3 }), spelling }),
+    }),
+  },
+);
+const argumentsArbitrary: fc.Arbitrary<Arguments> = fc.record({
+  fields: fc.array(field(shape), { maxLength: 4 }),
+  spelling,
+  choice: fc.array(fc.array(field(simple), { minLength: 1, maxLength: 2 }), { maxLength: 2 }),
+  choiceSpelling: fc.constantFrom("beside" as const, "in allOf" as const),
+  oneNeeded: fc.boolean(),
+  open: fc.constantFrom("no" as const, "true" as const, "schema" as const, "pattern" as const),
+});
+
+// Spellings: the JSON Schema of a shape.
+
+const spellSimple = (value: Simple): JsonObject => {
+  switch (value.kind) {
+    case "scalar":
+      return { type: value.of };
+    case "literals":
+      return value.values.length === 1 && value.values[0] !== undefined
+        ? { const: value.values[0] }
+        : { enum: value.values };
+    case "either":
+      return value.listed ? { type: value.of } : { anyOf: value.of.map((type) => ({ type })) };
+    case "list":
+      return { ...(value.typed ? { type: "array" } : {}), items: { type: value.of } };
+    case "tuple":
+      return { prefixItems: [{ type: "string" }], items: { type: "number" } };
+    case "values":
+      return { type: "object", additionalProperties: { type: value.of } };
+    case "anything":
+      return ANYTHING[value.written] ?? {};
+  }
+};
+
+const pointer = (name: string) =>
+  `#/$defs/${encodeURIComponent(name.replaceAll("~", "~0").replaceAll("/", "~1"))}`;
+
+const spellObject = (
+  fields: ReadonlyArray<readonly [name: string, schema: Json, field: Field<unknown>]>,
+): JsonObject => {
+  const required = fields.filter(([, , { required: needed }]) => needed).map(([name]) => name);
+  return {
+    type: "object",
+    properties: Object.fromEntries(
+      fields.map(([name, schema, { described }]) => [
+        name,
+        described && isObject(schema) ? { ...schema, description: "What it is */ for" } : schema,
+      ]),
+    ),
+    ...(required.length > 0 ? { required } : {}),
+  };
+};
+
+const define = (definitions: Record<string, Json>, schema: Json) => {
+  const name = `Part ${Object.keys(definitions).length}/~`;
+  definitions[name] = schema;
+  return pointer(name);
+};
+
+/** Some servers put the name into the reference as it is, although `%` starts a code there. */
+const defineRaw = (definitions: Record<string, Json>, schema: Json) => {
+  const name = `100% ${Object.keys(definitions).length}`;
+  definitions[name] = schema;
+  return `#/$defs/${name}`;
+};
+
+const spellFields = (
+  fields: ReadonlyArray<readonly [name: string, schema: Json, field: Field<unknown>]>,
+  how: Spelling,
+  definitions: Record<string, Json>,
+): JsonObject => {
+  const half = Math.ceil(fields.length / 2);
+  const [first, second] = [spellObject(fields.slice(0, half)), spellObject(fields.slice(half))];
+  switch (how) {
+    case "inline":
+      return spellObject(fields);
+    case "ref":
+      return { $ref: define(definitions, spellObject(fields)) };
+    case "allOf":
+      return { allOf: [first, second] };
+    case "beside allOf":
+      return { ...first, allOf: [second] };
+    case "beside ref":
+      return { ...first, $ref: define(definitions, second) };
+    case "ref, not encoded":
+      return { $ref: defineRaw(definitions, spellObject(fields)) };
+    case "ref to a part":
+      // Generators also point into the middle of another part, and through a list.
+      return { $ref: `${define(definitions, { anyOf: [spellObject(fields)] })}/anyOf/0` };
+  }
+};
+
+const spellShape = (value: Shape, definitions: Record<string, Json>): JsonObject =>
+  value.kind === "record"
+    ? spellFields(
+        value.record.fields.map((each, index) => [nameOf(index), spellSimple(each.shape), each]),
+        value.record.spelling,
+        definitions,
+      )
+    : spellSimple(value);
+
+const spellArguments = (args: Arguments): JsonObject => {
+  const definitions: Record<string, Json> = {};
+  const fields = args.fields.map(
+    (each, index) => [nameOf(index), spellShape(each.shape, definitions), each] as const,
+  );
+  const base = spellFields(fields, args.spelling, definitions);
+  const choice = args.choice.map((option, at) =>
+    spellObject(
+      option.map((each, index) => [
+        nameOf(index, `${CHOICE_PREFIX}${at}_`),
+        spellSimple(each.shape),
+        each,
+      ]),
+    ),
+  );
+  const needed = args.oneNeeded
+    ? [{ anyOf: [{ required: [nameOf(0)] }, { required: [nameOf(1)] }] }]
+    : [];
+  const parts: ReadonlyArray<JsonObject> = [
+    ...needed,
+    ...(choice.length > 0
+      ? [args.choiceSpelling === "in allOf" ? { allOf: [{ oneOf: choice }] } : { oneOf: choice }]
+      : []),
+  ];
+  const open: JsonObject = {
+    no: {},
+    true: { additionalProperties: true },
+    schema: { additionalProperties: {} },
+    pattern: { patternProperties: { "^other$": { type: "number" } } },
+  }[args.open];
+  // Beside `allOf`, a type for the other arguments would also be about the ones in `allOf`.
+  if (parts.length === 0 && args.spelling === "inline" && args.open === "schema") {
+    return { ...base, additionalProperties: { type: "number" }, $defs: definitions };
+  }
+  const together: JsonObject =
+    parts.length === 0
+      ? { ...base, ...open }
+      : args.choiceSpelling === "in allOf" || "allOf" in base
+        ? { allOf: [...parts, base], ...open }
+        : { ...base, ...Object.assign({}, ...parts), ...open };
+  return { ...together, $defs: definitions };
+};
+
+// The model: whether a value fits a shape.
+
+const fitsSimple = (value: Simple, actual: Json): boolean => {
+  switch (value.kind) {
+    case "scalar":
+      return typeof actual === value.of;
+    case "literals":
+      return value.values.some((allowed) => allowed === actual);
+    case "either":
+      return value.of.some((type) => typeof actual === type);
+    case "list":
+      return Array.isArray(actual) && actual.every((item) => typeof item === value.of);
+    case "tuple":
+      return Array.isArray(actual);
+    case "values":
+      return isObject(actual) && Object.values(actual).every((item) => typeof item === value.of);
+    case "anything":
+      return true;
+  }
+};
+
+const fitsFields = <S>(
+  fields: ReadonlyArray<Field<S>>,
+  prefix: string,
+  actual: JsonObject,
+  fits: (shape: S, value: Json) => boolean,
+) =>
+  fields.every((each, index) => {
+    const value = actual[nameOf(index, prefix)];
+    return value === undefined ? !each.required : fits(each.shape, value);
+  });
+
+const fitsShape = (value: Shape, actual: Json): boolean =>
+  value.kind === "record"
+    ? isObject(actual) && fitsFields(value.record.fields, "", actual, fitsSimple)
+    : fitsSimple(value, actual);
+
+const fitsArguments = (args: Arguments, actual: JsonObject) =>
+  fitsFields(args.fields, "", actual, fitsShape) &&
+  (args.choice.length === 0 ||
+    args.choice.some((option, at) =>
+      fitsFields(option, `${CHOICE_PREFIX}${at}_`, actual, fitsSimple),
+    )) &&
+  (!args.oneNeeded || nameOf(0) in actual || nameOf(1) in actual);
+
+/** Whether the value has arguments of a choice that it does not fit, next to one that it fits. */
+const strayChoice = (args: Arguments, actual: JsonObject) =>
+  args.choice.some((option, at) => {
+    const prefix = `${CHOICE_PREFIX}${at}_`;
+    return (
+      Object.keys(actual).some((name) => name.startsWith(prefix)) &&
+      !fitsFields(option, prefix, actual, fitsSimple)
+    );
+  });
+
+// Samples: arguments that fit, and ones with a single mistake.
+
+const example = (value: Shape): Json => {
+  const ofScalar = { string: "text", number: 7, boolean: false } as const;
+  switch (value.kind) {
+    case "scalar":
+      return ofScalar[value.of];
+    case "literals":
+      return value.values.at(-1) ?? null;
+    case "either":
+      return ofScalar[value.of.at(-1) ?? "string"];
+    case "list":
+      return [ofScalar[value.of]];
+    case "tuple":
+      return ["text", 7];
+    case "values":
+      return { any: ofScalar[value.of] };
+    case "anything":
+      return "text";
+    case "record":
+      return Object.fromEntries(
+        value.record.fields.map((each, index) => [nameOf(index), example(each.shape)]),
+      );
+  }
+};
+
+/** Values of other types. One of them does not fit, whatever the shape is. */
+const STRANGERS: ReadonlyArray<Json> = ["stranger", 41, null, ["text", 7]];
+
+const without = (value: JsonObject, name: string): JsonObject =>
+  Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
+
+const samplesOf = (args: Arguments): ReadonlyArray<JsonObject> => {
+  const base = Object.fromEntries(
+    args.fields.map((each, index) => [nameOf(index), example(each.shape)] as const),
+  );
+  const options = args.choice.map((option, at) =>
+    Object.fromEntries(
+      option.map((each, index) => [nameOf(index, `${CHOICE_PREFIX}${at}_`), example(each.shape)]),
+    ),
+  );
+  const complete =
+    options.length === 0 ? [base] : options.map((option) => ({ ...base, ...option }));
+  const [first = {}] = complete;
+  const nested = args.fields.flatMap((each, index) => {
+    const value = first[nameOf(index)];
+    if (each.shape.kind !== "record" || !isObject(value)) return [];
+    return Object.keys(value).flatMap((name) => [
+      { ...first, [nameOf(index)]: without(value, name) },
+      { ...first, [nameOf(index)]: { ...value, [name]: null } },
+    ]);
+  });
+  return [
+    ...complete,
+    {},
+    ...Object.keys(first).flatMap((name) => [
+      without(first, name),
+      ...STRANGERS.map((stranger) => ({ ...first, [name]: stranger })),
+    ]),
+    ...nested,
+    ...args.fields.flatMap((each, index) =>
+      each.shape.kind === "values" ? [{ ...first, [nameOf(index)]: { any: null } }] : [],
+    ),
+    ...(args.open === "no" ? [] : [{ ...first, other: 1 }]),
+  ];
+};
+
+/** Without a name in the schema, a program can call the tool with nothing. */
+const canBeOmitted = ({ fields, choice, oneNeeded }: Arguments) =>
+  fields.length === 0 && choice.length === 0 && !oneNeeded;
+
+interface TypePlan {
+  readonly args: Arguments;
+  readonly schema: JsonObject;
+  readonly samples: ReadonlyArray<JsonObject>;
+}
+
+// The driver: the TypeScript compiler decides which samples the printed type accepts.
+
+const LIBRARY = `interface Array<T> { length: number; [n: number]: T }
+interface Boolean { valueOf(): boolean } interface CallableFunction {} interface Function {} interface IArguments {}
+interface NewableFunction {} interface Number { toFixed(): string } interface Object {} interface RegExp {}
+interface String { trim(): string } interface Promise<T> { value: T }
+type Record<K extends string, T> = { [P in K]: T };`;
+const library = ts.createSourceFile("lib.d.ts", LIBRARY, ts.ScriptTarget.ES2022);
+
+const diagnose = (source: string) => {
+  const file = ts.createSourceFile("program.ts", source, ts.ScriptTarget.ES2022);
+  const program = ts.createProgram({
+    rootNames: ["lib.d.ts", "program.ts"],
+    options: { noLib: true, strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, types: [] },
+    host: {
+      fileExists: (name) => name === "lib.d.ts" || name === "program.ts",
+      getCanonicalFileName: (name) => name,
+      getCurrentDirectory: () => "",
+      getDefaultLibFileName: () => "lib.d.ts",
+      getNewLine: () => "\n",
+      getSourceFile: (name) =>
+        name === "lib.d.ts" ? library : name === "program.ts" ? file : undefined,
+      readFile: () => undefined,
+      useCaseSensitiveFileNames: () => true,
+      writeFile: () => {},
+    },
+  });
+  return {
+    syntax: program.getSyntacticDiagnostics(file).length,
+    lines: new Set(
+      program
+        .getSemanticDiagnostics(file)
+        .map(({ start = 0 }) => file.getLineAndCharacterOfPosition(start).line),
+    ),
+  };
+};
+
+const declare = (inputSchema: unknown) =>
+  declareTool({ server: "s", name: "t", inputSchema, needsApproval: false });
+
+const inline = (args: Partial<Arguments>, base: Arguments): Arguments => ({
+  ...base,
+  spelling: "inline",
+  choice: [],
+  oneNeeded: false,
+  open: "no",
+  ...args,
+});
+const text = (required: boolean): Field<Simple> => ({
+  shape: { kind: "scalar", of: "string" },
+  required,
+  described: false,
+});
+const number = (required: boolean): Field<Simple> => ({
+  shape: { kind: "scalar", of: "number" },
+  required,
+  described: false,
+});
+
+type Verdict = "accepted" | "refused" | "either";
+
+oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
+  id: "declarations/types-fit",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every shape of arguments and every spelling of it in JSON Schema, TypeScript accepts exactly the arguments that the shape allows. A result with the same schema has the same type. Only a choice has parentheses.",
+    authority: 'README.md, "Over MCP": `search` "returns their TypeScript types".',
+    limits:
+      "Extra arguments are judged only when the schema mentions them, and arguments of a choice that is not used can go either way. `not`, `if`, `patternProperties`, `$anchor` and references to other documents are not generated.",
+  },
+  histories: {
+    arbitrary: argumentsArbitrary,
+    runs: 60,
+    fixedSeeds: [1],
+    states: [
+      "choice beside fields",
+      "choice in allOf",
+      "one of two needed",
+      "ref",
+      "allOf",
+      "nested record",
+      "open",
+    ],
+    constructed: [
+      {
+        name: "one of two optional arguments is needed",
+        enters: ["one of two needed"],
+        build: (base): Arguments =>
+          inline({ fields: [text(false), text(false)], oneNeeded: true }, base),
+      },
+      {
+        name: "fields next to a choice of fields",
+        enters: ["choice beside fields"],
+        build: (base): Arguments =>
+          inline(
+            {
+              fields: [text(true)],
+              choice: [[text(true)], [number(true)]],
+              choiceSpelling: "beside",
+            },
+            base,
+          ),
+      },
+      {
+        name: "a choice and fields in allOf",
+        enters: ["choice in allOf"],
+        build: (base): Arguments =>
+          inline(
+            {
+              fields: [text(true)],
+              choice: [[text(true)], [number(true)]],
+              choiceSpelling: "in allOf",
+            },
+            base,
+          ),
+      },
+      {
+        name: "fields behind a reference",
+        enters: ["ref"],
+        build: (base): Arguments =>
+          inline({ fields: [text(true), number(true)], spelling: "ref to a part" }, base),
+      },
+      {
+        name: "fields next to more fields in allOf",
+        enters: ["allOf"],
+        build: (base): Arguments =>
+          inline({ fields: [text(true), number(true)], spelling: "beside allOf" }, base),
+      },
+      {
+        name: "a record in an argument",
+        enters: ["nested record"],
+        build: (base): Arguments =>
+          inline(
+            {
+              fields: [
+                {
+                  shape: {
+                    kind: "record",
+                    record: { fields: [text(true), number(false)], spelling: "beside ref" },
+                  },
+                  required: true,
+                  described: true,
+                },
+              ],
+            },
+            base,
+          ),
+      },
+      {
+        name: "arguments that the schema leaves open",
+        enters: ["open"],
+        build: (base): Arguments => inline({ fields: [text(true)], open: "true" }, base),
+      },
+      {
+        name: "arguments that a schema or a pattern allows",
+        enters: ["open"],
+        build: (base): Arguments => inline({ fields: [], open: "pattern" }, base),
+      },
+      {
+        name: "a choice inside allOf inside allOf",
+        enters: ["choice in allOf", "allOf"],
+        build: (base): Arguments =>
+          inline(
+            {
+              fields: [text(true), number(true)],
+              spelling: "allOf",
+              choice: [[text(true)], [number(true)]],
+              choiceSpelling: "in allOf",
+            },
+            base,
+          ),
+      },
+    ],
+  },
+  resolve: (args) => ({ args, schema: spellArguments(args), samples: samplesOf(args) }),
+  reached: ({ args }) => [
+    ...(args.choice.length > 0 && args.choiceSpelling === "beside" ? ["choice beside fields"] : []),
+    ...(args.choice.length > 0 && args.choiceSpelling === "in allOf" ? ["choice in allOf"] : []),
+    ...(args.oneNeeded ? ["one of two needed"] : []),
+    ...(args.spelling.includes("ref") ? ["ref"] : []),
+    ...(args.spelling.includes("allOf") ? ["allOf"] : []),
+    ...(args.fields.some((each) => each.shape.kind === "record") ? ["nested record"] : []),
+    ...(args.open === "no" ? [] : ["open"]),
+  ],
+  // One verdict for each sample, and one for a call without arguments. The model reads the shape, never the schema.
+  model: ({ args, samples }) => [
+    ...samples.map((sample): Verdict => {
+      if (!fitsArguments(args, sample)) return "refused";
+      return strayChoice(args, sample) ? "either" : "accepted";
+    }),
+    canBeOmitted(args) ? "accepted" : "refused",
+  ],
+  driver: ({ schema, samples }, observe) => {
+    let declaration = "";
+    attempt(observe, () => {
+      declaration = declare(schema);
+    });
+    const signature = declaration.slice(declaration.indexOf("(args"));
+    const head = `declare function call${signature};\n`;
+    const offset = head.split("\n").length - 1;
+    const { syntax, lines } = diagnose(
+      head +
+        [...samples.map((sample) => JSON.stringify(sample)), ""]
+          .map((sample) => `call(${sample});`)
+          .join("\n"),
+    );
+    observe("syntax errors", syntax);
+    observe("parentheses", signature.slice(1).includes("("));
+    const result = declareTool({
+      server: "s",
+      name: "t",
+      inputSchema: {},
+      outputSchema: schema,
+      needsApproval: false,
+    });
+    observe(
+      "result has the same type",
+      signature
+        .replace(/^\(args\??: /u, "(args?: unknown): Promise<")
+        .replace(/\): Promise<unknown>$/u, ">") === result.slice(result.indexOf("(args")),
+    );
+    observe(
+      "accepted",
+      [...samples, "nothing"].map((_, index) =>
+        lines.has(offset + index) ? "refused" : "accepted",
+      ),
+    );
+  },
+  check: ({ samples, args: { choice, oneNeeded } }, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    const accepted = seen.get("accepted");
+    const at = expected.findIndex(
+      (verdict, index) =>
+        verdict !== "either" && !(Array.isArray(accepted) && accepted[index] === verdict),
+    );
+    return (
+      differs("error", "types fit", seen.get("error"), undefined) ??
+      differs("syntax errors", "types fit", seen.get("syntax errors"), 0) ??
+      (choice.length > 0 || oneNeeded
+        ? undefined
+        : differs("parentheses", "types fit", seen.get("parentheses"), false)) ??
+      differs(
+        "result has the same type",
+        "types fit",
+        seen.get("result has the same type"),
+        true,
+      ) ??
+      (at === -1
+        ? pass
+        : violation(
+            "accepted",
+            `${JSON.stringify(samples[at] ?? "a call without arguments")} should be ${expected[at]}`,
+            "types fit",
+          ))
+    );
+  },
+  calibrations: [
+    {
+      name: "a type that accepts everything",
+      law: "types fit",
+      history: { constructed: "fields next to a choice of fields" },
+      corrupt: (trace: ReadonlyArray<Observation>, { samples }) =>
+        trace.map((entry) =>
+          entry.checkpoint === "accepted"
+            ? { ...entry, value: [...samples.map(() => "accepted"), "refused"] }
+            : entry,
+        ),
+    },
+  ],
+});
+
+// "size limit". Each part refers to others, so the text would grow with every level.
+
+interface Knot {
+  /** How many arguments the tool has. */
+  readonly width: number;
+  /** `itself`: every argument is the whole schema. `next`: each of the parts uses the next one. */
+  readonly refers: "itself" | "next" | "a choice of itself";
+  readonly parts: number;
+  readonly described: boolean;
+  /** The arguments are split over `allOf`, instead of written under `properties`. */
+  readonly split: boolean;
+  readonly wrapped: "plain" | "list" | "record" | "choice";
+  /** `codes` is one enum that is longer than everything that `search` shows about a tool. */
+  readonly leaf: "text" | "codes";
+  /** One more argument, which comes after all of the others and is a boolean. */
+  readonly last: boolean;
+}
+const MAX_CHARACTERS = 20_000;
+/** A line has a name and a short type, and maybe a description of up to 300 characters. */
+const LINE = 20;
+const DESCRIBED_LINE = LINE + 320;
+/** The text around the arguments. */
+const CALL = "tools.s.t(args: {\n}): Promise<unknown>".length;
+const CODES = Array.from({ length: 4000 }, (_, index) => `code ${index}`);
+
+const spellKnot = (knot: Knot): JsonObject => {
+  const { width, refers, parts, described, split, wrapped, leaf, last } = knot;
+  const more: JsonObject = described ? { description: "words ".repeat(80) } : {};
+  const members = (target: JsonObject): JsonObject =>
+    Object.fromEntries(Array.from({ length: width }, (_, index) => [`p${index}`, target]));
+  if (refers === "itself") {
+    return { type: "object", properties: members({ $ref: "#", ...more }) };
+  }
+  if (refers === "a choice of itself") {
+    const all = Array.from({ length: width }, () => ({ $ref: "#/$defs/any" }));
+    return {
+      type: "object",
+      properties: { p0: { $ref: "#/$defs/any" } },
+      $defs: { any: { anyOf: [...all, { type: "string" }] } },
+    };
+  }
+  const use = (index: number): JsonObject => {
+    const reference: JsonObject = { $ref: `#/$defs/d${index}` };
+    switch (wrapped) {
+      case "plain":
+        return { ...reference, ...more };
+      case "list":
+        return { type: "array", items: reference, ...more };
+      case "record":
+        return { type: "object", additionalProperties: reference, ...more };
+      case "choice":
+        return { anyOf: [reference, { type: "null" }], ...more };
+    }
+  };
+  const root: JsonObject = {
+    type: "object",
+    properties: { ...members(use(0)), ...(last ? { last: { type: "boolean" } } : {}) },
+  };
+  return {
+    ...(split ? { allOf: [root] } : root),
+    $defs: Object.fromEntries(
+      Array.from({ length: parts }, (_, index): readonly [string, Json] => [
+        `d${index}`,
+        index + 1 === parts
+          ? leaf === "codes"
+            ? { enum: CODES }
+            : { type: "string" }
+          : { type: "object", properties: members(use(index + 1)) },
+      ]),
+    ),
+  };
+};
+
+interface Printed {
+  readonly names: ReadonlyArray<string>;
+  readonly atMost: number;
+  readonly atLeast: number;
+  /** How many times `string` is there, when everything fits. */
+  readonly texts: number | "open";
+  /** The type of the last argument, when nothing before it used the space up. */
+  readonly last: "boolean" | "open";
+}
+
+const plainKnot = (knot: Knot): Knot => ({
+  ...knot,
+  refers: "next",
+  split: false,
+  wrapped: "plain",
+  leaf: "text",
+  last: false,
+});
+
+oracleProperty<Knot, Printed>({
+  id: "declarations/size-limit",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every schema, also one that contains itself, the declaration is TypeScript that names every argument, and it has at most 20,000 characters, plus one line for each argument. It leaves out nothing when everything fits, a type that does not fit takes no short ones with it, and it uses at least half of the space before it leaves something out.",
+    authority: 'docs/security.md, "Limits": the types of a tool in an answer of `search`.',
+    limits: "At most 12 arguments and 6 parts, which is 80 times over the limit without one.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      width: fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 60, max: 90 })),
+      refers: fc.constantFrom("next" as const, "itself" as const, "a choice of itself" as const),
+      parts: fc.integer({ min: 1, max: 6 }),
+      described: fc.boolean(),
+      split: fc.boolean(),
+      wrapped: fc.constantFrom(
+        "plain" as const,
+        "list" as const,
+        "record" as const,
+        "choice" as const,
+      ),
+      leaf: fc.constantFrom("text" as const, "codes" as const),
+      last: fc.boolean(),
+    }),
+    runs: 60,
+    fixedSeeds: [1],
+    states: [
+      "contains itself",
+      "grows with each part",
+      "choice of itself",
+      "fits",
+      "split and too long",
+      "too long enum",
+      "too long descriptions",
+      "fills up",
+      "after a too long enum",
+    ],
+    constructed: [
+      {
+        name: "every argument is the whole schema",
+        enters: ["contains itself"],
+        build: (base): Knot => ({ ...base, width: 12, refers: "itself" }),
+      },
+      ...(["plain", "list", "record", "choice"] as const).map((wrapped) => ({
+        name: `each part uses the next one twelve times (${wrapped})`,
+        enters: ["grows with each part"],
+        build: (base: Knot): Knot => ({
+          ...plainKnot(base),
+          width: 12,
+          parts: 5,
+          described: false,
+          wrapped,
+        }),
+      })),
+      {
+        name: "a choice of itself",
+        enters: ["choice of itself"],
+        build: (base): Knot => ({ ...base, width: 8, refers: "a choice of itself" }),
+      },
+      {
+        name: "arguments with records that fit",
+        enters: ["fits"],
+        build: (base): Knot => ({ ...plainKnot(base), width: 6, parts: 2, described: true }),
+      },
+      {
+        name: "described arguments in allOf that do not fit",
+        enters: ["split and too long"],
+        build: (base): Knot => ({
+          ...plainKnot(base),
+          width: 12,
+          parts: 4,
+          described: true,
+          split: true,
+        }),
+      },
+      {
+        name: "80 described arguments in allOf",
+        enters: ["too long descriptions"],
+        build: (base): Knot => ({
+          ...plainKnot(base),
+          width: 80,
+          parts: 1,
+          described: true,
+          split: true,
+        }),
+      },
+      {
+        name: "90 arguments with 90 more in each",
+        enters: ["fills up"],
+        build: (base): Knot => ({ ...plainKnot(base), width: 90, parts: 2, described: false }),
+      },
+      {
+        name: "a boolean after an enum that is too long",
+        enters: ["after a too long enum"],
+        build: (base): Knot => ({
+          ...plainKnot(base),
+          width: 3,
+          parts: 1,
+          leaf: "codes",
+          last: true,
+        }),
+      },
+      {
+        name: "an enum that is too long, used 144 times",
+        enters: ["too long enum"],
+        build: (base): Knot => ({
+          ...plainKnot(base),
+          width: 12,
+          parts: 2,
+          described: false,
+          leaf: "codes",
+        }),
+      },
+    ],
+  },
+  reached: ({ width, refers, parts, split, leaf, described, last }) => {
+    if (refers === "a choice of itself") return ["choice of itself"];
+    if (refers === "itself") return width > 8 ? ["contains itself"] : [];
+    if (leaf === "codes") {
+      return [
+        ...(width ** parts > 100 ? ["too long enum"] : []),
+        ...(last && width < 9 && parts === 1 ? ["after a too long enum"] : []),
+      ];
+    }
+    if (split && described && width > 70) return ["too long descriptions"];
+    if (width > 70 && parts > 1) return ["fills up"];
+    if (width ** parts <= 36 && parts > 1) return ["fits"];
+    if (width < 9 || parts < 4) return [];
+    return ["grows with each part", ...(split ? ["split and too long"] : [])];
+  },
+  model: ({ width, refers, parts, leaf, described, last }) => {
+    const count = refers === "a choice of itself" ? 1 : width;
+    const hasLast = refers === "next" && last;
+    const line = described ? DESCRIBED_LINE : LINE;
+    const lines = Array.from({ length: parts }, (_, index) => width ** (index + 1)).reduce(
+      (sum, more) => sum + more,
+      0,
+    );
+    const isTree = refers === "next" && leaf === "text";
+    return {
+      names: [
+        ...Array.from({ length: count }, (_, index) => `p${index}`),
+        ...(hasLast ? ["last"] : []),
+      ],
+      atMost: MAX_CHARACTERS + (count + 1) * line + CALL,
+      // A line with a type has more than 10 characters, so the texts alone would not fit.
+      atLeast: isTree && width ** parts * 10 > MAX_CHARACTERS ? MAX_CHARACTERS / 2 : 0,
+      texts: isTree && lines * (line + 40) <= MAX_CHARACTERS ? width ** parts : "open",
+      // Each of a few types that do not fit takes only a little of the space.
+      last:
+        hasLast && width ** parts < 9 && lines * (line + 40) <= MAX_CHARACTERS ? "boolean" : "open",
+    };
+  },
+  driver: (knot, observe) => {
+    attempt(observe, () => {
+      const declaration = declare(spellKnot(knot));
+      observe("characters", declaration.length);
+      const source = `declare function ${declaration.slice("tools.s.".length)};`;
+      observe(
+        "syntax errors",
+        ts.transpileModule(source, { reportDiagnostics: true }).diagnostics?.length,
+      );
+      observe("last", /^ {2}last\?: (.*);$/mu.exec(declaration)?.[1]);
+      observe(
+        "names",
+        [...declaration.matchAll(/^ {2}(\w+)\??:/gmu)].map(([, name = ""]) => name),
+      );
+      observe(
+        "texts",
+        declaration.split("string").length -
+          1 -
+          (knot.wrapped === "record" ? declaration.split("Record<string").length - 1 : 0),
+      );
+    });
+  },
+  check: (_, observations, { names, atMost, atLeast, texts, last }) => {
+    const seen = byCheckpoint(observations);
+    const error = differs("error", "size limit", seen.get("error"), undefined);
+    if (error) return error;
+    const characters = Number(seen.get("characters"));
+    if (!(characters >= atLeast && characters <= atMost)) {
+      const range = `${characters} is not in ${atLeast} to ${atMost}`;
+      return violation("characters", range, "size limit");
+    }
+    return (
+      differs("syntax errors", "size limit", seen.get("syntax errors"), 0) ??
+      differs("names", "size limit", seen.get("names"), names) ??
+      (last === "open" ? undefined : differs("last", "size limit", seen.get("last"), last)) ??
+      (texts === "open" ? undefined : differs("texts", "size limit", seen.get("texts"), texts)) ??
+      pass
+    );
+  },
+  work: { ratio: 2 },
+  calibrations: [
+    {
+      name: "a declaration one character over the limit",
+      law: "size limit",
+      history: { constructed: "a choice of itself" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "characters"
+            ? { ...entry, value: MAX_CHARACTERS + 2 * DESCRIBED_LINE + CALL + 1 }
+            : entry,
+        ),
+    },
+  ],
+});
+
+// "depth". One type can also be inside another one without a reference.
+
+oracleProperty<{ readonly levels: number }, boolean>({
+  id: "declarations/depth",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every type inside other types, the declaration shows it when it is at most 20 levels deep, counted from the arguments, and it is `unknown` when it is deeper.",
+    authority: 'docs/security.md, "Limits": the levels of a type in an answer of `search`.',
+    limits: "Lists inside lists.",
+  },
+  histories: {
+    arbitrary: fc.record({ levels: fc.oneof(fc.nat({ max: 30 }), fc.nat({ max: 5000 })) }),
+    runs: 40,
+    fixedSeeds: [1],
+    states: ["last level", "too deep", "very deep"],
+    constructed: [
+      { name: "the last level", enters: ["last level"], build: () => ({ levels: 18 }) },
+      { name: "one level too deep", enters: ["too deep"], build: () => ({ levels: 19 }) },
+      { name: "4,000 levels", enters: ["very deep"], build: () => ({ levels: 4000 }) },
+    ],
+  },
+  reached: ({ levels }) => [
+    ...(levels === 18 ? ["last level"] : []),
+    ...(levels > 18 ? ["too deep"] : []),
+    ...(levels > 2000 ? ["very deep"] : []),
+  ],
+  // The arguments are the first level, and the argument is the second.
+  model: ({ levels }) => levels + 2 <= 20,
+  driver: ({ levels }, observe) => {
+    const type = Array.from({ length: levels }).reduce<JsonObject>(
+      (items) => ({ type: "array", items }),
+      { type: "string" },
+    );
+    attempt(observe, () => {
+      observe("shown", declare({ type: "object", properties: { p: type } }).includes("string"));
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "depth", seen.get("error"), undefined) ??
+      differs("shown", "depth", seen.get("shown"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a type that is shown although it is too deep",
+      law: "depth",
+      history: { constructed: "one level too deep" },
+      corrupt: () => [{ checkpoint: "shown", value: true }],
+    },
+  ],
+});
+
+// "last character". The limit of "size limit", to the character.
+
+oracleProperty<{ readonly characters: number }, boolean>({
+  id: "declarations/last-character",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every type, the declaration shows it when it has at most as many characters as are left. The arguments and the argument itself count as 10 characters each.",
+    authority: 'docs/security.md, below the table of "Limits".',
+    limits: "One argument with one value.",
+  },
+  histories: {
+    arbitrary: fc.record({ characters: fc.integer({ min: 19_900, max: 20_100 }) }),
+    runs: 30,
+    fixedSeeds: [1],
+    states: ["just fits", "just too long"],
+    constructed: [
+      { name: "it just fits", enters: ["just fits"], build: () => ({ characters: 19_980 }) },
+      { name: "one more", enters: ["just too long"], build: () => ({ characters: 19_981 }) },
+    ],
+  },
+  reached: ({ characters }) => [
+    ...(characters === 19_980 ? ["just fits"] : []),
+    ...(characters === 19_981 ? ["just too long"] : []),
+  ],
+  model: ({ characters }) => 10 + 10 + characters <= MAX_CHARACTERS,
+  driver: ({ characters }, observe) => {
+    const value = "x".repeat(characters - 2);
+    attempt(observe, () => {
+      const declaration = declare({ type: "object", properties: { p: { const: value } } });
+      observe("shown", declaration.includes(`p?: "${value}"`));
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "last character", seen.get("error"), undefined) ??
+      differs("shown", "last character", seen.get("shown"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a value that is left out although it fits",
+      law: "last character",
+      history: { constructed: "it just fits" },
+      corrupt: () => [{ checkpoint: "shown", value: false }],
+    },
+  ],
+});
+
+// "call path". The server chooses the name and the description of its tools.
+
+oracleProperty({
+  id: "declarations/call-path",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every tool name and description, the text before the arguments is a JavaScript expression that gives exactly that tool, like `tools.github.create_issue` where the name allows it, and it says whether a person approves every call.",
+    authority: 'README.md, "Over MCP": `search` returns what `execute` can call.',
+    limits: "Names without a character are not tools. The words of a description are not judged.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      server: fc.constantFrom("github", "a-b", "s_1"),
+      name: fc.string({ unit: "binary", minLength: 1, maxLength: 8 }),
+      description: fc.oneof(
+        fc.string({ unit: "binary", maxLength: 12 }),
+        fc.constantFrom("ends */ here", "/* starts", "*", "two\nlines", "*\u2028/", "\\"),
+      ),
+      needsApproval: fc.boolean(),
+    }),
+    runs: 100,
+    fixedSeeds: [1],
+    states: ["quoted name", "plain name", "closes a comment"],
+    constructed: [
+      {
+        name: "a name with a dash",
+        enters: ["quoted name"],
+        build: (base) => ({ ...base, name: "slow-sum" }),
+      },
+      {
+        name: "a name with letters only",
+        enters: ["plain name"],
+        build: (base) => ({ ...base, name: "add" }),
+      },
+      {
+        name: "a description that closes the comment",
+        enters: ["closes a comment"],
+        build: (base) => ({ ...base, description: "ends */ here" }),
+      },
+    ],
+  },
+  reached: ({ name, description }) =>
+    [
+      /^[a-z]+$/iu.test(name) ? "plain name" : "quoted name",
+      ...(description.includes("*/") ? ["closes a comment"] : []),
+    ].filter((state) => state !== "quoted name" || /[^\w$]/u.test(name)),
+  model: ({ server, name, needsApproval }) => ({
+    calls: [[server, name]],
+    needsApproval,
+    dotted: /^[a-z_$][\w$]*$/iu.test(name),
+  }),
+  driver: ({ server, name, description, needsApproval }, observe) => {
+    let declaration = "";
+    attempt(observe, () => {
+      declaration = declareTool({ server, name, description, inputSchema: {}, needsApproval });
+    });
+    const path = declaration.slice(0, declaration.lastIndexOf("(args?: unknown)"));
+    const calls: Array<ReadonlyArray<string>> = [];
+    // Records which tool the expression reads.
+    const tools = new Proxy(
+      {},
+      {
+        get: (_, from) =>
+          new Proxy({}, { get: (__, tool) => calls.push([String(from), String(tool)]) }),
+      },
+    );
+    attempt(observe, () => {
+      // oxlint-disable-next-line typescript/no-implied-eval -- The law is about what this text means as JavaScript.
+      new Function("tools", `return (${path}\n);`)(tools);
+    });
+    observe("calls", calls);
+    observe("dotted", path.endsWith(`.${name}`));
+    observe("needs approval", declaration.includes("(A person approves every call.) */"));
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "call path", seen.get("error"), undefined) ??
+      differs("calls", "call path", seen.get("calls"), expected.calls) ??
+      differs("dotted", "call path", seen.get("dotted"), expected.dotted) ??
+      differs("needs approval", "call path", seen.get("needs approval"), expected.needsApproval) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a path to another tool",
+      law: "call path",
+      history: { constructed: "a name with a dash" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "calls" ? { ...entry, value: [["github", "slow"]] } : entry,
+        ),
+    },
+  ],
+});
+
+// "description". A program reads the text of the server as a comment.
+
+const SAID = ["Creates", "an", "issue.", "a*b", "https://x.dev/a", "日本語"] as const;
+const DESCRIPTION_LIMITS = { tool: 1200, argument: 300 } as const;
+const said = fc.array(fc.constantFrom(...SAID), { maxLength: 400 });
+
+oracleProperty({
+  id: "declarations/description",
+  owns: ["src/core/declarations.ts"],
+  law: {
+    statement:
+      "For every description, the declaration has its words in one comment on one line, up to 1,200 characters for a tool and 300 for an argument. Without words there is no comment.",
+    authority: 'docs/security.md, "Limits": the descriptions in an answer of `search`.',
+    limits: "Words without `*/`. The property `declarations/call-path` has the ones with it.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      words: said,
+      between: fc.constantFrom(" ", "\n", " \t\r\n "),
+      of: fc.constantFrom("tool" as const, "argument" as const),
+    }),
+    runs: 60,
+    fixedSeeds: [1],
+    states: ["no words", "several lines", "too long"],
+    constructed: [
+      {
+        name: "a tool with an empty description",
+        enters: ["no words"],
+        build: (base) => ({ ...base, words: [], of: "tool" as const }),
+      },
+      {
+        name: "an argument with an empty description",
+        enters: ["no words"],
+        build: (base) => ({ ...base, words: [], of: "argument" as const }),
+      },
+      {
+        name: "two lines",
+        enters: ["several lines"],
+        build: (base) => ({
+          ...base,
+          words: ["an" as const, "issue." as const],
+          between: "\n" as const,
+        }),
+      },
+      ...(["tool", "argument"] as const).map((of) => ({
+        name: `a long description of ${of === "tool" ? "a tool" : "an argument"}`,
+        enters: ["too long"],
+        build: (base: { between: " " | "\n" | " \t\r\n " }) => ({
+          ...base,
+          words: Array.from({ length: 300 }, () => "issue." as const),
+          of,
+        }),
+      })),
+    ],
+  },
+  reached: ({ words, between, of }) => [
+    ...(words.length === 0 ? ["no words"] : []),
+    ...(words.length > 1 && between !== " " ? ["several lines"] : []),
+    ...(words.join(" ").length > DESCRIPTION_LIMITS[of] ? ["too long"] : []),
+  ],
+  model: ({ words, of }) =>
+    words.length === 0 ? [] : [`/** ${words.join(" ").slice(0, DESCRIPTION_LIMITS[of])} */`],
+  driver: ({ words, between, of }, observe) => {
+    const description = `${between}${words.join(between)}${between}`;
+    attempt(observe, () => {
+      const declaration = declareTool({
+        server: "s",
+        name: "t",
+        needsApproval: false,
+        ...(of === "tool"
+          ? { description, inputSchema: {} }
+          : {
+              inputSchema: { type: "object", properties: { p: { type: "string", description } } },
+            }),
+      });
+      observe(
+        "comments",
+        declaration
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith("/*")),
+      );
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "description", seen.get("error"), undefined) ??
+      differs("comments", "description", seen.get("comments"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a comment without the second word",
+      law: "description",
+      history: { constructed: "two lines" },
+      corrupt: () => [{ checkpoint: "comments", value: ["/** an */"] }],
+    },
+  ],
+});
+
+// "found by words". The words come from several scripts, because people write in them.
+
+const WORDS = ["issue", "Create", "repo2", "задача", "Übersicht", "検索", "café", "हिन्दी"] as const;
+const words = fc.array(fc.constantFrom(...WORDS), { maxLength: 3 });
+
+oracleProperty({
+  id: "declarations/found-by-words",
+  owns: ["src/core/declarations.ts#matches"],
+  law: {
+    statement:
+      "For every query, a tool scores 3 for each word of the query in its name and 1 for each in its description, whatever the case and the script, and nothing else.",
+    authority:
+      'The `search` tool: "Find the MCP tools that you may call", with the query "What you want to do".',
+    limits: "Words with a letter or a digit. The order of tools with the same score is open.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      query: words,
+      between: fc.constantFrom(" ", ", ", "_", " - ", "\n"),
+      name: words,
+      description: words,
+      loud: fc.boolean(),
+    }),
+    runs: 100,
+    fixedSeeds: [1],
+    states: ["another script", "several words"],
+    constructed: [
+      {
+        name: "a query in another script",
+        enters: ["another script"],
+        build: (base) => ({
+          ...base,
+          query: ["задача" as const],
+          description: ["задача" as const],
+        }),
+      },
+      {
+        name: "two words",
+        enters: ["several words"],
+        build: (base) => ({ ...base, query: ["issue" as const, "Create" as const] }),
+      },
+    ],
+  },
+  reached: ({ query, name, description }) => [
+    ...(query.some((word) => /[^\w]/u.test(word) && [...name, ...description].includes(word))
+      ? ["another script"]
+      : []),
+    ...(query.length > 1 ? ["several words"] : []),
+  ],
+  // The words are data here, so the model never has to split a text.
+  model: ({ query, name, description }) =>
+    query.reduce(
+      (score, word) => score + (name.includes(word) ? 3 : 0) + (description.includes(word) ? 1 : 0),
+      0,
+    ),
+  driver: ({ query, between, name, description, loud }, observe) => {
+    const asked = query.join(between);
+    attempt(observe, () => {
+      observe(
+        "score",
+        matches(loud ? asked.toUpperCase() : asked, name.join("_"), description.join(" ")),
+      );
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "found by words", seen.get("error"), undefined) ??
+      differs("score", "found by words", seen.get("score"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "a word that nobody finds",
+      law: "found by words",
+      history: { constructed: "a query in another script" },
+      corrupt: () => [{ checkpoint: "score", value: 0 }],
+    },
+  ],
+});

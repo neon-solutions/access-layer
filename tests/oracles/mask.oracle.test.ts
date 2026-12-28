@@ -1,0 +1,359 @@
+/*
+This oracle owns the output of a program that `access-layer run` starts with secrets in its
+environment. It owns `src/cli/mask.ts` and `src/core/occurrences.ts`.
+
+```ts
+const masker = makeMasker(["abcdef"]);
+masker.push(bytes("key=abc")) // → "key=", because `abc` can be the start of the value
+masker.push(bytes("def ok"))  // → "*** ok"
+masker.end()                  // → ""
+```
+
+The system cuts the output of a program into chunks wherever it likes, so a value can be in two of
+them. The masker holds the start of a value back until it knows more. It must not hold back anything
+else, because a program that asks a question waits for the answer.
+
+The laws:
+
+- "stream": After every chunk, the output so far is the program's output with `***` for each stretch
+  of characters that belong to a value, without an end that can still become a value. So the way
+  that the system cuts the output has no effect. README, "Give a secret to a program".
+- "spellings": For every value, `***` also stands for its usual spellings and for each of its lines.
+  README, the same section.
+
+The values are made of two letters, so that one starts inside another one all the time.
+*/
+import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
+import { Effect, Stream } from "effect";
+import fc from "fast-check";
+
+import { makeMasker, maskStream } from "../../src/cli/mask.ts";
+import { attempt, attemptAsync, byCheckpoint } from "./support.ts";
+
+const SHORTEST = 6;
+
+interface Output {
+  readonly values: ReadonlyArray<string>;
+  readonly text: string;
+  /** The length of each chunk. The last chunk is the rest. */
+  readonly cuts: ReadonlyArray<number>;
+}
+
+const chunksOf = ({ text, cuts }: Output) => {
+  const ends = cuts.map((_, index) =>
+    cuts.slice(0, index + 1).reduce((sum, length) => sum + length, 0),
+  );
+  return [...ends, text.length].map((end, index) => text.slice(ends[index - 1] ?? 0, end));
+};
+
+/** What has to be on the screen when the program has printed `text`. */
+const shown = (text: string, values: ReadonlyArray<string>, done: boolean) => {
+  const long = values.filter((value) => value.length >= SHORTEST);
+  const starts = Array.from(text, (_, at) => at);
+  // The earliest place from where the text can still become a value.
+  const held = done
+    ? text.length
+    : (starts.find((at) =>
+        long.some((value) => value.length > text.length - at && value.startsWith(text.slice(at))),
+      ) ?? text.length);
+  const hidden = starts.map((at) =>
+    long.some((value) =>
+      starts.some(
+        (start) => start <= at && at < start + value.length && text.startsWith(value, start),
+      ),
+    ),
+  );
+  return starts
+    .filter((at) => at < held)
+    .map((at) => (hidden[at] ? (hidden[at - 1] ? "" : "***") : text[at]))
+    .join("");
+};
+
+const letters = fc.constantFrom("a", "a", "a", "b");
+const outputs: fc.Arbitrary<Output> = fc.record({
+  values: fc.array(fc.string({ unit: letters, minLength: 1, maxLength: 9 }), { maxLength: 3 }),
+  text: fc.string({ unit: fc.constantFrom("a", "a", "a", "a", "a", "b", "b", " "), maxLength: 40 }),
+  cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
+});
+
+oracleProperty<Output, ReadonlyArray<string>>({
+  id: "mask/stream",
+  owns: ["src/cli/mask.ts", "src/core/occurrences.ts"],
+  law: {
+    statement:
+      "For every output and every way to cut it, the screen shows after each chunk everything up to the first place that can still become a value, with one `***` for each stretch of characters that belong to values.",
+    authority: 'README.md: "`run` replaces the values in the output of the program with `***`".',
+    limits: "Values with fewer than 6 characters stay.",
+  },
+  histories: {
+    arbitrary: outputs,
+    runs: 400,
+    fixedSeeds: [1],
+    states: [
+      "value in two chunks",
+      "overlap in two chunks",
+      "false start",
+      "touch in two chunks",
+      "can become a longer value",
+    ],
+    constructed: [
+      {
+        name: "a value in two chunks",
+        enters: ["value in two chunks"],
+        build: () => ({ values: ["aabbab"], text: " aabbab ", cuts: [3] }),
+      },
+      {
+        name: "a chunk ends in a value that starts inside another one",
+        enters: ["overlap in two chunks"],
+        build: () => ({ values: ["aaabbb", "bbbaaa"], text: "aaabbbaaa ", cuts: [6] }),
+      },
+      {
+        name: "the start of a value and then something else",
+        enters: ["false start"],
+        build: () => ({ values: ["aabbab"], text: " aabb a ", cuts: [4, 1] }),
+      },
+      {
+        name: "a value that is the start of a longer one",
+        enters: ["can become a longer value"],
+        build: () => ({ values: ["aabbab", "aabbabbb"], text: "aabbab ", cuts: [6] }),
+      },
+      {
+        name: "the same value again in the next chunk",
+        enters: ["touch in two chunks"],
+        build: () => ({ values: ["aabbab"], text: "aabbabaabbab", cuts: [6] }),
+      },
+    ],
+  },
+  reached: (plan) => {
+    const { values, text } = plan;
+    const found = values
+      .filter((value) => value.length >= SHORTEST)
+      .flatMap((value) =>
+        Array.from(text, (_, at) => at)
+          .filter((at) => text.startsWith(value, at))
+          .map((at) => [at, at + value.length] as const),
+      );
+    const ends = chunksOf(plan)
+      .slice(0, -1)
+      .map((_, index, all) => all.slice(0, index + 1).join("").length);
+    const overlaps = found.flatMap(([start, end]) =>
+      found.filter(([from]) => start < from && from < end).map(([from]) => [from, end] as const),
+    );
+    return [
+      ...(ends.some((cut) => found.some(([start, end]) => start < cut && cut < end))
+        ? ["value in two chunks"]
+        : []),
+      ...(ends.some((cut) =>
+        found.some(
+          ([start, end]) =>
+            end === cut &&
+            values.some(
+              (value) => value.length > end - start && value.startsWith(text.slice(start, end)),
+            ),
+        ),
+      )
+        ? ["can become a longer value"]
+        : []),
+      ...(ends.some((cut) => overlaps.some(([from, end]) => from < cut && cut <= end))
+        ? ["overlap in two chunks"]
+        : []),
+      ...(ends.some((cut) => {
+        const before = text.slice(0, cut);
+        return (
+          shown(before, values, false) !== shown(before, values, true) &&
+          !found.some(([start, end]) => start < cut && cut < end)
+        );
+      })
+        ? ["false start"]
+        : []),
+      ...(ends.some(
+        (cut) => found.some(([, end]) => end === cut) && found.some(([at]) => at === cut),
+      )
+        ? ["touch in two chunks"]
+        : []),
+    ];
+  },
+  model: (plan) => {
+    const chunks = chunksOf(plan);
+    return [
+      ...chunks.map((_, index) => shown(chunks.slice(0, index + 1).join(""), plan.values, false)),
+      shown(plan.text, plan.values, true),
+    ];
+  },
+  driver: async (plan, observe) => {
+    attempt(observe, () => {
+      const masker = makeMasker(plan.values);
+      const screen = chunksOf(plan).map((chunk) => masker.push(Buffer.from(chunk)));
+      const parts = [...screen, masker.end()].map((part) => Buffer.from(part).toString());
+      observe(
+        "screens",
+        parts.map((_, index) => parts.slice(0, index + 1).join("")),
+      );
+    });
+    await attemptAsync(observe, async () => {
+      // `run` has one stream for the output and one for the errors, so two runs share nothing.
+      const masked = maskStream(plan.values)(
+        Stream.fromIterable(chunksOf(plan).map((chunk) => Buffer.from(chunk))),
+      );
+      const runs = await Effect.runPromise(
+        Effect.all([Stream.runCollect(masked), Stream.runCollect(masked)]),
+      );
+      observe(
+        "streams",
+        runs.map((parts) => Buffer.concat(parts).toString()),
+      );
+      observe(
+        "empty chunks",
+        runs.flat().some((part) => part.length === 0),
+      );
+    });
+  },
+  check: (plan, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    const screens = seen.get("screens");
+    const error = differs("error", "stream", seen.get("error"), undefined);
+    if (error) return error;
+    const at = expected.findIndex(
+      (screen, index) => !(Array.isArray(screens) && screens[index] === screen),
+    );
+    if (at === -1) {
+      const done = expected.at(-1);
+      return (
+        differs("streams", "stream", seen.get("streams"), [done, done]) ??
+        differs("empty chunks", "stream", seen.get("empty chunks"), false) ??
+        pass
+      );
+    }
+    const actual = Array.isArray(screens) ? JSON.stringify(screens[at]) : "nothing";
+    return violation(
+      "screens",
+      `after ${JSON.stringify(chunksOf(plan).slice(0, at + 1))}: ${actual} instead of ${JSON.stringify(expected[at])}`,
+      "stream",
+    );
+  },
+  calibrations: [
+    {
+      name: "the end of the second value",
+      law: "stream",
+      history: { constructed: "a chunk ends in a value that starts inside another one" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "screens"
+            ? { ...entry, value: ["***", "***aaa ", "***aaa "] }
+            : entry,
+        ),
+    },
+  ],
+});
+
+// "spellings". The plan says how the program prints the value, and `***` has to be there instead.
+
+const SECRETS = [
+  "p@ss/wörd+1?",
+  'quote "and" \\ more',
+  "-----BEGIN KEY-----\nMIIEvQ==\n-----END KEY-----",
+  "日本語の鍵です",
+  "plain-token-1",
+] as const;
+const SPELLINGS = [
+  "as it is",
+  "Base64",
+  "Base64 without padding",
+  "Base64 for URLs",
+  "hex",
+  "in a URL",
+  "in JSON",
+  "line by line",
+] as const;
+
+interface Print {
+  readonly secret: number;
+  readonly spelling: (typeof SPELLINGS)[number];
+  readonly cut: number;
+}
+
+const spell = ({ secret, spelling }: Print): string => {
+  const value = SECRETS[secret] ?? "";
+  const bytes = [...new TextEncoder().encode(value)];
+  const base64 = btoa(String.fromCodePoint(...bytes));
+  switch (spelling) {
+    case "as it is":
+      return value;
+    case "Base64":
+      return base64;
+    case "Base64 without padding":
+      return base64.replaceAll("=", "");
+    case "Base64 for URLs":
+      return base64.replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
+    case "hex":
+      return bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    case "in a URL":
+      return new URL(`https://x.dev/?${new URLSearchParams([["v", value]])}`).search
+        .slice(3)
+        .replaceAll("+", "%20");
+    case "in JSON":
+      return JSON.stringify([value]).slice(2, -2);
+    case "line by line":
+      return value.split("\n").join("\r\n   ");
+  }
+};
+
+oracleProperty<Print, string>({
+  id: "mask/spellings",
+  owns: ["src/cli/mask.ts"],
+  law: {
+    statement:
+      "For every value, the output has `***` where the program prints it as it is, as Base64, as hex, in a URL, in JSON, or line by line.",
+    authority:
+      'README.md: "also when the program prints them as Base64, hex, in a URL, in JSON, or line by line".',
+    limits: "Base64 in lines of 76 characters, and Base64 of more than the value, are not found.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      secret: fc.nat({ max: SECRETS.length - 1 }),
+      spelling: fc.constantFrom(...SPELLINGS),
+      cut: fc.nat({ max: 60 }),
+    }),
+    runs: 100,
+    fixedSeeds: [1],
+    states: [...SPELLINGS],
+    constructed: SPELLINGS.map((spelling) => ({
+      name: `a key ${spelling}`,
+      enters: [spelling],
+      build: (base: Print) => ({ ...base, secret: 2, spelling }),
+    })),
+  },
+  reached: ({ spelling }) => [spelling],
+  model: ({ secret, spelling }) => {
+    const lines = spelling === "line by line" ? (SECRETS[secret] ?? "").split("\n").length : 1;
+    return `key=${Array.from({ length: lines }, () => "***").join("\r\n   ")} done\n`;
+  },
+  driver: (plan, observe) => {
+    const bytes = Buffer.from(`key=${spell(plan)} done\n`);
+    attempt(observe, () => {
+      const masker = makeMasker([SECRETS[plan.secret] ?? ""]);
+      const parts = [
+        masker.push(bytes.subarray(0, plan.cut)),
+        masker.push(bytes.subarray(plan.cut)),
+        masker.end(),
+      ];
+      observe("screen", Buffer.concat(parts).toString());
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "spellings", seen.get("error"), undefined) ??
+      differs("screen", "spellings", seen.get("screen"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "the key in hex",
+      law: "spellings",
+      history: { constructed: "a key hex" },
+      corrupt: () => [{ checkpoint: "screen", value: "key=2d2d2d done\n" }],
+    },
+  ],
+});

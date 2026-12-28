@@ -29,7 +29,7 @@ Some services do not name themselves in that answer. A hostile server can then s
 ## What agents see
 
 - MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
-- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters. It cannot find a value that a server encodes differently.
+- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters, also when they are a number or inside of a JSON text. It cannot find a value that a server encodes differently, such as in Base64.
 - `access-layer run` gives the value to the program. An agent that controls the program can print it in another encoding. Grant `secrets.read` only when an agent may know the value, and use an MCP server with a reference otherwise.
 
 ## Code mode
@@ -40,25 +40,29 @@ Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory an
 
 These limits protect the memory of the server:
 
-| What                                                   | Limit                                      |
-| ------------------------------------------------------ | ------------------------------------------ |
-| A request, or an answer of an MCP server               | 2 MB                                       |
-| A request to `/api/auth`                               | 64 KB                                      |
-| Programs at the same time on one server                | 8 for an agent, 16 for an organization     |
-| Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
-| Arguments of all open calls of an organization         | 16 million characters                      |
-| Arguments of a call that a person has to approve       | 50,000 characters                          |
-| Result of a program                                    | 200 KB                                     |
-| Name of a secret                                       | 128 characters                             |
-| Value of a secret                                      | 65,536 characters                          |
-| Secrets of an organization                             | 2,000                                      |
-| Description of a tool                                  | 100,000 characters                         |
-| Descriptions of all tools of an organization           | 2 million characters                       |
-| Name of a project, server or agent                     | 80 characters                              |
-| Capability                                             | 300 characters                             |
-| Reason                                                 | 1,000 characters                           |
-| Note                                                   | 4,000 characters                           |
-| All headers of an MCP server, or all limits of a grant | 10,000 characters                          |
+| What                                                   | Limit                                                            |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| A request, or an answer of an MCP server               | 2 MB                                                             |
+| A request to `/api/auth`                               | 64 KB                                                            |
+| Programs at the same time on one server                | 8 for an agent, 16 for an organization                           |
+| Open calls of a program, others wait                   | 50, with 2 million characters of arguments                       |
+| Arguments of all open calls of an organization         | 16 million characters                                            |
+| Arguments of a call that a person has to approve       | 50,000 characters                                                |
+| Result of a program                                    | 200 KB                                                           |
+| Name of a secret                                       | 128 characters                                                   |
+| Value of a secret                                      | 65,536 characters                                                |
+| Secrets of an organization                             | 2,000                                                            |
+| Description of a tool                                  | 100,000 characters                                               |
+| Descriptions of all tools of an organization           | 2 million characters                                             |
+| Types of a tool in an answer of `search`               | 20,000 characters and 20 levels, plus one line for each argument |
+| Description in an answer of `search`                   | 1,200 characters for a tool, 300 for an argument                 |
+| Name of a project, server or agent                     | 80 characters                                                    |
+| Capability                                             | 300 characters                                                   |
+| Reason                                                 | 1,000 characters                                                 |
+| Note                                                   | 4,000 characters                                                 |
+| All headers of an MCP server, or all limits of a grant | 10,000 characters                                                |
+
+In the types of a tool, each type counts as at least 10 characters. What does not fit becomes `unknown`.
 
 A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. With `ACCESS_LAYER_SIGNUPS=open`, anybody who can reach the server can create such an agent, so set it only when you trust all of them.
 

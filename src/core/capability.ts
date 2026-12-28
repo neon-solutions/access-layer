@@ -20,19 +20,15 @@ type ConstraintValue = Constraints[string];
 
 const satisfies = (constraint: ConstraintValue, actual: unknown) => {
   if (typeof constraint !== "object") return actual === constraint;
-  if (constraint.eq !== undefined && actual !== constraint.eq) return false;
-  if (constraint.min !== undefined && !(typeof actual === "number" && actual >= constraint.min)) {
-    return false;
-  }
-  if (constraint.max !== undefined && !(typeof actual === "number" && actual <= constraint.max)) {
-    return false;
-  }
-  if (constraint.in && !constraint.in.some((value) => value === actual)) return false;
-  // An absent argument can make the server use a default that `not_in` excludes.
-  if (constraint.not_in) {
-    return actual !== undefined && !constraint.not_in.some((value) => value === actual);
-  }
-  return true;
+  const { eq, min, max, in: among, not_in: except } = constraint;
+  return (
+    (eq === undefined || actual === eq) &&
+    (min === undefined || (typeof actual === "number" && actual >= min)) &&
+    (max === undefined || (typeof actual === "number" && actual <= max)) &&
+    (among === undefined || among.some((value) => value === actual)) &&
+    // An absent argument can make the server use a default that `not_in` excludes.
+    (except === undefined || (actual !== undefined && !except.some((value) => value === actual)))
+  );
 };
 
 /** Such as `repo: one of "acme/api", "acme/web"`, for the message to the agent. */
@@ -71,28 +67,51 @@ export type Decision =
   | { readonly allowed: true; readonly grant: GrantRule }
   | { readonly allowed: false; readonly violated: ReturnType<typeof violations> };
 
+const isUnlimited = ({ constraints }: GrantRule) => Object.keys(constraints ?? {}).length === 0;
+
 /**
- * Decides one call. Everything that no grant covers is denied. The most specific grant replaces
- * the wider ones, so `tools.github.*` can be automatic while `tools.github.delete_repo` needs
- * approval. Among equally specific grants, the newest whose constraints allow the arguments wins.
+ * The grants that count for a capability, from the newest to the oldest. The most specific ones
+ * replace the wider ones, so `tools.github.*` can be automatic while `tools.github.delete_repo`
+ * needs approval.
+ */
+const deciding = (grants: ReadonlyArray<GrantRule>, capability: string) => {
+  const matching = grants.filter((grant) => covers(grant.capability, capability));
+  // A wildcard can be as long as the capability itself, such as `tools.x.*` and `tools.x.y`.
+  const specificity = (grant: GrantRule) =>
+    isWildcard(grant.capability) ? grant.capability.length : Infinity;
+  const highest = Math.max(...matching.map(specificity));
+  return matching
+    .filter((grant) => specificity(grant) === highest)
+    .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+};
+
+/**
+ * Decides one call. The newest of the grants that count whose constraints allow the arguments
+ * wins, and everything that no grant covers is denied.
  */
 export const decide = (
   grants: ReadonlyArray<GrantRule>,
   capability: string,
   args: Readonly<Record<string, unknown>> = {},
 ): Decision => {
-  const matching = grants.filter((grant) => covers(grant.capability, capability));
-  const longest = Math.max(...matching.map((grant) => grant.capability.length));
-  const exact = matching.filter((grant) => grant.capability === capability);
-  const candidates = (
-    exact.length > 0 ? exact : matching.filter((grant) => grant.capability.length === longest)
-  ).toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  const grant = candidates.find(
-    (candidate) => violations(candidate.constraints, args).length === 0,
-  );
+  const candidates = deciding(grants, capability);
+  const grant = candidates.find(({ constraints }) => violations(constraints, args).length === 0);
   if (grant) return { allowed: true, grant };
-  return {
-    allowed: false,
-    violated: candidates[0] ? violations(candidates[0].constraints, args) : [],
-  };
+  return { allowed: false, violated: violations(candidates[0]?.constraints ?? null, args) };
+};
+
+/**
+ * What the lists of tools and secrets say: `required` when a person approves every call that is
+ * allowed, and `null` when no grant covers the capability.
+ */
+export const listedApproval = (
+  grants: ReadonlyArray<GrantRule>,
+  capability: string,
+): ApprovalMode | null => {
+  const candidates = deciding(grants, capability);
+  if (candidates.length === 0) return null;
+  // Nothing older than a grant without constraints ever decides.
+  const last = candidates.findIndex(isUnlimited);
+  const used = last === -1 ? candidates : candidates.slice(0, last + 1);
+  return used.every(({ approval }) => approval === "required") ? "required" : "auto";
 };

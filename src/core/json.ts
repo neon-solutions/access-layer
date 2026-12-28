@@ -20,9 +20,17 @@ export const truncate = (text: string, limit: number) =>
 /** Postgres stores neither NUL nor half of a surrogate pair. */
 export const storable = (text: string) => text.toWellFormed().replaceAll("\u0000", "\uFFFD");
 
-/** Applies `change` to every string in a JSON value, including the keys. */
+/**
+ * Applies `change` to every string in a JSON value, including the keys. A number becomes text when
+ * `change` changes its digits.
+ */
 export const mapStrings = (value: unknown, change: (text: string) => string): unknown => {
   if (typeof value === "string") return change(value);
+  if (typeof value === "number") {
+    const text = String(value);
+    const changed = change(text);
+    return changed === text ? value : changed;
+  }
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, change));
   if (!Predicate.isReadonlyObject(value)) return value;
   return Object.fromEntries(

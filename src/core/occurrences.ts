@@ -1,0 +1,68 @@
+/** From the first character to the one after the last. */
+export interface Stretch {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** For each length of a start of `value`: how long the longest start is that it also ends with. */
+const overlapsOf = (value: string) => {
+  const overlaps = new Uint32Array(value.length);
+  let length = 0;
+  for (let at = 1; at < value.length; at += 1) {
+    while (length > 0 && value[at] !== value[length]) length = overlaps[length - 1] ?? 0;
+    if (value[at] === value[length]) length += 1;
+    overlaps[at] = length;
+  }
+  return overlaps;
+};
+
+/** Adds a stretch that starts after the others. One that overlaps or touches the last joins it. */
+const add = (stretches: Array<Stretch>, next: Stretch) => {
+  const last = stretches.at(-1);
+  if (last && next.start <= last.end) {
+    stretches[stretches.length - 1] = { start: last.start, end: Math.max(last.end, next.end) };
+  } else {
+    stretches.push(next);
+  }
+  return stretches;
+};
+
+const makeSearch = (value: string) => {
+  let overlaps: Uint32Array | undefined;
+  return (text: string) => {
+    const stretches: Array<Stretch> = [];
+    const first = text.indexOf(value);
+    // Only the end of a text without the value can still be the start of one.
+    let at = first === -1 ? Math.max(0, text.length - value.length + 1) : first;
+    overlaps ??= overlapsOf(value);
+    let length = 0;
+    for (; at < text.length; at += 1) {
+      while (length > 0 && text[at] !== value[length]) length = overlaps[length - 1] ?? 0;
+      if (text[at] === value[length]) length += 1;
+      if (length === value.length) {
+        add(stretches, { start: at + 1 - length, end: at + 1 });
+        length = overlaps[length - 1] ?? 0;
+      }
+    }
+    return { stretches, unfinished: length };
+  };
+};
+
+/**
+ * Finds every occurrence of the values, also when one starts inside another one. The time grows
+ * with the length of the text and not with the number of occurrences.
+ */
+export const finderOf = (values: ReadonlyArray<string>) => {
+  const searches = [...new Set(values)].filter((value) => value !== "").map(makeSearch);
+  return (text: string) => {
+    const found = searches.map((search) => search(text));
+    return {
+      stretches: found
+        .flatMap(({ stretches }) => stretches)
+        .toSorted((a, b) => a.start - b.start)
+        .reduce<Array<Stretch>>(add, []),
+      /** How many characters at the end of the text can be the start of a value. */
+      unfinished: Math.max(0, ...found.map(({ unfinished }) => unfinished)),
+    };
+  };
+};

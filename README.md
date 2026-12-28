@@ -85,7 +85,7 @@ openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --note "Sign
 access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h
 ```
 
-`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`.
+`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`, also when the program prints them as Base64, hex, in a URL, in JSON, or line by line. Values and lines with fewer than 6 characters stay.
 
 In CI, set a token of the agent instead of signing in:
 
@@ -135,9 +135,9 @@ A grant for a tool can also limit the arguments. This one allows `issue_write` i
 { "owner": "acme", "repo": { "in": ["api", "web"] } }
 ```
 
-The operators are `eq`, `in`, `not_in`, `min` and `max`.
+The operators are `eq`, `in`, `not_in`, `min` and `max`. A call that breaks a limit is refused with the reason, such as `repo: one of "api", "web"`. An argument that the call leaves out breaks every limit on it.
 
-The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person.
+The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person. Among equally specific grants, the newest one that allows the arguments decides.
 
 People have one of three roles. Members connect their own agents and ask for access. Administrators also manage secrets, servers, grants and the team, and they answer requests and approvals. Owners can appoint other owners.
 

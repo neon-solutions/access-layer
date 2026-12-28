@@ -1,9 +1,7 @@
 import { Stream } from "effect";
 
-/** Shorter values appear in ordinary output, so hiding them would garble it. */
-const MIN_LENGTH = 6;
-
-const escapeRegExp = (value: string) => value.replaceAll(/[\\^$.*+?()[\]{}|]/gu, String.raw`\$&`);
+import { finderOf } from "../core/occurrences.ts";
+import { inJson, SHORTEST_SECRET } from "../core/references.ts";
 
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
@@ -19,7 +17,7 @@ const forms = (value: string) => {
     bytes.toString("base64url"),
     bytes.toString("hex"),
     encodeURIComponent(value),
-    JSON.stringify(value).slice(1, -1),
+    inJson(value),
     // Programs print keys and certificates line by line.
     ...value.split(/\r?\n/u).map((line) => line.trim()),
   ];
@@ -35,40 +33,36 @@ export interface Masker {
  * back until the next one shows whether it is that value.
  */
 export const makeMasker = (values: ReadonlyArray<string>): Masker => {
-  const needles = [...new Set(values.flatMap(forms))]
-    .filter((form) => form.length >= MIN_LENGTH)
-    .map(toBytes)
-    .toSorted((a, b) => b.length - a.length);
-  const pattern = new RegExp(needles.map(escapeRegExp).join("|"), "gu");
-  const longest = needles[0]?.length ?? 0;
+  const find = finderOf(
+    values
+      .flatMap(forms)
+      .filter((form) => form.length >= SHORTEST_SECRET)
+      .map(toBytes),
+  );
   let rest = "";
-
-  /** Where an unfinished value starts at the end of `text`. */
-  const heldFrom = (text: string, from: number) => {
-    for (let at = Math.max(from, text.length - longest + 1); at < text.length; at += 1) {
-      const tail = text.slice(at);
-      if (needles.some((needle) => needle.length > tail.length && needle.startsWith(tail))) {
-        return at;
-      }
-    }
-    return text.length;
-  };
+  /** How many characters of `rest` belong to a value that `***` stands for already. */
+  let hidden = 0;
+  let endsWithMask = false;
 
   const mask = (text: string, final: boolean) => {
-    if (needles.length === 0) return text;
+    const { stretches, unfinished } = find(text);
+    const held = final ? text.length : text.length - unfinished;
     let output = "";
-    let at = 0;
-    while (true) {
-      const held = final ? text.length : heldFrom(text, at);
-      pattern.lastIndex = at;
-      const match = pattern.exec(text);
-      if (!match || match.index >= held) {
-        rest = text.slice(held);
-        return output + text.slice(at, held);
-      }
-      output += `${text.slice(at, match.index)}***`;
-      at = match.index + match[0].length;
+    let at = hidden;
+    for (const { start, end } of stretches) {
+      if (start >= held) break;
+      if (start > at) endsWithMask = false;
+      output += `${text.slice(at, start)}${endsWithMask ? "" : "***"}`;
+      endsWithMask = true;
+      at = Math.max(at, end);
     }
+    if (at < held) {
+      output += text.slice(at, held);
+      endsWithMask = false;
+    }
+    hidden = Math.max(0, at - held);
+    rest = text.slice(held);
+    return output;
   };
 
   return {

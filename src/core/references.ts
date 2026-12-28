@@ -1,3 +1,5 @@
+import { finderOf } from "./occurrences.ts";
+
 export const DEFAULT_PROJECT = "default";
 
 export const secretPath = (project: string, name: string) => `${project}/${name}`;
@@ -34,14 +36,27 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
       secrets.get(secretPath(project ?? DEFAULT_PROJECT, name)) ?? reference,
   );
 
-/** A function that replaces every occurrence of the given values, longest first. */
+/** Shorter values appear in ordinary text, so replacing them would garble it. */
+export const SHORTEST_SECRET = 6;
+
+/** The value inside of a JSON string, without the quotes. */
+export const inJson = (value: string) => JSON.stringify(value).slice(1, -1);
+
+/**
+ * A function that replaces every part of a text that belongs to one of the values. Many servers
+ * answer with JSON in a text, so it also finds the values there.
+ */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const known = [...new Set(values)]
-    .filter((value) => value.length >= 6)
-    .toSorted((a, b) => b.length - a.length);
-  return (text: string) =>
-    known.reduce(
-      (result, value) => (result.includes(value) ? result.replaceAll(value, "[redacted]") : result),
-      text,
-    );
+  const find = finderOf(
+    values.flatMap((value) => (value.length >= SHORTEST_SECRET ? [value, inJson(value)] : [])),
+  );
+  return (text: string) => {
+    let at = 0;
+    let result = "";
+    for (const { start, end } of find(text).stretches) {
+      result += `${text.slice(at, start)}[redacted]`;
+      at = end;
+    }
+    return result + text.slice(at);
+  };
 };

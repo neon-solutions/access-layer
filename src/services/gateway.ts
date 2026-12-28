@@ -17,6 +17,7 @@ import {
   decide,
   describeConstraint,
   type GrantRule,
+  listedApproval,
   secretCapability,
   toolCapability,
 } from "../core/capability.ts";
@@ -151,14 +152,10 @@ export class Gateway extends Context.Service<
       rules: ReadonlyArray<GrantRule>,
       capability: string,
       only?: ReadonlyArray<string>,
-    ) => {
-      if (only !== undefined && !only.some((limit) => covers(limit, capability))) return null;
-      const matching = decide(
-        rules.map((rule) => ({ ...rule, constraints: null })),
-        capability,
-      );
-      return matching.allowed ? matching.grant.approval : null;
-    };
+    ) =>
+      only === undefined || only.some((limit) => covers(limit, capability))
+        ? listedApproval(rules, capability)
+        : null;
 
     const authorize: (
       input: CallOptions & {
