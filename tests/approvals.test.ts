@@ -111,6 +111,32 @@ describe("approvals", () => {
     expect(JSON.parse(resumed.text)).toMatchObject({ deleted: "Deleted a/b" });
   });
 
+  it("counts a program until its last call ends, also when it did not wait for the call", async () => {
+    const agent = await app.createAgent([
+      { capability: "tools.tracker.delete_repo", approval: "required" },
+    ]);
+    const client = mcpClient(app, agent.token);
+    const pending = async () => {
+      const list = await app.owner("GET", "/api/v1/approvals?status=pending");
+      return list.body.filter((entry: { agentId: string }) => entry.agentId === agent.id);
+    };
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        client.tool("execute", {
+          code: `tools.tracker.delete_repo({ repo: "left/${index}" }); return "early";`,
+        }),
+      ),
+    );
+    expect(answers.map(({ text }) => text)).toEqual(Array.from({ length: 8 }, () => "early"));
+    const next = () => client.tool("execute", { code: "return 1;" });
+    expect((await next()).text).toContain("Too many programs");
+    while ((await pending()).length < 8);
+    for (const { id } of await pending()) {
+      await app.owner("POST", `/api/v1/approvals/${id}`, { decision: "deny" });
+    }
+    await expect.poll(async () => (await next()).text, { timeout: 5000 }).toBe("1");
+  });
+
   it("allows one call per approval, or every call for a while", async () => {
     const agent = await app.createAgent([
       { capability: "tools.tracker.delete_repo", approval: "required" },

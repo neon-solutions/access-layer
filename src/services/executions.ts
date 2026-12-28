@@ -100,9 +100,17 @@ export class Executions extends Context.Service<
       const audit = yield* Audit;
       const gateway = yield* Gateway;
 
-      const running = new Set<{ readonly agent: AgentIdentity }>();
+      interface Slot {
+        readonly agent: AgentIdentity;
+        /** The calls that run. A program that does not wait for them ends before they do. */
+        readonly calls: Set<Promise<unknown>>;
+      }
+      const running = new Set<Slot>();
       /** Keeps one agent or organization from taking every thread and all of the memory. */
-      const withSlot = <A, E, R>(agent: AgentIdentity, program: Effect.Effect<A, E, R>) =>
+      const withSlot = <A, E, R>(
+        agent: AgentIdentity,
+        program: (slot: Slot) => Effect.Effect<A, E, R>,
+      ) =>
         Effect.acquireUseRelease(
           Effect.suspend(() => {
             const others = [...running].filter(
@@ -117,22 +125,27 @@ export class Executions extends Context.Service<
               const message = "Too many programs run at the moment. Try again in a few seconds.";
               return Effect.fail(new Unavailable({ message }));
             }
-            const slot = { agent };
+            const slot: Slot = { agent, calls: new Set() };
             running.add(slot);
             return Effect.succeed(slot);
           }),
-          () => program,
-          (slot) => Effect.sync(() => running.delete(slot)),
+          program,
+          // The agent gets its answer now, and the slot is free when the calls gave up their memory.
+          (slot) =>
+            Effect.sync(() => {
+              void Promise.allSettled(slot.calls).then(() => running.delete(slot));
+            }),
         );
 
       const perform = Effect.fn("executions.perform")(function* (input: {
-        readonly agent: AgentIdentity;
+        readonly slot: Slot;
         readonly executionId: string;
         readonly code: string;
         readonly seed: { readonly now: number; readonly random: number };
         readonly waitMs: number;
       }) {
-        const { agent, executionId } = input;
+        const { slot, executionId } = input;
+        const { agent } = slot;
         const context = `execution/${executionId}`;
         const rows = yield* sql<{ call_ref: string; outcome: string | null }>`
           select call_ref, outcome from al_execution_call where execution_id = ${executionId}`.pipe(
@@ -232,7 +245,11 @@ export class Executions extends Context.Service<
                 server: server.slug,
                 name: tool.name,
               })),
-              callTool: (call) => runCall(callTool(call), { signal }),
+              callTool: (call) => {
+                const outcome = runCall(callTool(call), { signal });
+                slot.calls.add(outcome);
+                return outcome.finally(() => slot.calls.delete(outcome));
+              },
               seed: input.seed,
               limits: {
                 timeoutMs: COMPUTE_MS,
@@ -273,67 +290,71 @@ export class Executions extends Context.Service<
       });
 
       return Executions.of({
-        run: Effect.fn("executions.run")(
-          function* ({ agent, code, waitMs }) {
-            const now = yield* Clock.currentTimeMillis;
-            const executionId = newId("exe");
-            const seed = { now, random: yield* Random.nextIntBetween(0, 0x7fffffff) };
-            const encrypted = yield* keyring.encrypt({
-              value: code,
-              context: `execution/${executionId}`,
-            });
-            yield* sql`insert into al_execution
+        run: Effect.fn("executions.run")(({ agent, code, waitMs }) =>
+          withSlot(
+            agent,
+            Effect.fnUntraced(function* (slot) {
+              const now = yield* Clock.currentTimeMillis;
+              const executionId = newId("exe");
+              const seed = { now, random: yield* Random.nextIntBetween(0, 0x7fffffff) };
+              const encrypted = yield* keyring.encrypt({
+                value: code,
+                context: `execution/${executionId}`,
+              });
+              yield* sql`insert into al_execution
             (id, org_id, agent_id, code, seed, status, running_until, created_at, expires_at)
             values (${executionId}, ${agent.organizationId}, ${agent.agentId}, ${encrypted},
               ${JSON.stringify(seed)}, 'running', ${new Date(now + LEASE_MS)}, ${new Date(now)},
               ${new Date(now + KEEP_HOURS * 60 * 60_000)})`.pipe(
-              orUnavailable("Saving the execution"),
-            );
-            yield* audit.record({
-              organizationId: agent.organizationId,
-              actor: agentActor(agent),
-              action: "code.execute",
-              target: executionId,
-              detail: { codeHash: yield* hash(code), characters: code.length },
-            });
-            return yield* perform({ agent, executionId, code, seed, waitMs });
-          },
-          (program, { agent }) => withSlot(agent, program),
+                orUnavailable("Saving the execution"),
+              );
+              yield* audit.record({
+                organizationId: agent.organizationId,
+                actor: agentActor(agent),
+                action: "code.execute",
+                target: executionId,
+                detail: { codeHash: yield* hash(code), characters: code.length },
+              });
+              return yield* perform({ slot, executionId, code, seed, waitMs });
+            }),
+          ),
         ),
-        resume: Effect.fn("executions.resume")(
-          function* ({ agent, executionId, waitMs }) {
-            const now = yield* Clock.currentTimeMillis;
-            const context = `execution/${executionId}`;
-            const [row] = yield* sql<ExecutionRow>`select * from al_execution
+        resume: Effect.fn("executions.resume")(({ agent, executionId, waitMs }) =>
+          withSlot(
+            agent,
+            Effect.fnUntraced(function* (slot) {
+              const now = yield* Clock.currentTimeMillis;
+              const context = `execution/${executionId}`;
+              const [row] = yield* sql<ExecutionRow>`select * from al_execution
             where id = ${executionId} and agent_id = ${agent.agentId}
               and expires_at > ${new Date(now)}`.pipe(orUnavailable("Reading the execution"));
-            if (!row) return yield* new NotFound({ message: "There is no such execution" });
-            if (row.outcome !== null) {
-              return yield* keyring
-                .decrypt({ value: row.outcome, context })
-                .pipe(
-                  Effect.flatMap(Schema.decodeUnknownEffect(StoredResult)),
-                  orUnavailable("Reading the execution"),
-                );
-            }
-            const claimed = yield* sql`update al_execution
+              if (!row) return yield* new NotFound({ message: "There is no such execution" });
+              if (row.outcome !== null) {
+                return yield* keyring
+                  .decrypt({ value: row.outcome, context })
+                  .pipe(
+                    Effect.flatMap(Schema.decodeUnknownEffect(StoredResult)),
+                    orUnavailable("Reading the execution"),
+                  );
+              }
+              const claimed = yield* sql`update al_execution
             set status = 'running', running_until = ${new Date(now + LEASE_MS)}
             where id = ${executionId} and (status = 'waiting'
               or (status = 'running' and running_until < ${new Date(now)})) returning id`.pipe(
-              orUnavailable("Resuming the execution"),
-            );
-            if (claimed.length === 0) {
-              return yield* new Conflict({ message: "This execution is still running" });
-            }
-            const code = yield* keyring
-              .decrypt({ value: row.code, context })
-              .pipe(orUnavailable("Reading the execution"));
-            const seed = yield* Schema.decodeEffect(Seed)(row.seed).pipe(
-              orUnavailable("Reading the execution"),
-            );
-            return yield* perform({ agent, executionId, code, seed, waitMs });
-          },
-          (program, { agent }) => withSlot(agent, program),
+                orUnavailable("Resuming the execution"),
+              );
+              if (claimed.length === 0) {
+                return yield* new Conflict({ message: "This execution is still running" });
+              }
+              const code = yield* keyring
+                .decrypt({ value: row.code, context })
+                .pipe(orUnavailable("Reading the execution"));
+              const seed = yield* Schema.decodeEffect(Seed)(row.seed).pipe(
+                orUnavailable("Reading the execution"),
+              );
+              return yield* perform({ slot, executionId, code, seed, waitMs });
+            }),
+          ),
         ),
       });
     });

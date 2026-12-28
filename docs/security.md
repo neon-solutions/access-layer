@@ -34,7 +34,7 @@ Some services do not name themselves in that answer. A hostile server can then s
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. At most 8 programs of an agent and 16 of an organization run at the same time on one server, and the next one gets an error. A program has at most 50 calls with 8 million characters of arguments open, and its other calls wait. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. At most 8 programs of an agent and 16 of an organization run at the same time on one server, and the next one gets an error. A program counts until its last call ended. A program has at most 50 calls with 8 million characters of arguments open, and its other calls wait. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
 
 ## Requests to MCP servers
 
