@@ -42,7 +42,7 @@ When a call needs an approval that nobody gives in time, the program is put asid
 
 A person reads the arguments of a call and answers it. An approval serves one call: this agent, this tool, these arguments, and this place in the program. It works for one hour, and only once, also when equal calls come at the same time. The order of the arguments does not matter.
 
-A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, only people of its organization see it, and it is gone when somebody removes the agent.
+A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, only people of its organization see it, and it expires when somebody removes the agent.
 
 A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
 

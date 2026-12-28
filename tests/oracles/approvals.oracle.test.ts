@@ -629,7 +629,7 @@ oracleProperty<AtOnce, { readonly go: number; readonly open: number }>({
 interface Waiting {
   /** The answer comes in the middle of this second. Null means never. */
   readonly answered: number | null;
-  /** With the agent, its requests are gone too. */
+  /** With the agent, its requests end too. */
   readonly decision: "approve" | "deny" | "remove the agent";
   readonly seconds: number;
 }
@@ -689,7 +689,8 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
       : { status: "pending", after: seconds },
   driver: ({ answered, decision, seconds }, observe) =>
     attemptAsync(observe, async () => {
-      const { organizationId, userId, run, query, createAgent, Approvals } = await services.get();
+      const { organizationId, userId, run, removeAgent, createAgent, Approvals } =
+        await services.get();
       const agents = [await createAgent()];
       const asked = inAgent({ organizationId, agents }, { agent: 0, tool: "x", args: 0, ref: "1" });
       const settle = TestClock.withLive(Effect.sleep("5 millis"));
@@ -713,9 +714,7 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
           for (; after < 7 && ended === undefined;) {
             yield* TestClock.adjust("500 millis");
             if (after === answered && decision === "remove the agent") {
-              yield* Effect.promise(() =>
-                query(`delete from al_approval where id = $1`, [approvalId]),
-              );
+              yield* Effect.promise(() => removeAgent(asked.agent.agentId));
             } else if (after === answered && decision !== "remove the agent") {
               yield* approvals.decide({
                 organizationId,

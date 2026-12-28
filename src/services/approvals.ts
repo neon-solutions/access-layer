@@ -219,9 +219,7 @@ export class Approvals extends Context.Service<
       wait: Effect.fn("approvals.wait")(function* ({ approvalId, milliseconds }) {
         const deadline = (yield* Clock.currentTimeMillis) + milliseconds;
         for (;;) {
-          // Without a row, somebody removed the agent.
-          const [found] = yield* readStatus(approvalId);
-          const status = found ? found.status : "expired";
+          const { status } = yield* Effect.flatMap(readStatus(approvalId), onlyRow);
           if (status !== "pending" || (yield* Clock.currentTimeMillis) >= deadline) return status;
           yield* Effect.sleep("1 second");
         }

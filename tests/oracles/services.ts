@@ -61,6 +61,9 @@ export const startServices = async () => {
         Layer.Success<typeof services> | ManagedRuntime.ManagedRuntime.Services<typeof runtime>
       >,
     ) => runtime.runPromise(program.pipe(Effect.provide(services, { local: true }))),
+    removeAgent: async (agentId: string) => {
+      await owner("DELETE", `/api/v1/agents/${agentId}`);
+    },
     createAgent: async (name = "Claude") => {
       const agent = await owner("POST", "/api/v1/agents", { name });
       return String(agent.body.id);
