@@ -145,7 +145,18 @@ const AgentClientLive = AgentClient.layerConfig({
 await Effect.runPromise(program.pipe(Effect.provide(AgentClientLive)));
 ```
 
-A call that needs approval fails with `ApprovalPending`, which has the `approvalUrl`. Set `waitSeconds` to wait for the answer instead. `onWaiting` runs once when the wait starts, so a program can show the link. `AgentClient.make(options)` returns a client without a layer, for programs that act as several agents.
+A call that needs approval fails with `ApprovalPending`, which has the `approvalUrl`. To wait for the answer instead, add `waitSeconds`. `onWaiting` runs once when the wait starts, so a program can show the link:
+
+```ts
+const AgentClientLive = AgentClient.layerConfig({
+  baseUrl: Config.String("ACCESS_LAYER_URL"),
+  token: Config.Redacted("ACCESS_LAYER_TOKEN"),
+  waitSeconds: Config.succeed(60),
+  onWaiting: Config.succeed((pending) => Effect.log(pending.approvalUrl)),
+}).pipe(Layer.provide(FetchHttpClient.layer));
+```
+
+`AgentClient.make(options)` returns a client without a layer, for programs that act as several agents.
 
 Both clients use the REST API, which `/api/v1/openapi.json` describes.
 
