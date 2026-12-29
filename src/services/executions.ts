@@ -316,8 +316,8 @@ export class Executions extends Context.Service<
         }
         const final =
           result.type === "completed"
-            ? { status: "completed" as const, result: result.value, logs: result.logs }
-            : { status: "failed" as const, error: result.error, logs: result.logs };
+            ? { status: result.type, result: result.value, logs: result.logs }
+            : { status: result.type, error: result.error, logs: result.logs };
         const encrypted = yield* keyring.encrypt({ value: JSON.stringify(final), context });
         yield* sql`update al_execution set status = 'done', running_until = null,
           outcome = ${encrypted} where id = ${executionId}`.pipe(

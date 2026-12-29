@@ -8,6 +8,7 @@ import { servicesLayer } from "../../src/app.ts";
 import { resolveOptions } from "../../src/index.ts";
 import type { AgentIdentity } from "../../src/services/agents.ts";
 import { Approvals } from "../../src/services/approvals.ts";
+import { Audit } from "../../src/services/audit.ts";
 import { Executions } from "../../src/services/executions.ts";
 import { Grants } from "../../src/services/grants.ts";
 import { BASE_URL, SECRET, startApp } from "../support/app.ts";
@@ -54,7 +55,11 @@ const startNotebook = async () => {
       protocols: [McpProtocol.v2026_07_28],
       registrations: McpServer.toolkit(toolkit).pipe(
         Layer.provide(
-          toolkit.toLayer({ note: take("note"), publish: take("publish"), other: take("other") }),
+          toolkit.toLayer({
+            note: take("note"),
+            publish: take("publish"),
+            other: take("other"),
+          }),
         ),
       ),
     }).pipe(Layer.provide(HttpServer.layerServices)),
@@ -84,7 +89,10 @@ const startNotebook = async () => {
 export const startPrograms = async () => {
   const database = await emptyDatabase();
   const notebook = await startNotebook();
-  const { app, owner } = await startApp({ storage: database.storage, baseUrl: BASE_URL });
+  const { app, owner } = await startApp({
+    storage: database.storage,
+    baseUrl: BASE_URL,
+  });
   const [person] = await database.query(`select u.id as user_id, o.id as organization_id
     from "user" u cross join organization o`);
   await owner("POST", "/api/v1/servers", {
@@ -103,7 +111,9 @@ export const startPrograms = async () => {
   const quickJs = quickJsRuntime();
   return {
     ...database,
+    baseUrl: BASE_URL,
     Approvals,
+    Audit,
     Executions,
     Grants,
     notebook,
@@ -120,7 +130,10 @@ export const startPrograms = async () => {
       code: CodeRuntime = quickJs,
     ) => runtime.runPromise(program.pipe(Effect.provide(Executions.layer(code), { local: true }))),
     createAgent: async (
-      grants: ReadonlyArray<{ readonly capability: string; readonly approval?: string }>,
+      grants: ReadonlyArray<{
+        readonly capability: string;
+        readonly approval?: string;
+      }>,
     ): Promise<AgentIdentity> => {
       const agent = await owner("POST", "/api/v1/agents", { name: "Claude" });
       const agentId = String(agent.body.id);

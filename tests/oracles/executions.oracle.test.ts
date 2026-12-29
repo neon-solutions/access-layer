@@ -28,6 +28,8 @@ The laws:
 The server numbers the calls that it gets. A program that sends the numbers it has seen so far
 shows its path, so the check compares only what the server got with what the program returned.
 */
+import { createHash } from "node:crypto";
+
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import { Effect, Fiber, Predicate, Result } from "effect";
 import { TestClock } from "effect/testing";
@@ -37,12 +39,22 @@ import { afterAll } from "vitest";
 import type { CodeRuntime } from "../../src/adapters/contracts.ts";
 import type { Unavailable } from "../../src/api/errors.ts";
 import type { ExecutionResult } from "../../src/services/executions.ts";
-import { BASE_URL } from "../support/app.ts";
-import { sharedPrograms } from "./shared.ts";
+import type { TestPrograms } from "./programs.ts";
 import { attemptAsync, byCheckpoint } from "./support.ts";
 
-const programs = sharedPrograms();
-afterAll(programs.close);
+// Load dependencies once. The driver observes a failed import just like a failed startup.
+const programs = await import("./programs.ts").then(
+  ({ startPrograms }) => ({ startPrograms }),
+  (error: unknown) => ({ error }),
+);
+let startedPrograms: TestPrograms | undefined;
+const getPrograms = async () => {
+  if ("error" in programs) throw programs.error;
+  return (startedPrograms ??= await programs.startPrograms());
+};
+afterAll(async () => {
+  await startedPrograms?.close();
+});
 
 /** `publish` needs approval. */
 type Tool = "note" | "publish";
@@ -69,6 +81,8 @@ interface Plan {
   readonly refuse: ReadonlyArray<boolean>;
   /** The agent gets another tool while the program waits. */
   readonly newTool: boolean;
+  /** A pending approval can keep a call open for a second before it suspends. */
+  readonly waitMs: 0 | 1000;
 }
 
 const tool = fc.constantFrom<Tool>("note", "note", "publish");
@@ -93,8 +107,12 @@ const plan: fc.Arbitrary<Plan> = fc.record({
     { minLength: 1, maxLength: 4 },
   ),
   answers: fc.constantFrom("all" as const, "one" as const),
-  refuse: fc.array(fc.constantFrom(false, false, true), { minLength: 0, maxLength: 3 }),
+  refuse: fc.array(fc.constantFrom(false, false, true), {
+    minLength: 0,
+    maxLength: 3,
+  }),
   newTool: fc.boolean(),
+  waitMs: fc.constantFrom<0 | 1000>(0, 0, 1000),
 });
 
 const codeOf = ({ branches }: Plan, run: string) => `
@@ -125,8 +143,14 @@ const callsOf = (branches: ReadonlyArray<Branch>) =>
     ...(branch.next ? [branch.next] : []),
   ]);
 
-const note: Branch = { tool: "note", text: "a", ms: 0, tooMuch: false, next: null };
-const calm = { answers: "all", refuse: [], newTool: false } as const;
+const note: Branch = {
+  tool: "note",
+  text: "a",
+  ms: 0,
+  tooMuch: false,
+  next: null,
+};
+const calm = { waitMs: 0, answers: "all", refuse: [], newTool: false } as const;
 
 interface Expected {
   readonly calls: number;
@@ -155,7 +179,20 @@ oracleProperty<Plan, Expected>({
     arbitrary: plan,
     runs: 15,
     fixedSeeds: [1],
+    fixed: [
+      {
+        name: "the run and the continuation both wait for an answer",
+        history: {
+          ...calm,
+          waitMs: 1000,
+          answers: "one",
+          branches: [{ ...note, tool: "publish", next: "publish" }],
+        },
+        enters: ["resumed twice", "waits for approval"],
+      },
+    ],
     states: [
+      "waits for approval",
       "no approval",
       "resumed",
       "resumed twice",
@@ -170,6 +207,17 @@ oracleProperty<Plan, Expected>({
     ],
     // The gap check judges the schemas of the module with the first history only.
     constructed: [
+      {
+        name: "a refusal after waiting on both runs",
+        enters: ["waits for approval", "refused", "resumed twice"],
+        build: () => ({
+          ...calm,
+          waitMs: 1000,
+          answers: "one",
+          refuse: [false, true],
+          branches: [{ ...note, tool: "publish", next: "publish" }],
+        }),
+      },
       {
         name: "two approvals one after the other",
         enters: ["resumed twice", "refused", "wrong arguments"],
@@ -257,7 +305,7 @@ oracleProperty<Plan, Expected>({
       },
     ],
   },
-  reached: ({ branches, answers, refuse, newTool }) => {
+  reached: ({ branches, answers, refuse, newTool, waitMs }) => {
     const publishes = callsOf(branches).filter((each) => each === "publish").length;
     const rounds = answers === "one" ? publishes : Number(publishes > 0);
     const equal = branches.filter(
@@ -270,6 +318,7 @@ oracleProperty<Plan, Expected>({
         ),
     );
     const states: ReadonlyArray<readonly [string, boolean]> = [
+      ["waits for approval", publishes > 0 && waitMs === 1000],
       ["no approval", publishes === 0],
       ["resumed", rounds > 0],
       ["resumed twice", rounds > 1],
@@ -316,7 +365,7 @@ oracleProperty<Plan, Expected>({
   },
   driver: (history, observe) =>
     attemptAsync(observe, async () => {
-      const all = await programs.get();
+      const all = await getPrograms();
       const { run, createAgent, organizationId, userId, notebook, Approvals, Executions, Grants } =
         all;
       const agent = await createAgent([
@@ -325,7 +374,11 @@ oracleProperty<Plan, Expected>({
       ]);
       /** What each run of the program got. The index says for which call, and the position when. */
       const runs: Array<
-        Array<{ readonly position: number; readonly index: number; readonly answer: string }>
+        Array<{
+          readonly position: number;
+          readonly index: number;
+          readonly answer: string;
+        }>
       > = [];
       const inputs: Array<Array<string>> = [];
       const recorded: CodeRuntime = {
@@ -357,7 +410,36 @@ oracleProperty<Plan, Expected>({
           const grants = yield* Grants;
           const code = codeOf(history, agent.agentId);
           const refuse = [...history.refuse];
-          let result: ExecutionResult = yield* executions.run({ agent, code, waitMs: 0 });
+          const waitMs = history.waitMs;
+          const waits: Array<number> = [];
+          const runUntilAnswer = <E>(action: Effect.Effect<ExecutionResult, E>) =>
+            waitMs === 0
+              ? action
+              : TestClock.testClockWith((clock) =>
+                  Effect.gen(function* () {
+                    const start = clock.stateUnsafe().timestamp;
+                    const fiber = yield* Effect.forkChild(action);
+                    while (fiber.pollUnsafe() === undefined) {
+                      const { timestamp, sleeps } = clock.stateUnsafe();
+                      if (
+                        sleeps.some(
+                          ([deadline]) => deadline <= timestamp + waitMs && deadline > timestamp,
+                        )
+                      ) {
+                        yield* clock.adjust(waitMs);
+                      } else {
+                        yield* clock.withLive(Effect.sleep("2 millis"));
+                      }
+                    }
+                    const answer = yield* Fiber.join(fiber);
+                    if (answer.status === "awaiting_approval")
+                      waits.push(clock.stateUnsafe().timestamp - start);
+                    return answer;
+                  }),
+                );
+          let result: ExecutionResult = yield* runUntilAnswer(
+            executions.run({ agent, code, waitMs }),
+          );
           let executionId = "";
           let named = true;
           const requests = new Set<string>();
@@ -368,7 +450,10 @@ oracleProperty<Plan, Expected>({
             named &&= executionId === "" || executionId === result.executionId;
             executionId = result.executionId;
             // Requests of the same moment have no order, and the person needs one.
-            const open = (yield* approvals.list({ organizationId, pending: true }))
+            const open = (yield* approvals.list({
+              organizationId,
+              pending: true,
+            }))
               .filter(({ agentId }) => agentId === agent.agentId)
               .toSorted((one, two) =>
                 JSON.stringify(one.arguments) < JSON.stringify(two.arguments) ? -1 : 1,
@@ -376,7 +461,7 @@ oracleProperty<Plan, Expected>({
             const asked = result.approvals.map(({ url, capability }) => {
               const id = String(url.split("/").at(-1));
               named &&=
-                capability === "tools.notebook.publish" && url === `${BASE_URL}/approvals/${id}`;
+                capability === "tools.notebook.publish" && url === `${all.baseUrl}/approvals/${id}`;
               return id;
             });
             for (const id of asked) requests.add(id);
@@ -410,7 +495,7 @@ oracleProperty<Plan, Expected>({
                 actor,
               });
             }
-            result = yield* executions.resume({ agent, executionId, waitMs: 0 });
+            result = yield* runUntilAnswer(executions.resume({ agent, executionId, waitMs }));
           }
           // Which call arrives first depends on the speed of the computer, so these are relations.
           const answers: ReadonlyArray<unknown> =
@@ -419,6 +504,28 @@ oracleProperty<Plan, Expected>({
           const count = (text: string) => answers.filter((answer) => answer === text).length;
           observe("status", { ...result, result: null });
           observe("approvals", named);
+          observe(
+            "waits",
+            waits.every((elapsed) => elapsed >= waitMs),
+          );
+          const audit = yield* all.Audit;
+          const entries = yield* audit.list({
+            organizationId,
+            actorId: agent.agentId,
+            action: "code.execute",
+            limit: 2,
+          });
+          const digest = createHash("sha256").update(code).digest("base64url");
+          observe(
+            "program",
+            entries.map(
+              ({ target, detail }) =>
+                (executionId === "" || target === executionId) &&
+                Predicate.isReadonlyObject(detail) &&
+                detail["characters"] === code.length &&
+                detail["codeHash"] === digest,
+            ),
+          );
           observe("requests", requests.size);
           observe("arrivals", arrivals.length);
           observe(
@@ -455,7 +562,11 @@ oracleProperty<Plan, Expected>({
             }),
           );
           if (executionId !== "") {
-            const again = yield* executions.resume({ agent, executionId, waitMs: 0 });
+            const again = yield* executions.resume({
+              agent,
+              executionId,
+              waitMs: 0,
+            });
             observe("again", JSON.stringify(again) === JSON.stringify(result));
           }
           const orders = runs.map((got) =>
@@ -480,7 +591,7 @@ oracleProperty<Plan, Expected>({
               ),
             ) === JSON.stringify(last.map(({ answer }) => answer)),
           );
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
         recorded,
       );
     }),
@@ -494,6 +605,8 @@ oracleProperty<Plan, Expected>({
         result: null,
         logs: ["done"],
       }) ??
+      differs("program", "once", seen.get("program"), [true]) ??
+      differs("waits", "answers", seen.get("waits"), true) ??
       differs("arrivals", "once", seen.get("arrivals"), arrived) ??
       differs("sent or refused", "once", seen.get("sent or refused"), sentOrRefused) ??
       differs("replayed arguments", "same path", seen.get("replayed arguments"), true) ??
@@ -519,6 +632,13 @@ oracleProperty<Plan, Expected>({
     );
   },
   calibrations: [
+    {
+      name: "approval returns before waiting",
+      law: "answers",
+      history: { constructed: "a refusal after waiting on both runs" },
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "waits" ? { ...entry, value: false } : entry)),
+    },
     {
       name: "a resumed program changes its random argument",
       law: "same path",
@@ -574,6 +694,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     }),
     runs: 8,
     fixedSeeds: [1],
+    fixed: [
+      {
+        name: "a lost reply before a saved one followed by a publish",
+        history: { quick: 2, slow: 1, unsaved: 1, later: ["publish"] },
+        enters: ["unsaved before saved", "starts a third time"],
+      },
+    ],
     states: [
       "finished calls before",
       "several lost",
@@ -585,7 +712,12 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       {
         name: "the server stops before either reply",
         enters: ["no saved answer", "several lost"],
-        build: () => ({ quick: 0, slow: 2, unsaved: 0, later: ["publish", "publish"] }),
+        build: () => ({
+          quick: 0,
+          slow: 2,
+          unsaved: 0,
+          later: ["publish", "publish"],
+        }),
       },
       {
         name: "the server stops during the second call",
@@ -627,7 +759,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
   driver: ({ quick, slow, unsaved, later }, observe) =>
     attemptAsync(observe, async () => {
       const { run, query, createAgent, organizationId, userId, notebook, Approvals, Executions } =
-        await programs.get();
+        await getPrograms();
       const agent = await createAgent([
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
@@ -652,25 +784,36 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         Effect.gen(function* () {
           const executions = yield* Executions;
           const approvals = yield* Approvals;
-          const release = notebook.holdDelayed(agent.agentId);
-          try {
-            const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
-            while (
-              arrivals().length < together.length ||
-              (yield* Effect.promise(() => answered(""))).length < quick
-            ) {
-              if (fiber.pollUnsafe() !== undefined)
-                return observe("early", yield* Fiber.join(fiber));
-              yield* Effect.sleep("2 millis");
-            }
-            yield* Fiber.interrupt(fiber);
-          } finally {
-            release();
-          }
+          const finished = yield* Effect.acquireUseRelease(
+            Effect.sync(() => notebook.holdDelayed(agent.agentId)),
+            () =>
+              Effect.gen(function* () {
+                const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
+                while (
+                  arrivals().length < together.length ||
+                  (yield* Effect.promise(() => answered(""))).length < quick
+                ) {
+                  if (fiber.pollUnsafe() !== undefined) return yield* Fiber.join(fiber);
+                  yield* Effect.sleep("2 millis");
+                }
+                yield* Fiber.interrupt(fiber);
+                return undefined;
+              }),
+            (release) => Effect.sync(release),
+          );
+          if (finished !== undefined) return observe("early", finished);
           const [stopped] = yield* Effect.promise(() =>
             query(`select id from al_execution where agent_id = $1`, [agent.agentId]),
           );
           const executionId = String(stopped.id);
+          // The first program can still be running just before its five-minute deadline.
+          yield* Effect.promise(() =>
+            query(
+              `update al_execution set running_until = running_until - interval '299 seconds'
+             where id = $1`,
+              [executionId],
+            ),
+          );
           const early = yield* Effect.result(executions.resume({ agent, executionId, waitMs: 0 }));
           // Another server could still be working on it, until its time is over.
           observe("early", Result.isFailure(early) ? early.failure._tag : "resumed");
@@ -686,15 +829,22 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
               );
             }
             await query(
-              `update al_execution set running_until = running_until - interval '6 minutes'
+              `update al_execution set running_until = running_until - interval '61 seconds'
                where id = $1`,
               [executionId],
             );
           });
-          let result = yield* executions.resume({ agent, executionId, waitMs: 0 });
+          let result = yield* executions.resume({
+            agent,
+            executionId,
+            waitMs: 0,
+          });
           let waits = 0;
           for (; result.status === "awaiting_approval" && waits < 10; waits += 1) {
-            const open = yield* approvals.list({ organizationId, pending: true });
+            const open = yield* approvals.list({
+              organizationId,
+              pending: true,
+            });
             for (const { id, agentId } of open) {
               if (agentId !== agent.agentId) continue;
               yield* approvals.decide({
@@ -706,7 +856,11 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
                 actor: { type: "user", id: userId, name: "Ada" },
               });
             }
-            result = yield* executions.resume({ agent, executionId, waitMs: 0 });
+            result = yield* executions.resume({
+              agent,
+              executionId,
+              waitMs: 0,
+            });
           }
           observe("waits", waits);
           const answers: ReadonlyArray<unknown> =
@@ -803,32 +957,64 @@ oracleProperty<Resumed, string>({
     }),
     runs: 6,
     fixedSeeds: [1],
+    fixed: [
+      {
+        name: "a stored failure on a second resume",
+        history: { by: "its agent", hours: 23, damaged: false, ends: "throws" },
+        enters: ["in time", "throws"],
+      },
+    ],
     states: ["another agent", "in time", "too late", "damaged", "throws"],
     constructed: [
       {
         name: "another agent resumes it",
         enters: ["another agent"],
-        build: () => ({ by: "another agent", hours: 0, damaged: false, ends: "returns" }),
+        build: () => ({
+          by: "another agent",
+          hours: 0,
+          damaged: false,
+          ends: "returns",
+        }),
       },
       {
         name: "its agent resumes it after 23 hours",
         enters: ["in time"],
-        build: () => ({ by: "its agent", hours: 23, damaged: false, ends: "returns" }),
+        build: () => ({
+          by: "its agent",
+          hours: 23,
+          damaged: false,
+          ends: "returns",
+        }),
       },
       {
         name: "the program throws after the approval",
         enters: ["throws"],
-        build: () => ({ by: "its agent", hours: 0, damaged: false, ends: "throws" }),
+        build: () => ({
+          by: "its agent",
+          hours: 0,
+          damaged: false,
+          ends: "throws",
+        }),
       },
       {
         name: "its agent resumes it after 25 hours",
         enters: ["too late"],
-        build: () => ({ by: "its agent", hours: 25, damaged: false, ends: "returns" }),
+        build: () => ({
+          by: "its agent",
+          hours: 25,
+          damaged: false,
+          ends: "returns",
+        }),
       },
       {
         name: "the answer of the first call is damaged",
         enters: ["damaged"],
-        build: () => ({ by: "its agent", hours: 0, damaged: true, ends: "returns" }),
+        build: () => ({
+          by: "its agent",
+          hours: 0,
+          damaged: true,
+          ends: "returns",
+        }),
       },
     ],
   },
@@ -848,7 +1034,7 @@ oracleProperty<Resumed, string>({
   driver: ({ by, hours, damaged, ends }, observe) =>
     attemptAsync(observe, async () => {
       const { run, query, createAgent, organizationId, userId, notebook, Approvals, Executions } =
-        await programs.get();
+        await getPrograms();
       const grants = [
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
@@ -1007,8 +1193,29 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
     ),
     runs: 15,
     fixedSeeds: [1],
+    fixed: [
+      {
+        name: "a released slot followed by the organization and server limits",
+        history: [
+          start(0, 0, 9),
+          { do: "end", programs: 1 },
+          start(0, 0, 1),
+          start(0, 1, 8),
+          start(0, 2, 1),
+          start(1, 0, 8),
+          start(1, 1, 8),
+          start(2, 0, 1),
+        ],
+        enters: ["agent is full", "organization is full", "server is full", "room again"],
+      },
+    ],
     states: ["agent is full", "organization is full", "server is full", "room again"],
     constructed: [
+      {
+        name: "the same agent reuses a released slot",
+        enters: ["agent is full", "room again"],
+        build: () => [start(0, 0, 8), start(0, 0, 1), { do: "end", programs: 1 }, start(0, 0, 1)],
+      },
       {
         name: "nine programs of one agent",
         enters: ["agent is full"],
@@ -1058,7 +1265,7 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
   model: placesOf,
   driver: (moves, observe) =>
     attemptAsync(observe, async () => {
-      const { run, Executions } = await programs.get();
+      const { run, Executions } = await getPrograms();
       const started: Array<string> = [];
       const ends: Array<() => void> = [];
       const waiting: CodeRuntime = {
@@ -1104,6 +1311,7 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
             counts.push(count);
           }
           for (const end of ends) end();
+          yield* Effect.forEach(fibers, Fiber.join, { discard: true });
           return counts;
         }),
         waiting,
@@ -1155,6 +1363,13 @@ oracleProperty<Timed, ReadonlyArray<string>>({
     }),
     runs: 4,
     fixedSeeds: [1],
+    fixed: [
+      {
+        name: "the runtime fails after the deadline",
+        history: { seconds: 301, runtime: "fails" },
+        enters: ["too long"],
+      },
+    ],
     states: ["in time", "too long", "the runtime fails"],
     constructed: [
       {
@@ -1189,11 +1404,12 @@ oracleProperty<Timed, ReadonlyArray<string>>({
   },
   driver: ({ seconds, runtime }, observe) =>
     attemptAsync(observe, async () => {
-      const { run, Executions } = await programs.get();
+      const { run, Executions } = await getPrograms();
       const clock = { end: () => {}, started: false, stopped: false };
       const slow: CodeRuntime = {
-        run: ({ signal }) =>
+        run: ({ signal, limits }) =>
           new Promise((resolve, reject) => {
+            observe("compute limit", limits.timeoutMs);
             clock.started = true;
             clock.end = () =>
               runtime === "works"
@@ -1217,7 +1433,7 @@ oracleProperty<Timed, ReadonlyArray<string>>({
             executions.run({ agent, code: "return 1", waitMs: 0 }),
           );
           const settle = TestClock.withLive(Effect.sleep("2 millis"));
-          while (!clock.started) yield* settle;
+          while (!clock.started && fiber.pollUnsafe() === undefined) yield* settle;
           yield* settle;
           yield* TestClock.adjust(`${seconds} seconds`);
           clock.end();
@@ -1231,6 +1447,11 @@ oracleProperty<Timed, ReadonlyArray<string>>({
         return success.status === "failed" ? `failed: ${success.error}` : success.status;
       };
       observe("result", textOf());
+      if (Result.isSuccess(result))
+        observe(
+          "logs",
+          result.success.status === "awaiting_approval" ? undefined : result.success.logs,
+        );
       observe("stopped", clock.stopped);
     }),
   check: (_, observations, expected) => {
@@ -1238,20 +1459,37 @@ oracleProperty<Timed, ReadonlyArray<string>>({
     const result = String(seen.get("result"));
     return (
       differs("error", "time", seen.get("error"), undefined) ??
+      differs("compute limit", "time", seen.get("compute limit"), 10_000) ??
       differs("result", "time", expected.includes(result) ? expected : [result], expected) ??
+      differs(
+        "logs",
+        "time",
+        seen.get("logs"),
+        result === TOO_SLOW || result === "completed" ? [] : undefined,
+      ) ??
       differs("stopped", "time", seen.get("stopped"), result === TOO_SLOW) ??
       pass
     );
   },
   calibrations: [
     {
+      name: "the timeout loses its log list",
+      law: "time",
+      history: { constructed: "one second more" },
+      corrupt: (trace) => trace.filter((entry) => entry.checkpoint !== "logs"),
+    },
+    {
       name: "the program goes on",
       law: "time",
       history: { constructed: "one second more" },
-      corrupt: () => [
-        { checkpoint: "result", value: "completed" },
-        { checkpoint: "stopped", value: false },
-      ],
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "result"
+            ? { ...entry, value: "completed" }
+            : entry.checkpoint === "stopped"
+              ? { ...entry, value: false }
+              : entry,
+        ),
     },
   ],
 });
