@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { callApi } from "@/lib/api.ts";
+import { limitsText } from "@/lib/format.ts";
 import { agentQuery, meQuery, projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -65,7 +66,7 @@ const GrantRow = ({
         </div>
         {grant.constraints ? (
           <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
-            {JSON.stringify(grant.constraints)}
+            {limitsText(grant.constraints)}
           </p>
         ) : null}
         {grant.reason ? <p className="text-muted-foreground">{grant.reason}</p> : null}

@@ -1,8 +1,9 @@
 import { Effect } from "effect";
-import { generateKeyPair, SignJWT } from "jose";
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { agentStatus, registerAgent, signRequest } from "../src/cli/agent-key.ts";
+import { limitsText } from "../web/src/lib/format.ts";
 import { agentClient, startApp, type TestApp } from "./support/app.ts";
 import { listen } from "./support/downstream.ts";
 
@@ -121,6 +122,45 @@ describe("an agent with its own key", () => {
     ]) {
       expect([path, (await post(path, {})).status]).toEqual([path, 404]);
     }
+  });
+
+  it("can ask for limits when it registers, and the person sees which argument they are for", async () => {
+    const keys = await Promise.all([generateKeyPair("EdDSA"), generateKeyPair("EdDSA")]);
+    const [host, agent] = await Promise.all(
+      keys.map(async ({ publicKey }) => {
+        const { kty = "", crv = "", x = "" } = await exportJWK(publicKey);
+        return { kty, crv, x, kid: await calculateJwkThumbprint({ kty, crv, x }) };
+      }),
+    );
+    const token = await new SignJWT({ host_public_key: host, agent_public_key: agent })
+      .setProtectedHeader({ alg: "EdDSA", typ: "host+jwt" })
+      .setIssuer(host?.kid ?? "")
+      .setAudience(`${server.url}/api/auth`)
+      .setJti(crypto.randomUUID())
+      .setIssuedAt()
+      .setExpirationTime("60s")
+      .sign(keys[0].privateKey);
+    // The second letter is Cyrillic, so the limit is for another argument than `repo`.
+    const constraints = { "r\u0435po": "acme/web" };
+    const answer = await app.fetch(
+      new Request(`${server.url}/api/auth/agent/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          name: "Look-alike",
+          mode: "delegated",
+          capabilities: [{ name: "tools.tracker.delete_repo", constraints }],
+        }),
+      }),
+    );
+    expect(answer.status).toBe(200);
+    const { agent_id: id, approval } = await answer.json();
+    const decision = { code: approval.user_code, decision: "approve" };
+    expect((await app.owner("POST", `/api/v1/claims/${id}`, decision)).status).toBe(204);
+    const { body: requests } = await app.owner("GET", "/api/v1/requests");
+    const request = requests.find(({ agentId }: { agentId: string }) => agentId === id);
+    expect(request.constraints).toEqual(constraints);
+    expect(limitsText(request.constraints)).toBe(String.raw`{"r\u0435po":"acme/web"}`);
   });
 
   it("stays out when the person says no", async () => {

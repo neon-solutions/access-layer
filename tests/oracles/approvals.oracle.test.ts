@@ -829,7 +829,6 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
         await services.get();
       const agents = [await createAgent()];
       const asked = inAgent({ organizationId, agents }, { agent: 0, tool: "x", args: 0, ref: "1" });
-      const settle = TestClock.withLive(Effect.sleep("20 millis"));
       const result = await run(
         Effect.gen(function* () {
           const approvals = yield* Approvals;
@@ -846,7 +845,19 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
               ),
             ),
           );
-          yield* settle;
+          // The call reads the database in real time. The clock may go on when it sleeps again.
+          const untilItSleeps = Effect.gen(function* () {
+            const sleeps = TestClock.testClockWith((clock) =>
+              Effect.sync(() => {
+                const { timestamp, sleeps: entries } = clock.stateUnsafe();
+                return entries.some(([end]) => end <= timestamp + 1000);
+              }),
+            );
+            while (fiber.pollUnsafe() === undefined && !(yield* sleeps)) {
+              yield* TestClock.withLive(Effect.sleep("1 millis"));
+            }
+          });
+          yield* untilItSleeps;
           while (after < 7 && fiber.pollUnsafe() === undefined) {
             yield* TestClock.adjust("500 millis");
             if (after === answered && decision === "remove the agent") {
@@ -863,7 +874,7 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
             }
             after += 1;
             yield* TestClock.adjust("500 millis");
-            yield* settle;
+            yield* untilItSleeps;
           }
           return { status: yield* Fiber.join(fiber), after: ended };
         }),

@@ -42,3 +42,29 @@ export const formatMinutes = (minutes: number) => {
   if (minutes % 60 === 0) return plural(minutes / 60, "hour");
   return plural(minutes, "minute");
 };
+
+const withEscapes = (json: string, characters: RegExp) =>
+  json.replace(characters, (character) =>
+    Array.from(
+      { length: character.length },
+      (_, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`,
+    ).join(""),
+  );
+
+const NOT_ASCII = /[^ -~]/gu;
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu;
+
+/**
+ * The limits of a grant as JSON in ASCII. An agent can ask for a limit on `repo` that is written
+ * with a Cyrillic letter. It looks like a limit and holds for no argument of the tool.
+ */
+export const limitsText = (limits: object) => withEscapes(JSON.stringify(limits), NOT_ASCII);
+
+/**
+ * The arguments of a call as JSON. Their names are in ASCII for the same reason. The values can be
+ * text in any language, so only invisible characters are escaped there.
+ */
+export const argumentsText = (args: unknown) =>
+  JSON.stringify(args, null, 2).replace(/"(?:[^"\\]+|\\.)*"(:?)/gu, (string, colon: string) =>
+    withEscapes(string, colon === "" ? INVISIBLE : NOT_ASCII),
+  );
