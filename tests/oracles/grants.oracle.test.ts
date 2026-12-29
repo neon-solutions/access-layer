@@ -895,6 +895,8 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
 
 const CHANGES = ["give api", "give web", "approve", "ask", "ask for something else"] as const;
 type Overlapping = (typeof CHANGES)[number];
+const REASONS = { ask: "Deploy", "ask for something else": "Fix the build" } as const;
+const FIRST_REQUEST = `first: ${REASONS.ask}`;
 interface AtOnce {
   /** The second one starts before the first one is saved. */
   readonly changes: readonly [Overlapping, Overlapping];
@@ -903,7 +905,8 @@ interface Result {
   readonly answers: ReadonlyArray<"saved" | "NotFound">;
   /** The limits of the grants that count. */
   readonly counts: ReadonlyArray<string>;
-  readonly open: number;
+  /** The requests that a person can answer: whether it is the one from the start, and its reason. */
+  readonly open: ReadonlyArray<string>;
 }
 
 oracleProperty<AtOnce, Result>({
@@ -928,8 +931,16 @@ oracleProperty<AtOnce, Result>({
       "two requests",
       "two answers",
       "another request and an answer",
+      "two different requests",
     ],
     constructed: [
+      ...(["ask", "ask for something else"] as const).map((last) => ({
+        name: `two different requests, and the last one is to ${last}`,
+        enters: ["two different requests"],
+        build: (): AtOnce => ({
+          changes: last === "ask" ? ["ask for something else", last] : ["ask", last],
+        }),
+      })),
       {
         name: "two people give access",
         enters: ["two grants"],
@@ -966,6 +977,7 @@ oracleProperty<AtOnce, Result>({
     const gives = [first, second].filter((each) => each.startsWith("give")).length;
     if (gives === 2) return ["two grants"];
     if (first === second) return [first === "approve" ? "two answers" : "two requests"];
+    if (first.startsWith("ask") && second.startsWith("ask")) return ["two different requests"];
     if (first === "ask for something else" && second === "approve") {
       return ["another request and an answer"];
     }
@@ -973,18 +985,17 @@ oracleProperty<AtOnce, Result>({
   },
   // A request is open at the start, except when the agent asks twice.
   model: ({ changes }) => {
-    let open = changes.every((each) => each === "ask") ? 0 : 1;
-    let isFirst = true;
+    let open = changes.every((each) => each === "ask") ? [] : [FIRST_REQUEST];
     let counts: ReadonlyArray<string> = [];
     const answers = changes.map((each) => {
       if (each === "ask" || each === "ask for something else") {
         // The same request stays open. Everything else is a new one.
-        isFirst = isFirst && open === 1 && each === "ask";
-        open = 1;
+        const reason = REASONS[each];
+        if (!open[0]?.endsWith(reason)) open = [`new: ${reason}`];
         return "saved";
       }
-      if (each === "approve" && !(open === 1 && isFirst)) return "NotFound";
-      open = 0;
+      if (each === "approve" && open[0] !== FIRST_REQUEST) return "NotFound";
+      open = [];
       counts = [each === "approve" ? "everything" : each.slice("give ".length)];
       return "saved";
     });
@@ -1008,15 +1019,14 @@ oracleProperty<AtOnce, Result>({
       });
       const requestId = changes.every((each) => each === "ask")
         ? ""
-        : String((await run(askFor("Deploy")))[0]?.id);
+        : String((await run(askFor(REASONS.ask)))[0]?.id);
       const make = (change: Overlapping) =>
         Effect.gen(function* () {
           const grants = yield* Grants;
           switch (change) {
             case "ask":
-              return yield* askFor("Deploy");
             case "ask for something else":
-              return yield* askFor("Fix the build");
+              return yield* askFor(REASONS[change]);
             case "approve":
               return yield* grants.decide({
                 organizationId,
@@ -1060,7 +1070,12 @@ oracleProperty<AtOnce, Result>({
             active.map(({ constraints }) => constraints?.["repo"] ?? "everything"),
           );
           const open = yield* grants.requests({ organizationId });
-          observe("open", open.filter((each) => each.agentId === agentId).length);
+          observe(
+            "open",
+            open
+              .filter((each) => each.agentId === agentId)
+              .map(({ id, reason }) => `${id === requestId ? "first" : "new"}: ${reason}`),
+          );
         }),
       );
     }),

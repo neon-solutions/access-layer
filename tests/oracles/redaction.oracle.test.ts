@@ -70,7 +70,12 @@ const withoutSecrets = (text: string, values: ReadonlyArray<string>) => {
 
 // `a` and `b` overlap. The others have a meaning in JSON or in a regular expression.
 const letters = fc.constantFrom("a", "a", "b", "b", "$", '"', "\n", ".");
-const secret = fc.string({ unit: letters, minLength: 1, maxLength: 9 });
+const secret = fc.oneof(
+  { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
+  { weight: 1, arbitrary: fc.string({ unit: letters, minLength: 16, maxLength: 20 }) },
+);
+/** The end of every secret. */
+const END = 20;
 const LONG_START = `https://hooks.example.com/${"-".repeat(50)}/`;
 interface Text {
   /** What all secrets start with, like the URLs of one server. It is longer than the lookup. */
@@ -91,7 +96,7 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
     fc.record({
       secret: fc.nat({ max: 3 }),
       from: fc.constantFrom(0, 0, 0, 1, 3),
-      to: fc.constantFrom(9, 9, 9, 5, 2),
+      to: fc.constantFrom(END, END, END, 5, 2),
       other: fc.constantFrom("", "", " ", "x", "a"),
     }),
     { maxLength: 5 },
@@ -105,7 +110,7 @@ const textOf = (plan: Text) =>
       return `${from === 0 ? plan.start : ""}${value.slice(from, to)}${other}`;
     })
     .join("");
-const whole = (index: number, other = "") => ({ secret: index, from: 0, to: 9, other });
+const whole = (index: number, other = "") => ({ secret: index, from: 0, to: END, other });
 
 oracleProperty<Text, string>({
   id: "redaction/no-part-of-a-value",
@@ -136,7 +141,7 @@ oracleProperty<Text, string>({
         build: (): Text => ({
           start: "",
           secrets: ["aaabbb", "bbbaaa"],
-          pieces: [whole(0), { secret: 1, from: 3, to: 9, other: "x" }],
+          pieces: [whole(0), { secret: 1, from: 3, to: END, other: "x" }],
         }),
       },
       {
@@ -150,7 +155,7 @@ oracleProperty<Text, string>({
         build: (): Text => ({
           start: "",
           secrets: ["aaaaaa"],
-          pieces: [whole(0), { secret: 0, from: 3, to: 9, other: "x" }],
+          pieces: [whole(0), { secret: 0, from: 3, to: END, other: "x" }],
         }),
       },
       {
@@ -169,6 +174,15 @@ oracleProperty<Text, string>({
           start: "",
           secrets: ["aaabbba", "aaabbb$$"],
           pieces: [whole(0, " "), whole(1, " ")],
+        }),
+      },
+      {
+        name: "a secret that a much longer one starts with",
+        enters: ["same start"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["aaabbb", "aaabbbaaaabbbbaabb"],
+          pieces: [whole(1, " "), whole(0, " ")],
         }),
       },
       {
@@ -191,7 +205,7 @@ oracleProperty<Text, string>({
         build: (): Text => ({
           start: "",
           secrets: ["aabbaa"],
-          pieces: [{ secret: 0, from: 1, to: 9, other: "x" }],
+          pieces: [{ secret: 0, from: 1, to: END, other: "x" }],
         }),
       },
     ],

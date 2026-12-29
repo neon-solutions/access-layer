@@ -40,34 +40,32 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
 /** Shorter values appear in ordinary text, so replacing them would garble it. */
 export const SHORTEST_SECRET = 6;
 
-/** Enough to tell most secrets apart, also URLs of the same server. */
-const LONGEST_PREFIX = 64;
+/** How many characters are looked up, one after the other. More would hardly tell secrets apart. */
+const LOOKUPS = [SHORTEST_SECRET, 16, 32, 48, 64];
 
 /**
  * A function that replaces every part of a text that belongs to one of the values. Many servers
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const finders = new Map(
-    [
-      ...Map.groupBy(
-        values.filter((value) => value.length >= SHORTEST_SECRET),
-        (value) => value.slice(0, LONGEST_PREFIX),
-      ),
-    ].map(([prefix, group]) => [prefix, finderOf(group)]),
-  );
-  /** The prefixes can have different lengths. These are the ones for each start. */
-  const lengths = new Map<string, Set<number>>();
-  for (const prefix of finders.keys()) {
-    const start = prefix.slice(0, SHORTEST_SECRET);
-    lengths.set(start, (lengths.get(start) ?? new Set()).add(prefix.length));
+  /** For the start of each value: how to find all values with this longest start, if there are any. */
+  const finders = new Map<string, ReturnType<typeof finderOf> | undefined>();
+  const startsOf = (value: string) =>
+    LOOKUPS.filter((length) => length <= value.length).map((length) => value.slice(0, length));
+  const byStart = Map.groupBy(values, (value) => startsOf(value).at(-1));
+  for (const [longest, group] of byStart) {
+    if (longest === undefined) continue;
+    for (const start of startsOf(longest)) finders.set(start, finders.get(start));
+    finders.set(longest, finderOf(group));
   }
   /** An agent can read many secrets and send many small values, so most searches have to be short. */
   const find = (text: string) => {
     const possible = new Set<ReturnType<typeof finderOf>>();
     for (let at = text.length - SHORTEST_SECRET; at >= 0; at -= 1) {
-      for (const length of lengths.get(text.slice(at, at + SHORTEST_SECRET)) ?? []) {
-        const finder = finders.get(text.slice(at, at + length));
+      for (const length of LOOKUPS) {
+        const start = text.slice(at, at + length);
+        if (!finders.has(start)) break;
+        const finder = finders.get(start);
         if (finder) possible.add(finder);
       }
     }
