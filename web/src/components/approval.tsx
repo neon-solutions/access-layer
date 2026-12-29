@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { callApi } from "@/lib/api.ts";
+import { argumentsText } from "@/lib/format.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const STATES: Readonly<Record<Approval["status"], readonly [Tone, string]>> = {
@@ -44,7 +45,7 @@ export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
       </p>
       {isEmpty ? null : (
         <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
-          {JSON.stringify(approval.arguments, null, 2)}
+          {argumentsText(approval.arguments)}
         </pre>
       )}
     </div>

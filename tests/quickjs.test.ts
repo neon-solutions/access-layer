@@ -65,6 +65,37 @@ test("an unknown tool names itself in the error", async () => {
   expect(result.type === "failed" && result.error).toContain("tools.math.divide");
 });
 
+test("answers with a position arrive in that order, one at a time", async () => {
+  // Each answer starts two more steps, which would mix when two answers came together.
+  const code = `const seen = [];
+    await Promise.all([0, 1, 2].map(async (a) => {
+      await tools.math.add({ a });
+      seen.push("got " + a);
+      await null;
+      seen.push("used " + a);
+    }));
+    return seen;`;
+  const inOrder = await run(code, async ({ arguments: args }) => ({
+    type: "result",
+    json: "null",
+    position: 2 - Number(Object(args).a),
+  }));
+  expect(inOrder).toMatchObject({
+    type: "completed",
+    value: ["got 2", "used 2", "got 1", "used 1", "got 0", "used 0"],
+  });
+});
+
+test("a program that does not make the expected calls is stopped", async () => {
+  const result = await run(`return await tools.math.add({ a: 1, b: 1 });`, async () => ({
+    type: "result",
+    json: "2",
+    position: 1,
+  }));
+  expect(result).toMatchObject({ type: "failed" });
+  expect(result.type === "failed" && result.error).toContain("other calls than in its first run");
+});
+
 test("a suspended call stops the program after the other calls finished", async () => {
   const answered: Array<string> = [];
   const result = await run(
@@ -173,6 +204,7 @@ test("calls wait when a program starts too many at once", async () => {
 test("calls with large arguments wait too, and one that is too large fails", async () => {
   let open = 0;
   let most = 0;
+  const two = Promise.withResolvers<void>();
   const result = await run(
     `const s = "x".repeat(900_000);
      await Promise.all(Array.from({ length: 4 }, (_, a) => tools.math.add({ a, b: 1, s })));
@@ -180,6 +212,9 @@ test("calls with large arguments wait too, and one that is too large fails", asy
     async (call) => {
       open += 1;
       most = Math.max(most, open);
+      // On a slow machine, the first call would be over before the second one is there.
+      if (open === 2) two.resolve();
+      await two.promise;
       await new Promise((resolve) => setTimeout(resolve, 5));
       open -= 1;
       return add(call);
@@ -232,6 +267,50 @@ test("calls that still wait when a program ends never run for the next one", asy
     expect(next).toMatchObject({ type: "completed", value: { sum: 2 } });
   }
   expect(foreign).toEqual([]);
+});
+
+test("a call with a function as its argument answers and does not hold up the program", async () => {
+  const sent: Array<unknown> = [];
+  const result = await run(
+    `try { await tools.math.add(() => 1); } catch {}
+     JSON.stringify = () => "{";
+     try { await tools.math.add({}); } catch {}
+     await new Promise(() => {});`,
+    async (call) => {
+      sent.push(call.arguments);
+      return { type: "error", message: "No" };
+    },
+  );
+  expect(result).toMatchObject({ type: "failed", error: expect.stringContaining("never happens") });
+  expect(sent).toEqual([null]);
+});
+
+test("arguments that grow when the server reads them are too large as well", async () => {
+  const result = await run(
+    `JSON.stringify = () => "[" + "1e20,".repeat(200_000) + "1]";
+     return await tools.math.add({}).catch((error) => error.message);`,
+  );
+  expect(result).toMatchObject({
+    type: "completed",
+    value: "The arguments have 4400003 characters, and the limit is 2000000",
+  });
+});
+
+test("the limits of the output count bytes", async () => {
+  const text = (characters: number) => `"界".repeat(${characters})`;
+  // Two quotes and three bytes for each character.
+  expect(await run(`return ${text(3332)};`)).toMatchObject({ type: "completed" });
+  expect(await run(`return ${text(3333)};`)).toMatchObject({
+    type: "failed",
+    error: "The result has 10001 bytes, and the limit is 10000. Return less.",
+  });
+  expect(await run(`console.log(${text(3333)}); console.log(${text(3334)});`)).toMatchObject({
+    logs: ["界".repeat(3333), "(more output was cut)"],
+  });
+  expect(await run(`throw ${text(5000)};`)).toMatchObject({
+    type: "failed",
+    error: "界".repeat(3333),
+  });
 });
 
 test("empty lines count as output", async () => {

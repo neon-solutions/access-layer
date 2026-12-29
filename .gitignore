@@ -11,3 +11,4 @@ coverage/
 .tanstack/
 .nitro/
 *.tsbuildinfo
+.oracle-gaps-*/

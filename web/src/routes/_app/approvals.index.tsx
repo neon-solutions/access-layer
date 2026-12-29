@@ -10,7 +10,7 @@ import { GrantOptionFields, type GrantOptions } from "@/components/grant-options
 import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
-import { formatMinutes } from "@/lib/format.ts";
+import { formatMinutes, limitsText } from "@/lib/format.ts";
 import { approvalsQuery, requestsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -52,6 +52,11 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
             ? null
             : ` for ${formatMinutes(request.expiresInMinutes)}`}
         </p>
+        {request.constraints ? (
+          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+            {limitsText(request.constraints)}
+          </p>
+        ) : null}
         <p className="max-w-prose text-muted-foreground">
           {request.reason ? `${request.reason} · ` : ""}
           <Time value={request.createdAt} />

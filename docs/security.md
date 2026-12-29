@@ -29,45 +29,66 @@ Some services do not name themselves in that answer. A hostile server can then s
 ## What agents see
 
 - MCP answers have names and notes of secrets, never values. An agent with `secrets.read` can read the value through the REST API and the CLI.
-- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters. It cannot find a value that a server encodes differently.
+- access-layer replaces its secrets in the answers and errors of a downstream server when the server repeats them. This works for unchanged values of 6 or more characters, also when they are a number or inside of a JSON text, whatever characters the server escapes there. It cannot find a value that a server encodes differently, such as in Base64.
 - `access-layer run` gives the value to the program. An agent that controls the program can print it in another encoding. Grant `secrets.read` only when an agent may know the value, and use an MCP server with a reference otherwise.
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again. A program that is not done after five minutes ends with an error. When the runtime itself fails, the agent gets an error without the cause, and the server log has it.
+
+When a call needs an approval that nobody gives in time, the program is put aside. `resume` starts it again from the top, with the same tools, time and random numbers, and gives it the answers of its finished calls in the same order as before. So it takes the same path, and no call goes out twice. When the server stopped during a call, nobody knows if that call took effect. The program gets an error for it, and access-layer does not repeat it. Only the agent that started a program can resume it, for 24 hours.
+
+## Approvals
+
+A person reads the arguments of a call and answers it. An approval serves one call: this agent, this tool, these arguments, and this place in the program. It works for one hour, and only once, also when equal calls come at the same time. The order of the arguments does not matter. The pages for approvals and the page of an agent show some characters as escapes such as `\u0435`, because an agent can use them to make a name look like another one, or to move the end of a value out of sight. These are all characters outside ASCII in limits and in the names of arguments. In the values of arguments, they are the invisible ones and, except for the usual space, the ones that Chrome draws as blank.
+
+A request is open for one hour, and equal calls share it. A refusal also holds for one hour. Until then, the same call gets the refusal with the reason that the person wrote. A request takes one answer, only people of its organization see it, and it expires when somebody removes the agent.
+
+A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
 
 ## Limits
 
 These limits protect the memory of the server:
 
-| What                                                   | Limit                                      |
-| ------------------------------------------------------ | ------------------------------------------ |
-| A request, or an answer of an MCP server               | 2 MB                                       |
-| A request to `/api/auth`                               | 64 KB                                      |
-| Programs at the same time on one server                | 8 for an agent, 16 for an organization     |
-| Open calls of a program, others wait                   | 50, with 2 million characters of arguments |
-| Arguments of all open calls of an organization         | 16 million characters                      |
-| Arguments of a call that a person has to approve       | 50,000 characters                          |
-| Result of a program                                    | 200 KB                                     |
-| Name of a secret                                       | 128 characters                             |
-| Value of a secret                                      | 65,536 characters                          |
-| Secrets of an organization                             | 2,000                                      |
-| Description of a tool                                  | 100,000 characters                         |
-| Descriptions of all tools of an organization           | 2 million characters                       |
-| Name of a project, server or agent                     | 80 characters                              |
-| Capability                                             | 300 characters                             |
-| Reason                                                 | 1,000 characters                           |
-| Note                                                   | 4,000 characters                           |
-| All headers of an MCP server, or all limits of a grant | 10,000 characters                          |
+| What                                                   | Limit                                                            |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| A request, or an answer of an MCP server               | 2 MB                                                             |
+| A request to `/api/auth`                               | 64 KB                                                            |
+| Programs at the same time on one server                | 8 for an agent, 16 for an organization                           |
+| Open calls of a program, others wait                   | 50, with 2 million characters of arguments                       |
+| Arguments of all open calls of an organization         | 16 million characters                                            |
+| Arguments of a call that a person has to approve       | 50,000 characters                                                |
+| Result of a program                                    | 200 KB                                                           |
+| Name of a secret                                       | 128 characters                                                   |
+| Value of a secret                                      | 65,536 characters                                                |
+| Secrets of an organization                             | 2,000                                                            |
+| Description of a tool                                  | 100,000 characters                                               |
+| Descriptions of all tools of an organization           | 2 million characters                                             |
+| Types of a tool in an answer of `search`               | 20,000 characters and 20 levels, plus one line for each argument |
+| Description in an answer of `search`                   | 1,200 characters for a tool, 300 for an argument                 |
+| Name of a project, server or agent                     | 80 characters                                                    |
+| Capability                                             | 300 characters                                                   |
+| Reason                                                 | 1,000 characters                                                 |
+| Text in an entry of the audit log                      | 5,000 characters, and longer ones are cut                        |
+| Note                                                   | 4,000 characters                                                 |
+| All headers of an MCP server, or all limits of a grant | 10,000 characters                                                |
+
+In the types of a tool, each type counts as at least 10 characters. What does not fit becomes `unknown`.
+
+When two names in the arguments or in the answer of a call become equal, because they are cut or contain a secret, the second one gets a number, like `name (2)`.
 
 A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. With `ACCESS_LAYER_SIGNUPS=open`, anybody who can reach the server can create such an agent, so set it only when you trust all of them.
 
 ## Requests to MCP servers
 
-access-layer refuses private, loopback and link-local addresses, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
+access-layer refuses private, loopback, link-local and other special addresses, IPv6 addresses outside of `2000::/3`, and IPv6 addresses that carry an IPv4 address. It checks what DNS answers, and it connects to the address that it checked. `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` turns this off for servers in your own network.
 
 ## Audit log
 
-Each entry contains the hash of the one before it, so the log shows whether somebody changed or deleted an entry. The page Audit log checks the chain. Somebody who can write to the database can also compute a new chain, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+Each entry contains the hash of the one before it, and the log keeps the number and the hash of the newest one. So it shows whether somebody changed, removed or added an entry. The page Audit log checks the chain and names the first entry that does not fit. Somebody who can write to the database can also compute a new chain, or remove the newest entries and set the log back, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+
+A sink gets each entry at most once, after the database saved it. Entries that are saved at the same time can arrive in another order, and `seq` has the order of the log. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error. An entry is also missing there when the server stops before it sent it. To find missing entries, wait a few minutes and compare the `seq` numbers in the sink with the page Audit log. A gap in the sink alone can be an entry that still arrives.
 
 The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
+
+A change and its entry are saved together, or neither. The entry of a grant names the agent, how its calls are approved, the limits on arguments, and when the grant ends. The entry of a request has the reason and the time that the agent asked for, and the entry of an answer has the approval and the reason. Refused changes write no entry.

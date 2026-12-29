@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startApp, type TestApp } from "./support/app.ts";
-import { startTracker, TRACKER_KEY } from "./support/downstream.ts";
+import { listen, startTracker, TRACKER_KEY } from "./support/downstream.ts";
 import { mcpClient } from "./support/mcp.ts";
 
 let app: TestApp;
@@ -168,6 +168,52 @@ describe("credentials", () => {
     expect(await leak()).toEqual(redacted);
     await app.owner("PATCH", "/api/v1/secrets/default/SEEN", { value: "sk-second-value" });
     expect(await leak()).toEqual(redacted);
+  });
+
+  it("do not reach the audit log in an error, when one is a part of another one", async () => {
+    const login = `${TRACKER_KEY}:password-of-the-login`;
+    await app.owner("POST", "/api/v1/secrets", { name: "LOGIN", value: login });
+    const agent = await app.createAgent([
+      { capability: "secrets.read.default.LOGIN" },
+      { capability: "tools.tracker.create_issue" },
+    ]);
+    await agent.call("GET", "/secrets/default/LOGIN");
+    const call = await agent.call("POST", "/tools/tracker/create_issue", {
+      arguments: { repo: "a/b", title: `invalid: ${login}` },
+    });
+    expect(call.body.message).toBe("Invalid title: [redacted]");
+    const loggedError = async (agentId: string) => {
+      const log = await app.owner("GET", `/api/v1/audit?actorId=${agentId}`);
+      const entry = log.body.find(({ action }: { action: string }) => action === "tool.result");
+      return entry.detail.error;
+    };
+    expect(await loggedError(agent.id)).toBe("Invalid title: [redacted]");
+
+    // The same in an error of the protocol, which does not come from a tool.
+    const refusing = await listen(async (request) => {
+      const body = await request.clone().text();
+      const { id, method } = body === "" ? {} : JSON.parse(body);
+      if (method !== "tools/call") return tracker.handle(request);
+      const error = { code: -32_000, message: `No call for ${login}` };
+      return Response.json({ jsonrpc: "2.0", id, error });
+    });
+    const server = await app.owner("POST", "/api/v1/servers", {
+      slug: "refusing",
+      name: "Refusing",
+      url: `${refusing.url}/mcp`,
+      auth: "headers",
+      headers: { "x-api-key": "${secrets.TRACKER_KEY}" },
+    });
+    expect(server.body.status).toBe("connected");
+    const other = await app.createAgent([
+      { capability: "secrets.read.default.LOGIN" },
+      { capability: "tools.refusing.add" },
+    ]);
+    await other.call("GET", "/secrets/default/LOGIN");
+    const refused = await other.call("POST", "/tools/refusing/add", { arguments: { a: 1, b: 2 } });
+    expect(refused.body.message).toBe("Refusing: No call for [redacted] (code -32000)");
+    expect(await loggedError(other.id)).toBe("Refusing: No call for [redacted] (code -32000)");
+    await refusing.close();
   });
 });
 

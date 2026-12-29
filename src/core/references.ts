@@ -1,3 +1,6 @@
+import { joined, lazyFinderOf } from "./occurrences.ts";
+import { JSON_STRING, readAs, readPlain, type Reading } from "./readings.ts";
+
 export const DEFAULT_PROJECT = "default";
 
 export const secretPath = (project: string, name: string) => `${project}/${name}`;
@@ -34,14 +37,39 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
       secrets.get(secretPath(project ?? DEFAULT_PROJECT, name)) ?? reference,
   );
 
-/** A function that replaces every occurrence of the given values, longest first. */
+/** Shorter values appear in ordinary text, so replacing them would garble it. */
+export const SHORTEST_SECRET = 6;
+
+/**
+ * A function that replaces every part of a text that belongs to one of the values. Many servers
+ * answer with JSON in a text, so it also finds the values there.
+ */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const known = [...new Set(values)]
-    .filter((value) => value.length >= 6)
-    .toSorted((a, b) => b.length - a.length);
-  return (text: string) =>
-    known.reduce(
-      (result, value) => (result.includes(value) ? result.replaceAll(value, "[redacted]") : result),
-      text,
+  const find = lazyFinderOf(
+    values.filter((value) => value.length >= SHORTEST_SECRET),
+    SHORTEST_SECRET,
+  );
+  const stretchesIn = (text: string) => {
+    const readings: ReadonlyArray<Reading> = [
+      readPlain(text),
+      ...(text.includes("\\") ? [readAs(JSON_STRING, text)] : []),
+    ];
+    return joined(
+      readings.flatMap((reading) =>
+        find(reading.text).map(({ start, end }) => ({
+          start: reading.startOf(start),
+          end: reading.endOf(end),
+        })),
+      ),
     );
+  };
+  return (text: string) => {
+    let at = 0;
+    let result = "";
+    for (const { start, end } of stretchesIn(text)) {
+      result += `${text.slice(at, start)}[redacted]`;
+      at = end;
+    }
+    return result + text.slice(at);
+  };
 };

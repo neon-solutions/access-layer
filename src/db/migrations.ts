@@ -186,7 +186,13 @@ const initial = Effect.gen(function* () {
   )`;
 });
 
+/** The program gets its answers in this order again when it starts again. */
+const answerOrder = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`alter table al_execution_call add column position integer`;
+});
+
 export const runMigrations = Migrator.make({})({
-  loader: Migrator.fromRecord({ "0001_initial": initial }),
+  loader: Migrator.fromRecord({ "0001_initial": initial, "0002_answer_order": answerOrder }),
   table: "al_migrations",
 });

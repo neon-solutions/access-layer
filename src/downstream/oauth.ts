@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { InvalidRequest, NotFound, type Unavailable, UpstreamError } from "../api/errors.ts";
@@ -64,6 +64,16 @@ const TokenError = Schema.Struct({
   error: Schema.String,
   error_description: Schema.optionalKey(Schema.String),
 });
+
+/** The errors that RFC 6749 defines for a token request. */
+const TOKEN_ERRORS = new Set([
+  "invalid_request",
+  "invalid_client",
+  "invalid_grant",
+  "unauthorized_client",
+  "unsupported_grant_type",
+  "invalid_scope",
+]);
 
 const Tokens = Schema.Struct({
   accessToken: Schema.String,
@@ -168,17 +178,21 @@ export class ServerOAuth extends Context.Service<
         .send(input.endpoint, { method: "POST", headers, body: body.toString() })
         .pipe(Effect.mapError((error) => new UpstreamError({ message: error.message })));
       if (response.status !== 200) {
-        const error = yield* decodeJson(TokenError, response.body).pipe(Effect.option);
+        const error = Option.getOrUndefined(
+          yield* decodeJson(TokenError, response.body).pipe(Effect.option),
+        );
+        const code =
+          error && TOKEN_ERRORS.has(error.error) ? error.error : `status ${response.status}`;
+        // A refresh happens during a call, so its error gets into the log and to every agent. The
+        // service can repeat a secret there that nobody here knows about, and only a code is safe.
         const reason =
-          error._tag === "Some"
+          error && input.params["grant_type"] !== "refresh_token"
             ? redactor([
-                ...["refresh_token", "code", "code_verifier"].flatMap(
-                  (name) => input.params[name] ?? [],
-                ),
+                ...["code", "code_verifier"].flatMap((name) => input.params[name] ?? []),
                 ...(input.clientSecret === undefined ? [] : [input.clientSecret]),
-              ])(error.value.error_description ?? error.value.error)
-            : `status ${response.status}`;
-        if (error._tag === "Some" && error.value.error === "invalid_grant") {
+              ])(error.error_description ?? error.error)
+            : code;
+        if (error?.error === "invalid_grant") {
           return yield* new SignInRequired({ message: `${host} ended the sign-in: ${reason}` });
         }
         return yield* new UpstreamError({ message: `${host} gave no token: ${reason}` });

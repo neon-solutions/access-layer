@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import type { SqlClient } from "effect/sql";
+import type { SqlClient, Statement } from "effect/sql";
 
 import { Unavailable } from "../api/errors.ts";
 import { randomToken } from "../core/keyring.ts";
@@ -23,3 +23,20 @@ export const orUnavailable =
         () => new Unavailable({ message: `${what} failed. The server log has the cause.` }),
       ),
     );
+
+/**
+ * Makes the changes of what one agent may do wait for each other until the transaction ends. It
+ * comes before every other statement of the change, so that two changes never wait for each other.
+ */
+export const lockAgent = (sql: SqlClient.SqlClient, id: Statement.Fragment) =>
+  sql`select id from agent where id = ${id} for no key update`;
+
+/** For a statement that always returns a row. */
+export const onlyRow = <A>(rows: ReadonlyArray<A>): Effect.Effect<A> =>
+  rows[0] === undefined
+    ? Effect.die(new Error("The database returned no row"))
+    : Effect.succeed(rows[0]);
+
+/** The first row, or `error` when there is none. */
+export const firstOr = <A, E>(rows: ReadonlyArray<A>, error: E): Effect.Effect<A, E> =>
+  rows[0] === undefined ? Effect.fail(error) : Effect.succeed(rows[0]);

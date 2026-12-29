@@ -1,7 +1,7 @@
 import { parentPort } from "node:worker_threads";
 
-import type { CodeResult, CodeRun, CodeTool } from "./contracts.ts";
-import { runProgram } from "./quickjs-program.ts";
+import type { CodeResult, CodeRun, CodeTool, ToolOutcome } from "./contracts.ts";
+import { MAX_ARGUMENT_CHARACTERS, runProgram } from "./quickjs-program.ts";
 
 export type ToWorker =
   | {
@@ -11,9 +11,7 @@ export type ToWorker =
       readonly seed: CodeRun["seed"];
       readonly limits: CodeRun["limits"];
     }
-  | { readonly type: "value"; readonly id: number; readonly json: string }
-  | { readonly type: "error"; readonly id: number; readonly message: string }
-  | { readonly type: "suspend"; readonly id: number };
+  | { readonly type: "answer"; readonly id: number; readonly outcome: ToolOutcome };
 
 export type FromWorker =
   | { readonly type: "computing"; readonly leftMs: number | undefined }
@@ -30,10 +28,9 @@ if (!parentPort) throw new Error("This file is the entry of a worker thread");
 const port = parentPort;
 const send = (message: FromWorker) => port.postMessage(message);
 
-type Outcome = Awaited<ReturnType<CodeRun["callTool"]>>;
 interface Call {
   readonly message: Extract<FromWorker, { type: "call" }>;
-  readonly answer: (outcome: Outcome) => void;
+  readonly answer: (outcome: ToolOutcome) => void;
 }
 let calls = 0;
 
@@ -42,13 +39,12 @@ let calls = 0;
  * server. So only this many calls and characters are on their way, and the others wait here.
  */
 const CALLS_AT_ONCE = 50;
-const MAX_CHARACTERS = 2_000_000;
 const queue = new Array<Call>();
 const open = new Map<number, Call>();
 let openCharacters = 0;
 const sendCalls = () => {
   for (let [next] = queue; next && open.size < CALLS_AT_ONCE; [next] = queue) {
-    if (openCharacters + next.message.json.length > MAX_CHARACTERS) return;
+    if (openCharacters + next.message.json.length > MAX_ARGUMENT_CHARACTERS) return;
     queue.shift();
     open.set(next.message.id, next);
     openCharacters += next.message.json.length;
@@ -68,22 +64,14 @@ const close = (id: number) => {
  */
 port.on("message", async (message: ToWorker) => {
   if (message.type !== "run") {
-    const answer = close(message.id);
-    if (message.type === "value") answer?.({ type: "result", json: message.json });
-    else if (message.type === "error") answer?.({ type: "error", message: message.message });
-    else answer?.({ type: "suspend" });
+    close(message.id)?.(message.outcome);
     return sendCalls();
   }
   const { result, intact: reusable } = await runProgram({
     ...message,
     onCompute: (leftMs) => send({ type: "computing", leftMs }),
-    callTool: ({ server, name, arguments: args }) =>
+    callTool: ({ server, name, json }) =>
       new Promise((resolve) => {
-        const json = JSON.stringify(args);
-        if (json.length > MAX_CHARACTERS) {
-          const reason = `The arguments have ${json.length} characters, and the limit is ${MAX_CHARACTERS}`;
-          return resolve({ type: "error", message: reason });
-        }
         calls += 1;
         queue.push({ message: { type: "call", id: calls, server, name, json }, answer: resolve });
         sendCalls();

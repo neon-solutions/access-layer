@@ -1,12 +1,13 @@
 import { Stream } from "effect";
 
-/** Shorter values appear in ordinary output, so hiding them would garble it. */
-const MIN_LENGTH = 6;
-
-const escapeRegExp = (value: string) => value.replaceAll(/[\\^$.*+?()[\]{}|]/gu, String.raw`\$&`);
+import { finderOf, joined } from "../core/occurrences.ts";
+import { JSON_STRING, readAs, readPlain, type Notation, type Reading } from "../core/readings.ts";
+import { SHORTEST_SECRET } from "../core/references.ts";
 
 /** One byte per character, so that a value split across chunks still matches. */
 const toBytes = (value: string) => Buffer.from(value, "utf8").toString("latin1");
+
+const isLong = (value: string) => value.length >= SHORTEST_SECRET;
 
 /** How programs usually print a value. */
 const forms = (value: string) => {
@@ -18,12 +19,42 @@ const forms = (value: string) => {
     base64.replace(/=+$/u, ""),
     bytes.toString("base64url"),
     bytes.toString("hex"),
-    encodeURIComponent(value),
+    bytes.toString("hex").toUpperCase(),
+    // Programs put JSON into URLs.
     JSON.stringify(value).slice(1, -1),
     // Programs print keys and certificates line by line.
-    ...value.split(/\r?\n/u).map((line) => line.trim()),
+    ...value
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(isLong),
   ];
 };
+
+const decoded = (number: string) => String.fromCharCode(Number.parseInt(number.slice(1), 16));
+
+const URL_TEXT: Notation = {
+  escapes: /%[\da-f]{2}|(%[\da-f]?$)/giu,
+  meaningOf: decoded,
+};
+const FORM_TEXT: Notation = {
+  escapes: /%[\da-f]{2}|(%[\da-f]?$)|\+/giu,
+  meaningOf: (escape) => (escape === "+" ? " " : decoded(escape)),
+};
+const JSON_BYTES: Notation = {
+  escapes: JSON_STRING.escapes,
+  meaningOf: (escape) => toBytes(JSON_STRING.meaningOf(escape)),
+};
+
+/**
+ * Programs disagree about the characters that they escape in a URL or in JSON. So the values are
+ * searched in what these mean, too.
+ */
+const readingsOf = (printed: string, final: boolean): ReadonlyArray<Reading> => [
+  readPlain(printed),
+  ...(printed.includes("%") ? [readAs(URL_TEXT, printed, !final)] : []),
+  ...(printed.includes("+") ? [readAs(FORM_TEXT, printed, !final)] : []),
+  ...(printed.includes("\\") ? [readAs(JSON_BYTES, printed, !final)] : []),
+];
 
 export interface Masker {
   readonly push: (chunk: Uint8Array) => Uint8Array;
@@ -35,40 +66,48 @@ export interface Masker {
  * back until the next one shows whether it is that value.
  */
 export const makeMasker = (values: ReadonlyArray<string>): Masker => {
-  const needles = [...new Set(values.flatMap(forms))]
-    .filter((form) => form.length >= MIN_LENGTH)
-    .map(toBytes)
-    .toSorted((a, b) => b.length - a.length);
-  const pattern = new RegExp(needles.map(escapeRegExp).join("|"), "gu");
-  const longest = needles[0]?.length ?? 0;
+  const find = finderOf(
+    values
+      .filter(isLong)
+      .flatMap(forms)
+      .map(toBytes)
+      // A password in a URL keeps a `%` as it is, so its `%23` reads as `#` like all others.
+      .flatMap((form) => [form, form.replaceAll(/%[\da-f]{2}/giu, decoded)]),
+  );
   let rest = "";
-
-  /** Where an unfinished value starts at the end of `text`. */
-  const heldFrom = (text: string, from: number) => {
-    for (let at = Math.max(from, text.length - longest + 1); at < text.length; at += 1) {
-      const tail = text.slice(at);
-      if (needles.some((needle) => needle.length > tail.length && needle.startsWith(tail))) {
-        return at;
-      }
-    }
-    return text.length;
-  };
+  /** How many characters of `rest` belong to a value that `***` stands for already. */
+  let hidden = 0;
+  let endsWithMask = false;
 
   const mask = (text: string, final: boolean) => {
-    if (needles.length === 0) return text;
+    const found = readingsOf(text, final).map((reading) => {
+      const { stretches, unfinished } = find(reading.text);
+      return {
+        stretches: stretches.map(({ start, end }) => ({
+          start: reading.startOf(start),
+          end: reading.endOf(end),
+        })),
+        held: reading.startOf(reading.text.length - unfinished),
+      };
+    });
+    const stretches = joined(found.flatMap((each) => each.stretches));
+    const held = final ? text.length : Math.min(...found.map((each) => each.held));
     let output = "";
-    let at = 0;
-    while (true) {
-      const held = final ? text.length : heldFrom(text, at);
-      pattern.lastIndex = at;
-      const match = pattern.exec(text);
-      if (!match || match.index >= held) {
-        rest = text.slice(held);
-        return output + text.slice(at, held);
-      }
-      output += `${text.slice(at, match.index)}***`;
-      at = match.index + match[0].length;
+    let at = hidden;
+    for (const { start, end } of stretches) {
+      if (start >= held) break;
+      if (start > at) endsWithMask = false;
+      output += `${text.slice(at, start)}${endsWithMask ? "" : "***"}`;
+      endsWithMask = true;
+      at = Math.max(at, end);
     }
+    if (at < held) {
+      output += text.slice(at, held);
+      endsWithMask = false;
+    }
+    hidden = Math.max(0, at - held);
+    rest = text.slice(held);
+    return output;
   };
 
   return {

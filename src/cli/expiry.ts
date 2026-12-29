@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import { parseDay, parseInstant } from "../core/time.ts";
 import { CliFailure } from "./failure.ts";
 
 const UNITS: Readonly<Record<string, number>> = {
@@ -30,11 +31,8 @@ export const parseMinutes = (text: string) => {
 export const parseExpiry = (text: string, now: number) => {
   if (text === "never") return Effect.succeed(null);
   const duration = milliseconds(text);
-  const time = duration
-    ? now + duration
-    : /^\d{4}-\d{2}-\d{2}(?:T.*(?:Z|[+-]\d{2}:\d{2}))?$/u.test(text)
-      ? Date.parse(text)
-      : Number.NaN;
+  const written = text.includes("T") ? parseInstant(text) : parseDay(text);
+  const time = duration ? now + duration : written;
   return Number.isNaN(time)
     ? Effect.fail(
         new CliFailure({

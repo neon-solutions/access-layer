@@ -85,7 +85,9 @@ openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --note "Sign
 access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h
 ```
 
-`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`.
+`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`, also when the program prints them as Base64, hex, in a URL, in a form, or in JSON. A value with several lines, such as a private key, is also replaced line by line. Values and lines with fewer than 6 characters stay, and so does a value that the program splits.
+
+An agent sees the name, note, tags and expiry of its secrets. `--expires` takes a day (`2027-01-31`), a time with a time zone (`2027-01-31T09:00:00Z`), or a duration in minutes, hours, days or weeks (`90d`). `never` removes the expiry.
 
 In CI, set a token of the agent instead of signing in:
 
@@ -135,9 +137,11 @@ A grant for a tool can also limit the arguments. This one allows `issue_write` i
 { "owner": "acme", "repo": { "in": ["api", "web"] } }
 ```
 
-The operators are `eq`, `in`, `not_in`, `min` and `max`.
+The operators are `eq`, `in`, `not_in`, `min` and `max`. A call that breaks a limit is refused with the reason, such as `repo: one of "api", "web"`. An argument that the call leaves out breaks every limit on it.
 
-The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person.
+The most specific grant decides a call. With `tools.github.*` and a second grant for `tools.github.issue_write` that needs approval, only `issue_write` waits for a person. Among equally specific grants, the newest one that allows the arguments decides.
+
+A grant without an expiry replaces the earlier ones for the same capability, also when it answers a request of the agent. A grant with an expiry counts on top of them until it ends, and an agent gets the time that it asked for from the moment of the approval. When an agent changes what it asks for, that is a new request, and nobody can approve the earlier one anymore. The page of an agent shows the active grants, the open requests and the newest 500 of all grants and requests, with the reason and what became of each one.
 
 People have one of three roles. Members connect their own agents and ask for access. Administrators also manage secrets, servers, grants and the team, and they answer requests and approvals. Owners can appoint other owners.
 

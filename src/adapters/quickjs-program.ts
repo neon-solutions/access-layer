@@ -7,12 +7,18 @@ import {
   type QuickJSWASMModule,
 } from "quickjs-emscripten-core";
 
-import type { CodeResult, CodeRun } from "./contracts.ts";
+import type { CodeResult, CodeRun, ToolOutcome } from "./contracts.ts";
 
 let loading: Promise<QuickJSWASMModule> | undefined;
 const loadModule = () => (loading ??= newQuickJSWASMModuleFromVariant(variant));
 
-export type Program = Pick<CodeRun, "code" | "tools" | "callTool" | "seed" | "limits"> & {
+export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
+  /** `json` has at most `MAX_ARGUMENT_CHARACTERS`. */
+  readonly callTool: (call: {
+    readonly server: string;
+    readonly name: string;
+    readonly json: string;
+  }) => Promise<ToolOutcome>;
   /** Runs before and after the program computes. It gets the time that is left. */
   readonly onCompute: (leftMs: number | undefined) => void;
 };
@@ -55,7 +61,8 @@ const prelude = (run: Program) => `
   for (const { server, name } of names) {
     tools[server] ??= Object.create(null);
     tools[server][name] = async (args = {}) => {
-      const answer = JSON.parse(await call(server, name, JSON.stringify(args ?? {})));
+      // JSON has no text for a function.
+      const answer = JSON.parse(await call(server, name, JSON.stringify(args) ?? "null"));
       if (answer.error !== undefined) throw new Error(answer.error);
       return answer.value;
     };
@@ -77,6 +84,17 @@ const describeError = (value: unknown): string => {
     return `${name}: ${String(value.message)}`;
   }
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "The program failed");
+};
+
+/** The arguments of one call, and of all calls that are on their way. */
+export const MAX_ARGUMENT_CHARACTERS = 2_000_000;
+
+const checkSize = (args: string) => {
+  if (args.length > MAX_ARGUMENT_CHARACTERS) {
+    throw new Error(
+      `The arguments have ${args.length} characters, and the limit is ${MAX_ARGUMENT_CHARACTERS}`,
+    );
+  }
 };
 
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
@@ -118,6 +136,22 @@ export const runProgram = async (
   let suspended = false;
   let wake: (() => void) | undefined;
 
+  /** Answers that the program did not get yet. */
+  const inOrder = new Map<number, () => void>();
+  const unordered: Array<() => void> = [];
+  let position = 0;
+  /**
+   * One answer at a time, because the program could run in another order when two of them come
+   * together.
+   */
+  const nextAnswer = () => {
+    const answer = inOrder.get(position);
+    if (!answer) return unordered.shift();
+    inOrder.delete(position);
+    position += 1;
+    return answer;
+  };
+
   const settle = (deferred: QuickJSDeferredPromise, text: string) => {
     if (!context.alive || !deferred.alive) return;
     const handle = context.newString(text);
@@ -128,22 +162,33 @@ export const runProgram = async (
   };
 
   const callTool = (vm: QuickJSContext, server: string, name: string, args: string) => {
+    // It throws at once. An error that came later could overtake an answer when the program resumes.
+    checkSize(args);
+    // A program can replace `JSON.stringify`, so this can throw, or `1e20` becomes 21 characters.
+    const json = JSON.stringify(JSON.parse(args));
+    checkSize(json);
     const deferred = vm.newPromise();
     waiting.add(deferred);
     running += 1;
     void run
-      .callTool({ server, name, arguments: JSON.parse(args) })
-      .then(
-        (outcome) => {
-          // A suspended call never gets an answer in this run.
-          if (outcome.type === "suspend") suspended = true;
-          else if (outcome.type === "error")
-            settle(deferred, JSON.stringify({ error: outcome.message }));
-          else settle(deferred, `{"value":${outcome.json}}`);
+      .callTool({ server, name, json })
+      .catch((error: unknown) => ({ type: "error" as const, message: describeError(error) }))
+      .then((outcome) => {
+        // A suspended call never gets an answer in this run.
+        if (outcome.type === "suspend") {
+          suspended = true;
           return undefined;
-        },
-        (error: unknown) => settle(deferred, JSON.stringify({ error: describeError(error) })),
-      )
+        }
+        const text =
+          outcome.type === "error"
+            ? JSON.stringify({ error: outcome.message })
+            : `{"value":${outcome.json}}`;
+        const answer = () => settle(deferred, text);
+        if ("position" in outcome && outcome.position !== undefined) {
+          inOrder.set(outcome.position, answer);
+        } else unordered.push(answer);
+        return undefined;
+      })
       .finally(() => {
         running -= 1;
         wake?.();
@@ -164,7 +209,7 @@ export const runProgram = async (
     const logHandle = context.newFunction("__log", (line) => {
       const text = context.getString(line);
       // An empty line counts too, because each one takes memory.
-      logged += text.length + 1;
+      logged += Buffer.byteLength(text) + 1;
       if (logged <= run.limits.outputBytes) logs.push(text);
       else if (logs.at(-1) !== "(more output was cut)") logs.push("(more output was cut)");
     });
@@ -184,7 +229,9 @@ export const runProgram = async (
       const reason = slice(() => describeError(context.dump(thrown)));
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
-      return { type: "failed", error: error.slice(0, run.limits.outputBytes), logs };
+      const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
+      // `stream` leaves out a character that the limit cuts in two.
+      return { type: "failed", error: new TextDecoder().decode(bytes, { stream: true }), logs };
     };
 
     const started = slice(() =>
@@ -209,17 +256,28 @@ export const runProgram = async (
         const isText = context.typeof(written.value) === "string";
         const text = isText ? context.getString(written.value) : "null";
         written.value.dispose();
-        if (text.length > run.limits.outputBytes) {
+        const size = Buffer.byteLength(text);
+        if (size > run.limits.outputBytes) {
           return {
             type: "failed",
-            error: `The result has ${text.length} characters, and the limit is ${run.limits.outputBytes}. Return less.`,
+            error: `The result has ${size} bytes, and the limit is ${run.limits.outputBytes}. Return less.`,
             logs,
           };
         }
         return { type: "completed", value: JSON.parse(text), logs };
       }
       if (state.type === "rejected") return failed(state.error);
+      const answer = nextAnswer();
+      if (answer) {
+        answer();
+        continue;
+      }
       if (running === 0) {
+        if (inOrder.size > 0) {
+          const error =
+            "The program made other calls than in its first run, so it was stopped. Check which calls took effect before you run it again.";
+          return { type: "failed", error, logs };
+        }
         if (suspended) return { type: "suspended", logs };
         return {
           type: "failed",

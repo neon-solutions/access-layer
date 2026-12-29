@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { callApi } from "@/lib/api.ts";
+import { limitsText } from "@/lib/format.ts";
 import { agentQuery, meQuery, projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -35,7 +36,8 @@ const LABELS: Readonly<Record<Grant["status"], string>> = {
   pending: "Requested",
   expired: "Expired",
   denied: "Denied",
-  revoked: "Revoked",
+  // Also for one that a newer one replaced.
+  revoked: "Ended",
 };
 
 const GrantRow = ({
@@ -63,8 +65,8 @@ const GrantRow = ({
           {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
         </div>
         {grant.constraints ? (
-          <p className="font-mono text-xs break-all text-muted-foreground">
-            {JSON.stringify(grant.constraints)}
+          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+            {limitsText(grant.constraints)}
           </p>
         ) : null}
         {grant.reason ? <p className="text-muted-foreground">{grant.reason}</p> : null}

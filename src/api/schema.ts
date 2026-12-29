@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 
+import { parseInstant } from "../core/time.ts";
+
 /** Lists load these texts for every entry, so none of them can be long. */
 export const Name = Schema.NonEmptyString.check(Schema.isMaxLength(80));
 export const Reason = Schema.String.check(Schema.isMaxLength(1000));
@@ -118,9 +120,7 @@ export const Tag = Schema.String.check(
 /** An ISO 8601 time with a time zone. */
 export const Instant = Schema.String.check(
   Schema.makeFilter((value: string) =>
-    /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value) && !Number.isNaN(Date.parse(value))
-      ? undefined
-      : "Expected a time such as 2027-01-31T00:00:00Z",
+    Number.isNaN(parseInstant(value)) ? "Expected a time such as 2027-01-31T00:00:00Z" : undefined,
   ),
 );
 

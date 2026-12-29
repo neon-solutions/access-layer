@@ -3,7 +3,7 @@ import { BlockList, isIP, type LookupFunction } from "node:net";
 
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 
-const internal = new BlockList();
+const internal = { ipv4: new BlockList(), ipv6: new BlockList() };
 for (const [network, prefix] of [
   ["0.0.0.0", 8],
   ["10.0.0.0", 8],
@@ -17,25 +17,24 @@ for (const [network, prefix] of [
   ["224.0.0.0", 4],
   ["240.0.0.0", 4],
 ] as const) {
-  internal.addSubnet(network, prefix, "ipv4");
+  internal.ipv4.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 127],
-  // These carry an IPv4 address inside.
-  ["64:ff9b::", 96],
-  ["64:ff9b:1::", 48],
+  // Public addresses are in 2000::/3. Everything else is internal or carries an IPv4 address.
+  ["::", 3],
+  ["4000::", 2],
+  ["8000::", 1],
+  // Teredo and 6to4 carry one as well.
   ["2001::", 32],
   ["2002::", 16],
-  ["fc00::", 7],
-  ["fe80::", 10],
-  ["ff00::", 8],
 ] as const) {
-  internal.addSubnet(network, prefix, "ipv6");
+  internal.ipv6.addSubnet(network, prefix, "ipv6");
 }
 
+/** Names are not internal here, because the lookup checks the addresses behind them. */
 export const isInternalAddress = (address: string) => {
-  const family = isIP(address);
-  return family !== 0 && internal.check(address, family === 6 ? "ipv6" : "ipv4");
+  const type = isIP(address) === 6 ? "ipv6" : "ipv4";
+  return internal[type].check(address, type);
 };
 
 const refusal = (host: string) =>

@@ -179,6 +179,82 @@ describe("a downstream server with OAuth", () => {
     await evil.close();
   });
 
+  it("keeps what a service says about a refresh out of the log and the status", async () => {
+    let answerRefresh = () => new Response(null, { status: 500 });
+    const service = await listen(async (request) => {
+      const { origin, pathname } = new URL(request.url);
+      if (pathname.startsWith("/.well-known/oauth-protected-resource")) {
+        return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] });
+      }
+      if (pathname.startsWith("/.well-known/")) {
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        });
+      }
+      if (pathname === "/token") {
+        const params = new URLSearchParams(await request.text());
+        if (params.get("grant_type") === "refresh_token") return answerRefresh();
+        return Response.json({
+          access_token: "first",
+          refresh_token: "again",
+          token_type: "Bearer",
+        });
+      }
+      if (!request.headers.has("authorization")) return new Response(null, { status: 401 });
+      return tracker.handle(request);
+    });
+    await outer.owner("POST", "/api/v1/secrets", { name: "CLIENT", value: "client-demo" });
+    // The agent may know this login, and the secret of the client is a part of it.
+    const login = "client-demo:password-of-the-login";
+    await outer.owner("POST", "/api/v1/secrets", { name: "LOGIN", value: login });
+    const created = await outer.owner("POST", "/api/v1/servers", {
+      slug: "talkative",
+      name: "Talkative",
+      url: `${service.url}/mcp`,
+      auth: "oauth",
+      oauth: { clientId: "demo", clientSecret: "default/CLIENT" },
+    });
+    const path = `/api/v1/servers/${created.body.id}`;
+    const connect = await outer.owner("POST", `${path}/connect`);
+    const state = new URL(connect.body.url).searchParams.get("state") ?? "";
+    await outer.owner("GET", `/api/oauth/callback?${new URLSearchParams({ state, code: "code" })}`);
+    expect((await outer.owner("GET", path)).body.status).toBe("connected");
+    const agent = await outer.createAgent([
+      { capability: "secrets.read.default.LOGIN" },
+      { capability: "tools.talkative.add" },
+    ]);
+    await agent.call("GET", "/secrets/default/LOGIN");
+
+    for (const [error, said] of [
+      ["invalid_client", "gave no token: invalid_client"],
+      [login, "gave no token: status 400"],
+      ["invalid_grant", "ended the sign-in: invalid_grant"],
+    ] as const) {
+      answerRefresh = () =>
+        Response.json({ error, error_description: `Revoked login ${login}` }, { status: 400 });
+      await outerDatabase.query(
+        "update al_server_oauth set expires_at = now() - interval '1 minute' where server_id = $1",
+        [created.body.id],
+      );
+      const call = await agent.call("POST", "/tools/talkative/add", { arguments: { a: 1, b: 2 } });
+      expect(call.body.message).toContain(said);
+      const log = await outer.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+      expect(log.body[0]).toMatchObject({ action: "tool.result", outcome: "error" });
+      expect(log.body[0].detail.error).toContain(said);
+      const { body: server } = await outer.owner("GET", path);
+      expect(JSON.stringify([call.body, log.body, server])).not.toContain("password-of");
+    }
+    const { status, statusMessage } = (await outer.owner("GET", path)).body;
+    expect(status).toBe("needs_auth");
+    expect(statusMessage).toContain("ended the sign-in: invalid_grant");
+    await outer.owner("DELETE", path);
+    await service.close();
+  });
+
   it("asks for a new sign-in when the agent was removed", async () => {
     await inner.owner("DELETE", `/api/v1/agents/${agentId}`);
     const check = await outer.owner("POST", `/api/v1/servers/${serverId}/check`);

@@ -17,6 +17,7 @@ import {
   decide,
   describeConstraint,
   type GrantRule,
+  listedApprovals,
   secretCapability,
   toolCapability,
 } from "../core/capability.ts";
@@ -147,17 +148,12 @@ export class Gateway extends Context.Service<
           : ({ allowed: false, violated: [] } as const);
     });
 
-    const approvalFor = (
-      rules: ReadonlyArray<GrantRule>,
-      capability: string,
-      only?: ReadonlyArray<string>,
-    ) => {
-      if (only !== undefined && !only.some((limit) => covers(limit, capability))) return null;
-      const matching = decide(
-        rules.map((rule) => ({ ...rule, constraints: null })),
-        capability,
-      );
-      return matching.allowed ? matching.grant.approval : null;
+    const approvalsFor = ({ only }: AgentIdentity, rules: ReadonlyArray<GrantRule>) => {
+      const listed = listedApprovals(rules);
+      return (capability: string) =>
+        only === undefined || only.some((limit) => covers(limit, capability))
+          ? listed(capability)
+          : null;
     };
 
     const authorize: (
@@ -214,11 +210,11 @@ export class Gateway extends Context.Service<
     });
 
     const tools: Gateway["Service"]["tools"] = Effect.fn("gateway.tools")(function* ({ agent }) {
-      const rules = yield* grants.active({ agentId: agent.agentId });
+      const approvalFor = approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
       const rows = yield* servers.enabled({ organizationId: agent.organizationId });
       return rows.flatMap((server) =>
         server.tools.flatMap((tool) => {
-          const approval = approvalFor(rules, toolCapability(server.slug, tool.name), agent.only);
+          const approval = approvalFor(toolCapability(server.slug, tool.name));
           return approval === null ? [] : [{ server, tool, approval }];
         }),
       );
@@ -230,12 +226,12 @@ export class Gateway extends Context.Service<
     const secretsFor: Gateway["Service"]["secrets"] = Effect.fn("gateway.secrets")(function* ({
       agent,
     }) {
-      const rules = yield* grants.active({ agentId: agent.agentId });
+      const approvalFor = approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
       const all = yield* secrets.list({ organizationId: agent.organizationId });
       const now = yield* Clock.currentTimeMillis;
       return all.flatMap((secret) => {
         const mode = (access: "read" | "write") =>
-          approvalFor(rules, secretCapability(access, secret.project, secret.name), agent.only);
+          approvalFor(secretCapability(access, secret.project, secret.name));
         const read = mode("read");
         const write = mode("write");
         if (read === null && write === null) return [];
@@ -288,7 +284,8 @@ export class Gateway extends Context.Service<
           return yield* new UpstreamError({ message: `There is no tool ${capability} right now` });
         }
         const { server, tool } = found;
-        const redact = redactor(yield* secrets.seenBy({ organizationId, agentId: agent.agentId }));
+        const seen = yield* secrets.seenBy({ organizationId, agentId: agent.agentId });
+        const redact = redactor(seen);
         // The entry comes first, so that a crash can't hide a call that happened.
         const entry = {
           organizationId: agent.organizationId,
@@ -312,7 +309,8 @@ export class Gateway extends Context.Service<
           },
         });
         if (input.onStart) yield* input.onStart;
-        return yield* connections.callTool({ server, tool, arguments: input.arguments }).pipe(
+        const call = { server, tool, arguments: input.arguments, hiddenInErrors: seen };
+        return yield* connections.callTool(call).pipe(
           Effect.tapError((error) =>
             audit.record({
               ...entry,
