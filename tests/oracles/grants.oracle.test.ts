@@ -63,7 +63,7 @@ type Command =
       readonly do: "request";
       /** Several at once, and the same one can be named twice. */
       readonly capabilities: ReadonlyArray<Capability>;
-      /** Agents that ask through Agent Auth can name limits. */
+      /** An agent can name limits when it registers. New requests then start with them. */
       readonly repo: "api" | null;
       readonly minutes: number | null;
       readonly reason: string;
@@ -245,7 +245,7 @@ const describeRequest = (entry: Entry) =>
     "Claude",
   ].join(", ");
 
-/** `request` has no limits. The driver adds them after it, like the registration of an agent. */
+/** `request` itself has no limits, so it is never the same as a request with some. */
 const isSame = (open: Entry, asked: Pick<Entry, "asked" | "reason">) =>
   open.askedRepo === null && open.asked === asked.asked && open.reason === asked.reason;
 
@@ -256,7 +256,7 @@ const ask = (
 ): ReadonlyArray<Entry> => {
   const at = entries.findIndex((entry) => entry.capability === of && isRequest(entry));
   const open = entries[at];
-  if (open && isSame(open, asked)) return entries.with(at, { ...open, askedRepo: asked.askedRepo });
+  if (open && isSame(open, asked)) return entries;
   return [
     ...(open ? entries.with(at, { ...open, closed: "revoked" }) : entries),
     { capability: of, ...asked, given: null, closed: null },
@@ -773,17 +773,22 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                   reason: command.reason,
                   ...durations(command.minutes),
                 });
-                for (const { id } of asked) if (!ids.includes(id)) ids.push(id);
+                const added = asked.map(({ id }) => id).filter((id) => !ids.includes(id));
+                ids.push(...added);
                 const wanted = command.repo;
                 if (wanted === null) return asked.map(requestText);
-                // Agent Auth stores the limits of a request like this.
+                // Agent Auth stores the limits of a request when it creates it.
                 yield* Effect.promise(() =>
                   query(
                     `update "agentCapabilityGrant" set constraints = $1 where id = any($2::text[])`,
-                    [JSON.stringify({ repo: wanted }), asked.map(({ id }) => id)],
+                    [JSON.stringify({ repo: wanted }), added],
                   ),
                 );
-                return asked.map((each) => requestText({ ...each, constraints: { repo: wanted } }));
+                return asked.map((each) =>
+                  requestText(
+                    added.includes(each.id) ? { ...each, constraints: { repo: wanted } } : each,
+                  ),
+                );
               }
               case "approve":
               case "deny":

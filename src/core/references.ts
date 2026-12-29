@@ -40,12 +40,39 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
 /** Shorter values appear in ordinary text, so replacing them would garble it. */
 export const SHORTEST_SECRET = 6;
 
+/** Enough to tell most secrets apart, also URLs of the same server. */
+const LONGEST_PREFIX = 64;
+
 /**
  * A function that replaces every part of a text that belongs to one of the values. Many servers
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const find = finderOf(values.filter((value) => value.length >= SHORTEST_SECRET));
+  const finders = new Map(
+    [
+      ...Map.groupBy(
+        values.filter((value) => value.length >= SHORTEST_SECRET),
+        (value) => value.slice(0, LONGEST_PREFIX),
+      ),
+    ].map(([prefix, group]) => [prefix, finderOf(group)]),
+  );
+  /** The prefixes can have different lengths. These are the ones for each start. */
+  const lengths = new Map<string, Set<number>>();
+  for (const prefix of finders.keys()) {
+    const start = prefix.slice(0, SHORTEST_SECRET);
+    lengths.set(start, (lengths.get(start) ?? new Set()).add(prefix.length));
+  }
+  /** An agent can read many secrets and send many small values, so most searches have to be short. */
+  const find = (text: string) => {
+    const possible = new Set<ReturnType<typeof finderOf>>();
+    for (let at = text.length - SHORTEST_SECRET; at >= 0; at -= 1) {
+      for (const length of lengths.get(text.slice(at, at + SHORTEST_SECRET)) ?? []) {
+        const finder = finders.get(text.slice(at, at + length));
+        if (finder) possible.add(finder);
+      }
+    }
+    return [...possible].flatMap((finder) => finder(text).stretches);
+  };
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
       { text, startOf: (index) => index },
@@ -53,7 +80,7 @@ export const redactor = (values: ReadonlyArray<string>) => {
     ];
     return joined(
       readings.flatMap((reading) =>
-        find(reading.text).stretches.map(({ start, end }) => ({
+        find(reading.text).map(({ start, end }) => ({
           start: reading.startOf(start),
           end: reading.startOf(end),
         })),

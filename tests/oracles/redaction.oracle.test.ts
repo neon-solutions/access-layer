@@ -55,7 +55,7 @@ const covered = (text: string, values: ReadonlyArray<string>) =>
       (value) =>
         value.length >= SHORTEST &&
         Array.from(value, (__, inside) => at - inside).some(
-          (start) => start >= 0 && text.slice(start, start + value.length) === value,
+          (start) => start >= 0 && text.startsWith(value, start),
         ),
     ),
   );
@@ -71,7 +71,10 @@ const withoutSecrets = (text: string, values: ReadonlyArray<string>) => {
 // `a` and `b` overlap. The others have a meaning in JSON or in a regular expression.
 const letters = fc.constantFrom("a", "a", "b", "b", "$", '"', "\n", ".");
 const secret = fc.string({ unit: letters, minLength: 1, maxLength: 9 });
+const LONG_START = `https://hooks.example.com/${"-".repeat(50)}/`;
 interface Text {
+  /** What all secrets start with, like the URLs of one server. It is longer than the lookup. */
+  readonly start: string;
   readonly secrets: ReadonlyArray<string>;
   /** A piece is a secret, a part of one, or other text. */
   readonly pieces: ReadonlyArray<{
@@ -82,6 +85,7 @@ interface Text {
   }>;
 }
 const textArbitrary: fc.Arbitrary<Text> = fc.record({
+  start: fc.constantFrom("", "", "", "", LONG_START),
   secrets: fc.array(secret, { maxLength: 4 }),
   pieces: fc.array(
     fc.record({
@@ -93,9 +97,13 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
     { maxLength: 5 },
   ),
 });
-const textOf = ({ secrets, pieces }: Text) =>
-  pieces
-    .map((piece) => `${(secrets[piece.secret] ?? "").slice(piece.from, piece.to)}${piece.other}`)
+const secretsOf = ({ start, secrets }: Text) => secrets.map((value) => start + value);
+const textOf = (plan: Text) =>
+  plan.pieces
+    .map(({ secret: index, from, to, other }) => {
+      const value = plan.secrets[index] ?? "";
+      return `${from === 0 ? plan.start : ""}${value.slice(from, to)}${other}`;
+    })
     .join("");
 const whole = (index: number, other = "") => ({ secret: index, from: 0, to: 9, other });
 
@@ -112,12 +120,21 @@ oracleProperty<Text, string>({
     arbitrary: textArbitrary,
     runs: 300,
     fixedSeeds: [1],
-    states: ["overlap", "touch", "repeats itself", "same start", "too short", "clean"],
+    states: [
+      "overlap",
+      "touch",
+      "repeats itself",
+      "same start",
+      "same long start",
+      "too short",
+      "clean",
+    ],
     constructed: [
       {
         name: "the end of one secret is the start of the next one",
         enters: ["overlap"],
         build: (): Text => ({
+          start: "",
           secrets: ["aaabbb", "bbbaaa"],
           pieces: [whole(0), { secret: 1, from: 3, to: 9, other: "x" }],
         }),
@@ -125,12 +142,13 @@ oracleProperty<Text, string>({
       {
         name: "two secrets in a row",
         enters: ["touch"],
-        build: (): Text => ({ secrets: ["aaabbb"], pieces: [whole(0), whole(0, " ")] }),
+        build: (): Text => ({ start: "", secrets: ["aaabbb"], pieces: [whole(0), whole(0, " ")] }),
       },
       {
         name: "a secret that starts again before it ends",
         enters: ["repeats itself"],
         build: (): Text => ({
+          start: "",
           secrets: ["aaaaaa"],
           pieces: [whole(0), { secret: 0, from: 3, to: 9, other: "x" }],
         }),
@@ -139,19 +157,39 @@ oracleProperty<Text, string>({
         name: "two secrets that start with the same six characters",
         enters: ["same start"],
         build: (): Text => ({
+          start: "",
           secrets: ["aaabbba", "aaabbbb"],
           pieces: [whole(0, " "), whole(1, " ")],
         }),
       },
       {
+        name: "two secrets of different lengths that start with the same six characters",
+        enters: ["same start"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["aaabbba", "aaabbb$$"],
+          pieces: [whole(0, " "), whole(1, " ")],
+        }),
+      },
+      {
+        name: "two secrets with the same long start, and only one is in the text",
+        enters: ["same long start"],
+        build: (): Text => ({
+          start: LONG_START,
+          secrets: ["aab", "abb"],
+          pieces: [whole(1, " "), { secret: 0, from: 0, to: 2, other: "x" }],
+        }),
+      },
+      {
         name: "a secret of five characters",
         enters: ["too short"],
-        build: (): Text => ({ secrets: ["aabba"], pieces: [whole(0, " ")] }),
+        build: (): Text => ({ start: "", secrets: ["aabba"], pieces: [whole(0, " ")] }),
       },
       {
         name: "a text without a secret",
         enters: ["clean"],
         build: (): Text => ({
+          start: "",
           secrets: ["aabbaa"],
           pieces: [{ secret: 0, from: 1, to: 9, other: "x" }],
         }),
@@ -159,7 +197,7 @@ oracleProperty<Text, string>({
     ],
   },
   reached: (plan) => {
-    const { secrets } = plan;
+    const secrets = secretsOf(plan);
     const text = textOf(plan);
     const starts = secrets
       .filter((value) => value.length >= SHORTEST)
@@ -180,6 +218,9 @@ oracleProperty<Text, string>({
       )
         ? ["same start"]
         : []),
+      ...(plan.start !== "" && starts.length > 0 && new Set(secrets).size > 1
+        ? ["same long start"]
+        : []),
       ...(pairs.some(([a, b]) => a.value === b.value && a.at < b.at && b.at < a.end)
         ? ["repeats itself"]
         : []),
@@ -191,9 +232,9 @@ oracleProperty<Text, string>({
         : []),
     ];
   },
-  model: (plan) => withoutSecrets(textOf(plan), plan.secrets),
+  model: (plan) => withoutSecrets(textOf(plan), secretsOf(plan)),
   driver: (plan, observe) => {
-    attempt(observe, () => observe("text", redactor(plan.secrets)(textOf(plan))));
+    attempt(observe, () => observe("text", redactor(secretsOf(plan))(textOf(plan))));
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
