@@ -27,7 +27,9 @@ const readConstraints = (text: string | null): Constraints | null =>
 const writeConstraints = (constraints: Constraints | null | undefined) =>
   constraints && Object.keys(constraints).length > 0 ? JSON.stringify(constraints) : null;
 
-const toRule = (row: GrantRow): GrantRule => ({
+type RuleRow = Pick<GrantRow, "id" | "capability" | "approval" | "constraints" | "createdAt">;
+
+const toRule = (row: RuleRow): GrantRule => ({
   id: row.id,
   capability: row.capability,
   approval: row.approval,
@@ -83,6 +85,7 @@ export class Grants extends Context.Service<
     /** Grants that count right now. */
     readonly active: (input: {
       readonly agentId: string;
+      readonly capability?: string;
     }) => Effect.Effect<ReadonlyArray<GrantRule>, Unavailable>;
     readonly list: (input: {
       readonly agentId: string;
@@ -131,10 +134,20 @@ export class Grants extends Context.Service<
     const counts = (now: Date) =>
       sql`(status = 'active' and ("expiresAt" is null or "expiresAt" > ${now}))`;
 
-    const active: Grants["Service"]["active"] = Effect.fn("grants.active")(function* ({ agentId }) {
+    const active: Grants["Service"]["active"] = Effect.fn("grants.active")(function* ({
+      agentId,
+      capability,
+    }) {
       const now = new Date(yield* Clock.currentTimeMillis);
-      const rows = yield* sql<GrantRow>`select * from "agentCapabilityGrant"
-        where "agentId" = ${agentId} and ${counts(now)}`;
+      // Match the literal prefix, including dots and underscores in tool names.
+      const matching =
+        capability === undefined
+          ? sql``
+          : sql`and (capability = ${capability}
+        or (right(capability, 2) = '.*' and starts_with(${capability}, left(capability, -1))))`;
+      const rows =
+        yield* sql<RuleRow>`select id, capability, approval, constraints, "createdAt" from "agentCapabilityGrant"
+        where "agentId" = ${agentId} and ${counts(now)} ${matching}`;
       return rows.map(toRule);
     }, orUnavailable("Reading the grants"));
 

@@ -51,6 +51,7 @@
     "typecheck": "tsc --noEmit && pnpm --recursive run typecheck",
     "lint": "effect-tsgo oxlint --type-aware --deny-warnings src tests scripts",
     "test": "vitest run",
+    "bench": "node scripts/bench.ts",
     "lint:oracles": "eslint tests/oracles src",
     "gaps:oracles": "oracle-gaps --package . --config vitest.oracle.config.ts --seed 20261228 --no-store",
     "prepublishOnly": "pnpm run build",

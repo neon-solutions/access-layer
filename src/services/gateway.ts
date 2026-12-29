@@ -137,17 +137,6 @@ export class Gateway extends Context.Service<
         (entry) => Effect.sync(() => open.delete(entry)),
       );
 
-    const rulesFor = Effect.fn("gateway.rules")(function* (agent: AgentIdentity) {
-      const rules = yield* grants.active({ agentId: agent.agentId });
-      const { only } = agent;
-      const permitted = (capability: string) =>
-        only === undefined || only.some((limit) => covers(limit, capability));
-      return (capability: string, args?: Args) =>
-        permitted(capability)
-          ? decide(rules, capability, args)
-          : ({ allowed: false, violated: [] } as const);
-    });
-
     const approvalsFor = ({ only }: AgentIdentity, rules: ReadonlyArray<GrantRule>) => {
       const listed = listedApprovals(rules);
       return (capability: string) =>
@@ -183,8 +172,11 @@ export class Gateway extends Context.Service<
         yield* refused(agent, capability, { expired: true });
         return yield* new Forbidden({ message: "This agent expired" });
       }
-      const check = yield* rulesFor(agent);
-      const decision = check(capability, input.arguments);
+      const rules = yield* grants.active({ agentId: agent.agentId, capability });
+      const decision =
+        agent.only === undefined || agent.only.some((limit) => covers(limit, capability))
+          ? decide(rules, capability, input.arguments)
+          : ({ allowed: false, violated: [] } as const);
       if (!decision.allowed) {
         yield* refused(
           agent,
@@ -224,8 +216,10 @@ export class Gateway extends Context.Service<
       });
     });
 
-    const tools: Gateway["Service"]["tools"] = Effect.fn("gateway.tools")(function* ({ agent }) {
-      const approvalFor = approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
+    const toolsFor = Effect.fn("gateway.tools")(function* (
+      agent: AgentIdentity,
+      approvalFor: ReturnType<typeof approvalsFor>,
+    ) {
       const rows = yield* servers.enabled({ organizationId: agent.organizationId });
       return rows.flatMap((server) =>
         server.tools.flatMap((tool) => {
@@ -238,10 +232,10 @@ export class Gateway extends Context.Service<
     const isExpired = (expiresAt: string | null, now: number) =>
       expiresAt !== null && Date.parse(expiresAt) <= now;
 
-    const secretsFor: Gateway["Service"]["secrets"] = Effect.fn("gateway.secrets")(function* ({
-      agent,
-    }) {
-      const approvalFor = approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
+    const secretsFor = Effect.fn("gateway.secrets")(function* (
+      agent: AgentIdentity,
+      approvalFor: ReturnType<typeof approvalsFor>,
+    ) {
       const all = yield* secrets.list({ organizationId: agent.organizationId });
       const now = yield* Clock.currentTimeMillis;
       return all.flatMap((secret) => {
@@ -265,14 +259,20 @@ export class Gateway extends Context.Service<
       });
     });
 
+    const listing = Effect.fn("gateway.listing")(function* (agent: AgentIdentity) {
+      return approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
+    });
+
     return Gateway.of({
-      tools,
-      secrets: secretsFor,
+      tools: ({ agent }) => Effect.flatMap(listing(agent), (approval) => toolsFor(agent, approval)),
+      secrets: ({ agent }) =>
+        Effect.flatMap(listing(agent), (approval) => secretsFor(agent, approval)),
       access: Effect.fn("gateway.access")(function* ({ agent }) {
-        const callable = yield* tools({ agent });
+        const approvalFor = yield* listing(agent);
+        const callable = yield* toolsFor(agent, approvalFor);
         return {
           agent: { id: agent.agentId, name: agent.name, organization: agent.organization },
-          secrets: yield* secretsFor({ agent }),
+          secrets: yield* secretsFor(agent, approvalFor),
           tools: callable.map(({ server, tool, approval }) => ({
             server: server.slug,
             name: tool.name,

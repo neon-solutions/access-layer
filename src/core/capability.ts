@@ -175,20 +175,34 @@ const decidesCalls = (grant: GrantRule, newer: ReadonlyArray<GrantRule>) => {
  * every call that is allowed, and `null` when no grant covers it.
  */
 export const listedApprovals = (grants: ReadonlyArray<GrantRule>) => {
-  // Most tools of a server have the same grants.
+  if (grants.length === 0) return () => null;
+  // All names matched by the same most-specific pattern have the same candidates.
+  const groups = Map.groupBy(grants, (grant) => grant.capability);
   const known = new Map<string, ApprovalMode>();
-  return (capability: string): ApprovalMode | null => {
-    const candidates = deciding(grants, capability);
-    if (candidates.length === 0) return null;
-    const key = candidates.map(({ id }) => id).join(" ");
-    const before = known.get(key);
-    if (before) return before;
+  const approval = (pattern: string, group: ReadonlyArray<GrantRule>) => {
+    const previous = known.get(pattern);
+    if (previous) return previous;
+    const candidates = group.toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const isAutomatic = candidates.some(
       (grant, index) =>
         grant.approval === "auto" && decidesCalls(grant, candidates.slice(0, index)),
     );
     const mode = isAutomatic ? "auto" : "required";
-    known.set(key, mode);
+    known.set(pattern, mode);
     return mode;
+  };
+  return (capability: string): ApprovalMode | null => {
+    const exact = groups.get(capability);
+    if (exact) return approval(capability, exact);
+    // A tool name can itself contain dots. Try the longest prefix first.
+    let prefix = capability;
+    for (;;) {
+      const dot = prefix.lastIndexOf(".");
+      if (dot === -1) return null;
+      prefix = prefix.slice(0, dot);
+      const pattern = prefix + ".*";
+      const group = groups.get(pattern);
+      if (group) return approval(pattern, group);
+    }
   };
 };
