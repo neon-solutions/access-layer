@@ -38,7 +38,8 @@ The laws:
 The model of "types fit" is a small function that decides whether a JSON value fits a shape. It
 never sees a schema or a type. The driver writes each value into a program and asks the TypeScript
 compiler. The samples leave out required fields and give fields a wrong type, so a type that is too
-wide fails as well as one that is too narrow.
+wide fails as well as one that is too narrow. Each literal and scalar alternative gets its own
+call. Search compares the same words in composed and decomposed Unicode spellings.
 
 Limits. Arguments that a shape does not mention are not judged, because JSON Schema allows them and
 TypeScript warns about them. `not`, `if`, `patternProperties`, `$anchor` and references to other
@@ -101,7 +102,7 @@ interface Arguments extends Fields<Shape> {
   readonly open: "no" | "true" | "schema" | "pattern";
 }
 
-const NAMES = ["a", "b", "c-d", "e"] as const;
+const NAMES = ["a", "b", "c-d", "e", "日本語", 'a"b'] as const;
 const nameOf = (index: number, prefix = "") => `${prefix}${NAMES[index] ?? `f${index}`}`;
 const CHOICE_PREFIX = "x_";
 
@@ -110,10 +111,23 @@ const simple: fc.Arbitrary<Simple> = fc.oneof(
   fc.record({ kind: fc.constant("scalar" as const), of: scalar }),
   fc.record({
     kind: fc.constant("literals" as const),
-    values: fc.uniqueArray(fc.constantFrom<string | number | boolean>("on", "off", 1, -2.5, true), {
-      minLength: 1,
-      maxLength: 3,
-    }),
+    values: fc.uniqueArray(
+      fc.constantFrom<string | number | boolean>(
+        "on",
+        "off",
+        'say "hi"',
+        "two\nlines",
+        0,
+        1,
+        -2.5,
+        true,
+        false,
+      ),
+      {
+        minLength: 1,
+        maxLength: 3,
+      },
+    ),
   }),
   fc.record({
     kind: fc.constant("either" as const),
@@ -150,7 +164,7 @@ const shape: fc.Arbitrary<Shape> = fc.oneof(
   },
 );
 const argumentsArbitrary: fc.Arbitrary<Arguments> = fc.record({
-  fields: fc.array(field(shape), { maxLength: 4 }),
+  fields: fc.array(field(shape), { maxLength: NAMES.length }),
   spelling,
   choice: fc.array(fc.array(field(simple), { minLength: 1, maxLength: 2 }), { maxLength: 2 }),
   choiceSpelling: fc.constantFrom("beside" as const, "in allOf" as const),
@@ -388,6 +402,13 @@ const STRANGERS: ReadonlyArray<Json> = ["stranger", 41, null, ["text", 7]];
 const without = (value: JsonObject, name: string): JsonObject =>
   Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
 
+const alternativesOf = (value: Shape): ReadonlyArray<Json> => {
+  if (value.kind === "literals") return value.values;
+  if (value.kind === "either") return value.of.map((of) => example({ kind: "scalar", of }));
+  if (value.kind === "list") return [[], [example({ kind: "scalar", of: value.of }), null]];
+  return [];
+};
+
 const samplesOf = (args: Arguments): ReadonlyArray<JsonObject> => {
   const base = Object.fromEntries(
     args.fields.map((each, index) => [nameOf(index), example(each.shape)] as const),
@@ -416,6 +437,9 @@ const samplesOf = (args: Arguments): ReadonlyArray<JsonObject> => {
       ...STRANGERS.map((stranger) => ({ ...first, [name]: stranger })),
     ]),
     ...nested,
+    ...args.fields.flatMap((each, index) =>
+      alternativesOf(each.shape).map((value) => ({ ...first, [nameOf(index)]: value })),
+    ),
     ...args.fields.flatMap((each, index) =>
       each.shape.kind === "values" ? [{ ...first, [nameOf(index)]: { any: null } }] : [],
     ),
@@ -513,8 +537,32 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
       "nested record",
       "open",
       "nothing needed",
+      "mixed literals",
+      "quoted argument names",
     ],
     constructed: [
+      {
+        name: "literal alternatives and quoted names behind a reference",
+        enters: ["ref", "mixed literals", "quoted argument names"],
+        build: (base): Arguments =>
+          inline(
+            {
+              spelling: "ref",
+              fields: [
+                text(true),
+                number(false),
+                text(false),
+                number(true),
+                { ...text(true), shape: { kind: "literals", values: ['say "hi"', false, 0] } },
+                {
+                  ...text(true),
+                  shape: { kind: "either", of: ["boolean", "string"], listed: true },
+                },
+              ],
+            },
+            base,
+          ),
+      },
       {
         name: "one of two optional arguments is needed",
         enters: ["one of two needed"],
@@ -627,6 +675,14 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
   reached: ({ args }) => [
     ...(args.choice.length > 0 && args.choiceSpelling === "beside" ? ["choice beside fields"] : []),
     ...(args.choice.length > 0 && args.choiceSpelling === "in allOf" ? ["choice in allOf"] : []),
+    ...(args.fields.some(
+      ({ shape: value }) =>
+        value.kind === "literals" &&
+        new Set(value.values.map((literal) => typeof literal)).size > 1,
+    )
+      ? ["mixed literals"]
+      : []),
+    ...(args.fields.length >= NAMES.length ? ["quoted argument names"] : []),
     ...(args.oneNeeded ? ["one of two needed"] : []),
     ...(args.spelling.includes("ref") ? ["ref"] : []),
     ...(args.spelling.includes("allOf") ? ["allOf"] : []),
@@ -1396,15 +1452,27 @@ oracleProperty({
   histories: {
     arbitrary: fc.record({
       query: words,
-      between: fc.constantFrom(" ", ", ", "_", " - ", "\n"),
+      between: fc.constantFrom(" ", ", ", "_", " - ", "\n", "🚀", "/"),
       name: words,
       description: words,
       loud: fc.boolean(),
     }),
     runs: 100,
     fixedSeeds: [1],
-    states: ["another script", "several words"],
+    states: ["another script", "several words", "repeated in both fields", "accented"],
     constructed: [
+      {
+        name: "one accented word twice, in both the name and description",
+        enters: ["repeated in both fields", "accented"],
+        build: (base) => ({
+          ...base,
+          query: ["café" as const, "café" as const],
+          between: "🚀" as const,
+          name: ["café" as const],
+          description: ["café" as const],
+          loud: true,
+        }),
+      },
       {
         name: "a query in another script",
         enters: ["another script"],
@@ -1426,6 +1494,17 @@ oracleProperty({
       ? ["another script"]
       : []),
     ...(query.length > 1 ? ["several words"] : []),
+    ...(query.some(
+      (word, index) =>
+        query.indexOf(word) < index && name.includes(word) && description.includes(word),
+    )
+      ? ["repeated in both fields"]
+      : []),
+    ...(query.some(
+      (word) => word.normalize("NFD") !== word && [...name, ...description].includes(word),
+    )
+      ? ["accented"]
+      : []),
   ],
   // The words are data here, so the model never has to split a text.
   model: ({ query, name, description }) =>
@@ -1434,12 +1513,13 @@ oracleProperty({
       0,
     ),
   driver: ({ query, between, name, description, loud }, observe) => {
-    const asked = query.join(between);
+    const asked = loud ? query.join(between).toUpperCase() : query.join(between);
     attempt(observe, () => {
-      observe(
-        "score",
-        matches(loud ? asked.toUpperCase() : asked, name.join("_"), description.join(" ")),
-      );
+      const title = name.join("_");
+      const details = description.join(" ");
+      observe("score", matches(asked, title, details));
+      observe("query in NFD", matches(asked.normalize("NFD"), title, details));
+      observe("tool in NFD", matches(asked, title.normalize("NFD"), details.normalize("NFD")));
     });
   },
   check: (_, observations, expected) => {
@@ -1447,6 +1527,8 @@ oracleProperty({
     return (
       differs("error", "found by words", seen.get("error"), undefined) ??
       differs("score", "found by words", seen.get("score"), expected) ??
+      differs("query in NFD", "found by words", seen.get("query in NFD"), expected) ??
+      differs("tool in NFD", "found by words", seen.get("tool in NFD"), expected) ??
       pass
     );
   },
@@ -1455,7 +1537,17 @@ oracleProperty({
       name: "a word that nobody finds",
       law: "found by words",
       history: { constructed: "a query in another script" },
-      corrupt: () => [{ checkpoint: "score", value: 0 }],
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "score" ? { ...entry, value: 0 } : entry)),
+    },
+    {
+      name: "an accent counts only for composed characters",
+      law: "found by words",
+      history: { constructed: "one accented word twice, in both the name and description" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "query in NFD" ? { ...entry, value: 0 } : entry,
+        ),
     },
   ],
 });
@@ -1632,6 +1724,9 @@ type Rule =
   | "an optional argument"
   | "a needed argument"
   | "a text"
+  | "an object or text"
+  | "a list or null"
+  | "true schema"
   | "one of two objects"
   | "a constant object"
   | "an empty object"
@@ -1664,6 +1759,9 @@ const simpleRule = fc.constantFrom<Rule>(
   "an optional argument",
   "a needed argument",
   "a text",
+  "an object or text",
+  "a list or null",
+  "true schema",
   "one of two objects",
   "a constant object",
   "an empty object",
@@ -1743,6 +1841,12 @@ const spellRules = ({ rule, shared, levels, times }: Rules): JsonObject => {
         return put(ONE_NAME);
       case "a needed argument":
         return put({ ...ONE_NAME, required: ["id"] });
+      case "true schema":
+        return true;
+      case "an object or text":
+        return put({ type: ["string", "object"] });
+      case "a list or null":
+        return put({ type: ["null", "array"] });
       case "a text":
         return put({ type: "string" });
       case "one of two objects":
@@ -1789,6 +1893,8 @@ const allowsNothing = (rule: Rule): boolean => {
   if (typeof rule === "string") {
     return [
       "an optional argument",
+      "an object or text",
+      "true schema",
       "an empty object",
       "an object or an empty one",
       "at least no argument",
@@ -1842,6 +1948,18 @@ oracleProperty<Rules, boolean>({
     fixedSeeds: [1],
     states: ["needed", "not needed", "repeats", "contains itself", "loop", "deep", "on two levels"],
     constructed: [
+      {
+        name: "two alternatives allow an object",
+        enters: ["needed"],
+        build: () =>
+          single({ any: ["true schema", "an object or text", "a list or null"], as: "oneOf" }),
+      },
+      {
+        name: "only the object in a union allows an empty object",
+        enters: ["not needed"],
+        build: () =>
+          single({ any: ["nothing at all", "an object or text", "a list or null"], as: "oneOf" }),
+      },
       {
         name: "all of two parts, and one needs an argument",
         enters: ["needed"],

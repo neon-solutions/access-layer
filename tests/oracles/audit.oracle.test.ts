@@ -66,7 +66,7 @@ interface Recorded {
   readonly actor: Actor;
   readonly action: string;
   readonly target: string;
-  readonly outcome: "ok" | "denied" | undefined;
+  readonly outcome: AuditEvent["outcome"] | undefined;
   readonly detail: Readonly<Record<string, unknown>> | undefined;
 }
 const anyValue = fc.oneof(text, fc.double({ noNaN: true, noDefaultInfinity: true }), fc.boolean());
@@ -95,7 +95,7 @@ const recorded: fc.Arbitrary<Recorded> = fc.record({
   }),
   action: fc.constantFrom("secret.read", "tool.call"),
   target: text,
-  outcome: fc.constantFrom(undefined, "ok" as const, "denied" as const),
+  outcome: fc.constantFrom<Recorded["outcome"]>(undefined, "ok", "denied", "pending", "error"),
   detail: fc.option(
     fc.dictionary(text, fc.oneof(text, fc.constant(undefined), nested), {
       maxKeys: 3,
@@ -157,18 +157,28 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
   },
   histories: {
     arbitrary: fc.record({
-      entries: fc.array(recorded, { maxLength: 5 }),
+      entries: fc.array(recorded, { maxLength: 8 }),
       filter: fc.record({
-        action: fc.constantFrom(null, null, "secret.read"),
-        actorId: fc.constantFrom(null, null, "usr_1"),
-        outcome: fc.constantFrom(null, null, "denied"),
-        before: fc.constantFrom(null, null, 1, 3),
-        limit: fc.constantFrom(100, 100, 2),
+        action: fc.constantFrom(null, null, "secret.read", "tool.call"),
+        actorId: fc.constantFrom(null, null, "usr_1", "usr_2"),
+        outcome: fc.constantFrom(null, null, "denied", "error", "pending", "ok"),
+        before: fc.constantFrom(null, null, 1, 3, 8, 9),
+        limit: fc.constantFrom(100, 100, 2, 1),
       }),
     }),
     runs: 60,
     fixedSeeds: [1],
-    states: ["cut", "replaced", "equal keys", "filtered", "limited", "empty"],
+    states: [
+      "cut",
+      "replaced",
+      "equal keys",
+      "filtered",
+      "limited",
+      "empty",
+      "multiple pages",
+      "combined filters",
+      "empty page",
+    ],
     constructed: [
       {
         name: "a long name and a NUL in the arguments",
@@ -207,13 +217,35 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
         }),
       },
       {
+        name: "one entry per page with all four filters",
+        enters: ["multiple pages", "combined filters"],
+        build: () => ({
+          entries: [
+            plain,
+            { ...plain, outcome: "error" },
+            { ...plain, action: "tool.call" },
+            { ...plain, outcome: "ok" },
+            { ...plain, actor: { type: "user", id: "usr_2", name: "Grace" } },
+            { ...plain, outcome: "pending" },
+            plain,
+            plain,
+          ],
+          filter: { action: "secret.read", actorId: "usr_1", outcome: "ok", before: 8, limit: 1 },
+        }),
+      },
+      {
+        name: "there is nothing before the first entry",
+        enters: ["empty page"],
+        build: () => ({ entries: [plain], filter: { ...everything, before: 1 } }),
+      },
+      {
         name: "nothing happened yet",
         enters: ["empty"],
         build: () => ({ entries: [], filter: everything }),
       },
     ],
   },
-  reached: ({ entries, filter }) => {
+  reached: ({ entries, filter }, _, expected) => {
     const all = JSON.stringify(entries);
     return [
       ...(entries.some(({ target }) => target.length > 5000) ? ["cut"] : []),
@@ -226,6 +258,11 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
         : []),
       ...(entries.length > filter.limit ? ["limited"] : []),
       ...(entries.length === 0 ? ["empty"] : []),
+      ...(entries.length > 0 && expected.length === 0 ? ["empty page"] : []),
+      ...(expected.length > filter.limit ? ["multiple pages"] : []),
+      ...(Object.values(filter).every((value) => value !== null) && expected.length > 0
+        ? ["combined filters"]
+        : []),
     ];
   },
   model: ({ entries, filter }) =>
@@ -248,8 +285,7 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
           (filter.outcome === null || entry.outcome === filter.outcome) &&
           (filter.before === null || entry.seq < filter.before),
       )
-      .toReversed()
-      .slice(0, filter.limit),
+      .toReversed(),
   driver: ({ entries, filter }, observe) =>
     attemptAsync(observe, async () => {
       const { run, Audit } = await services.get();
@@ -268,30 +304,45 @@ oracleProperty<Records, ReadonlyArray<unknown>>({
             yield* audit.record({ ...plain, outcome: "error", detail: {}, organizationId: other });
             yield* TestClock.adjust("1 minute");
           }
-          const listed = yield* audit.list({
-            organizationId,
-            limit: filter.limit,
-            before: filter.before ?? undefined,
-            action: filter.action ?? undefined,
-            actorId: filter.actorId ?? undefined,
-            outcome: filter.outcome ?? undefined,
-          });
+          const page = (before: number | undefined) =>
+            audit.list({
+              organizationId,
+              limit: filter.limit,
+              before,
+              action: filter.action ?? undefined,
+              actorId: filter.actorId ?? undefined,
+              outcome: filter.outcome ?? undefined,
+            });
+          let listed = yield* page(filter.before ?? undefined);
+          const all = [...listed];
+          observe("first page", listed.length);
+          // A repeated cursor must fail the comparison instead of keeping the test alive.
+          while (listed.length === filter.limit && all.length <= entries.length) {
+            listed = yield* page(listed.at(-1)?.seq);
+            all.push(...listed);
+          }
           observe(
             "listed",
-            listed.map((entry) => {
+            all.map((entry) => {
               const { hash: _, at: written, ...rest } = entry;
               return { ...rest, minute: (Date.parse(written) - start) / 60_000 };
             }),
           );
-          observe("hashes", new Set(listed.map((entry) => entry.hash)).size);
+          observe("hashes", new Set(all.map((entry) => entry.hash)).size);
           observe("check", yield* audit.verify({ organizationId }));
         }),
       );
     }),
-  check: ({ entries }, observations, expected) => {
+  check: ({ entries, filter }, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "records", seen.get("error"), undefined) ??
+      differs(
+        "first page",
+        "records",
+        seen.get("first page"),
+        Math.min(filter.limit, expected.length),
+      ) ??
       differs("listed", "records", seen.get("listed"), expected) ??
       differs("hashes", "records", seen.get("hashes"), expected.length) ??
       differs("check", "untouched", seen.get("check"), {
@@ -773,7 +824,7 @@ const changes = Object.keys(CHANGES).filter((name): name is Change => name in CH
 interface Copies {
   readonly changes: ReadonlyArray<Change>;
   /** What the first of two sinks does. */
-  readonly sink: "takes them" | "fails" | "hangs";
+  readonly sink: "takes them" | "fails" | "hangs" | "recovers";
 }
 
 const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
@@ -806,11 +857,11 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   histories: {
     arbitrary: fc.record({
       changes: fc.array(fc.constantFrom(...changes), { minLength: 1, maxLength: 7 }),
-      sink: fc.constantFrom("takes them" as const, "fails" as const, "hangs" as const),
+      sink: fc.constantFrom<Copies["sink"]>("takes them", "fails", "hangs", "recovers"),
     }),
     runs: 30,
     fixedSeeds: [1],
-    states: [...changes, "fails", "hangs"],
+    states: [...changes, "fails", "hangs", "recovers"],
     constructed: [
       {
         name: "one change of each kind",
@@ -823,13 +874,21 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         build: () => ({ changes: ["alone", "saved"], sink: "fails" }),
       },
       {
+        name: "a sink recovers between two entries of one change",
+        enters: ["recovers"],
+        build: () => ({ changes: ["saved", "refused", "part of a saved one"], sink: "recovers" }),
+      },
+      {
         name: "the first sink never answers",
         enters: ["hangs"],
         build: () => ({ changes: ["alone", "saved"], sink: "hangs" }),
       },
     ],
   },
-  reached: ({ changes: made, sink }) => [...made, ...(sink === "takes them" ? [] : [sink])],
+  reached: ({ changes: made, sink }, _, expected) => [
+    ...made,
+    ...(sink !== "takes them" && expected.length >= (sink === "recovers" ? 2 : 1) ? [sink] : []),
+  ],
   model: ({ changes: made }) => made.flatMap(namesOf),
   driver: ({ changes: made, sink }, observe) =>
     attemptAsync(observe, async () => {
@@ -841,12 +900,13 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       const first: Array<AuditEvent> = [];
       let hanging = 0;
       sinks.first = async (event) => {
-        if (sink === "fails") throw new Error("The logging service is down");
+        first.push(event);
+        if (sink === "fails" || (sink === "recovers" && first.length === 1))
+          throw new Error("The logging service is down");
         if (sink === "hangs") {
           hanging += 1;
           await new Promise(() => {});
         }
-        first.push(event);
       };
       sinks.second = async (event) => {
         received.push(event);
@@ -930,14 +990,11 @@ oracleProperty<Copies, ReadonlyArray<string>>({
             );
           };
           observe("received", received.length === saved.length && received.every(isSaved));
-          observe(
-            "received by the first",
-            sink === "takes them" ? first.length === saved.length && first.every(isSaved) : null,
-          );
+          observe("received by the first", first.length === saved.length && first.every(isSaved));
         }),
       );
     }),
-  check: ({ changes: made, sink }, observations, expected) => {
+  check: ({ changes: made }, observations, expected) => {
     const seen = byCheckpoint(observations);
     for (const [index, kind] of made.entries()) {
       const answer = {
@@ -957,16 +1014,20 @@ oracleProperty<Copies, ReadonlyArray<string>>({
     return (
       differs("saved", "copies", seen.get("saved"), expected) ??
       differs("received", "copies", seen.get("received"), true) ??
-      differs(
-        "received by the first",
-        "copies",
-        seen.get("received by the first"),
-        sink === "takes them" ? true : null,
-      ) ??
+      differs("received by the first", "copies", seen.get("received by the first"), true) ??
       pass
     );
   },
   calibrations: [
+    {
+      name: "a failed sink stops receiving the rest of the transaction",
+      law: "copies",
+      history: { constructed: "a sink recovers between two entries of one change" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "received by the first" ? { ...entry, value: false } : entry,
+        ),
+    },
     {
       name: "a sink misses an entry",
       law: "copies",

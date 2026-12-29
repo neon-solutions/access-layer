@@ -29,7 +29,7 @@ The server numbers the calls that it gets. A program that sends the numbers it h
 shows its path, so the check compares only what the server got with what the program returned.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
-import { Effect, Fiber, Result } from "effect";
+import { Effect, Fiber, Predicate, Result } from "effect";
 import { TestClock } from "effect/testing";
 import * as fc from "fast-check";
 import { afterAll } from "vitest";
@@ -37,6 +37,7 @@ import { afterAll } from "vitest";
 import type { CodeRuntime } from "../../src/adapters/contracts.ts";
 import type { Unavailable } from "../../src/api/errors.ts";
 import type { ExecutionResult } from "../../src/services/executions.ts";
+import { BASE_URL } from "../support/app.ts";
 import { sharedPrograms } from "./shared.ts";
 import { attemptAsync, byCheckpoint } from "./support.ts";
 
@@ -129,6 +130,7 @@ const calm = { answers: "all", refuse: [], newTool: false } as const;
 
 interface Expected {
   readonly calls: number;
+  readonly sentOrRefused: ReadonlyArray<string>;
   readonly requests: number;
   readonly refused: number;
   readonly wrong: number;
@@ -159,6 +161,7 @@ oracleProperty<Plan, Expected>({
       "resumed twice",
       "refused",
       "equal calls",
+      "equal calls with opposite decisions",
       "answers in another order than the calls",
       "new tool while it waits",
       "random",
@@ -179,6 +182,19 @@ oracleProperty<Plan, Expected>({
             { ...note, tool: "publish", text: "b", next: "publish" },
             { ...note, text: "function" },
             { ...note, tool: "publish", text: "null", next: "note" },
+          ],
+        }),
+      },
+      {
+        name: "equal publishes with opposite decisions and separate continuations",
+        enters: ["resumed twice", "equal calls with opposite decisions"],
+        build: () => ({
+          ...calm,
+          answers: "one",
+          refuse: [true, false],
+          branches: [
+            { ...note, tool: "publish", next: "note" },
+            { ...note, tool: "publish", next: "note" },
           ],
         }),
       },
@@ -260,6 +276,13 @@ oracleProperty<Plan, Expected>({
       ["refused", refuse.slice(0, publishes).includes(true)],
       ["equal calls", equal.length > 0],
       [
+        "equal calls with opposite decisions",
+        branches.length === 2 &&
+          equal.some((branch) => branch.tool === "publish") &&
+          Boolean(refuse[0]) !== Boolean(refuse[1]) &&
+          branches.every((branch) => branch.next !== "publish"),
+      ],
+      [
         "answers in another order than the calls",
         branches.some(
           (each, index) =>
@@ -279,6 +302,12 @@ oracleProperty<Plan, Expected>({
     const publishes = calls.filter((each) => each === "publish").length;
     return {
       calls: calls.length,
+      sentOrRefused: branches
+        .flatMap((branch) => [
+          ...(isWrong(branch) ? [] : [`${branch.tool} ${branch.ms} ${branch.text}`]),
+          ...(branch.next ? [`${branch.next} ${branch.ms} after`] : []),
+        ])
+        .toSorted(),
       requests: publishes,
       refused: refuse.slice(0, publishes).filter(Boolean).length,
       wrong: branches.filter(isWrong).length,
@@ -298,16 +327,18 @@ oracleProperty<Plan, Expected>({
       const runs: Array<
         Array<{ readonly position: number; readonly index: number; readonly answer: string }>
       > = [];
+      const inputs: Array<Array<string>> = [];
       const recorded: CodeRuntime = {
         run: (one) => {
-          let calls = 0;
+          const calls: Array<string> = [];
+          inputs.push(calls);
           const got: (typeof runs)[number] = [];
           runs.push(got);
           return all.quickJs.run({
             ...one,
             callTool: async (call) => {
               // The program makes its calls in the same order each time.
-              const index = (calls += 1);
+              const index = calls.push(JSON.stringify(call));
               const outcome = await one.callTool(call);
               if (outcome.type !== "suspend") {
                 const answer = outcome.type === "error" ? outcome.message : outcome.json;
@@ -330,7 +361,11 @@ oracleProperty<Plan, Expected>({
           let executionId = "";
           let named = true;
           const requests = new Set<string>();
+          const describe = (name: string, text: string, ms: number) =>
+            `${name} ${ms} ${text.split(" ", 1)[0]}`;
+          const refused: Array<string> = [];
           for (let round = 0; result.status === "awaiting_approval" && round < 10; round += 1) {
+            named &&= executionId === "" || executionId === result.executionId;
             executionId = result.executionId;
             // Requests of the same moment have no order, and the person needs one.
             const open = (yield* approvals.list({ organizationId, pending: true }))
@@ -338,7 +373,12 @@ oracleProperty<Plan, Expected>({
               .toSorted((one, two) =>
                 JSON.stringify(one.arguments) < JSON.stringify(two.arguments) ? -1 : 1,
               );
-            const asked = result.approvals.map(({ url }) => String(url.split("/").at(-1)));
+            const asked = result.approvals.map(({ url, capability }) => {
+              const id = String(url.split("/").at(-1));
+              named &&=
+                capability === "tools.notebook.publish" && url === `${BASE_URL}/approvals/${id}`;
+              return id;
+            });
             for (const id of asked) requests.add(id);
             named &&=
               open.length > 0 &&
@@ -354,11 +394,17 @@ oracleProperty<Plan, Expected>({
                 grant: { capability: "tools.notebook.other" },
               });
             }
-            for (const { id } of history.answers === "one" ? open.slice(0, 1) : open) {
+            for (const { id, arguments: args } of history.answers === "one"
+              ? open.slice(0, 1)
+              : open) {
+              const decision = refuse.shift() ? "deny" : "approve";
+              if (decision === "deny" && Predicate.isReadonlyObject(args)) {
+                refused.push(describe("publish", String(args["text"]), Number(args["ms"])));
+              }
               yield* approvals.decide({
                 organizationId,
                 approvalId: id,
-                decision: refuse.shift() ? "deny" : "approve",
+                decision,
                 reason: "Not now",
                 userId,
                 actor,
@@ -375,6 +421,18 @@ oracleProperty<Plan, Expected>({
           observe("approvals", named);
           observe("requests", requests.size);
           observe("arrivals", arrivals.length);
+          observe(
+            "sent or refused",
+            [
+              ...refused,
+              ...arrivals.map(({ tool: name, text, ms }) => describe(name, text, ms)),
+            ].toSorted(),
+          );
+          const lastInputs = inputs.at(-1) ?? [];
+          observe(
+            "replayed arguments",
+            inputs.every((calls) => calls.every((value, index) => value === lastInputs[index])),
+          );
           observe(
             "answers",
             answers
@@ -426,7 +484,7 @@ oracleProperty<Plan, Expected>({
         recorded,
       );
     }),
-  check: (_, observations, { calls, refused, wrong, tooMuch, requests }) => {
+  check: (_, observations, { calls, refused, wrong, tooMuch, requests, sentOrRefused }) => {
     const seen = byCheckpoint(observations);
     const arrived = calls - refused;
     return (
@@ -437,6 +495,8 @@ oracleProperty<Plan, Expected>({
         logs: ["done"],
       }) ??
       differs("arrivals", "once", seen.get("arrivals"), arrived) ??
+      differs("sent or refused", "once", seen.get("sent or refused"), sentOrRefused) ??
+      differs("replayed arguments", "same path", seen.get("replayed arguments"), true) ??
       differs(
         "answers",
         "once",
@@ -454,11 +514,20 @@ oracleProperty<Plan, Expected>({
       ) ??
       differs("approvals", "answers", seen.get("approvals"), true) ??
       differs("requests", "same path", seen.get("requests"), requests) ??
-      (seen.has("again") ? differs("again", "answers", seen.get("again"), true) : undefined) ??
+      differs("again", "answers", seen.get("again"), requests > 0 ? true : undefined) ??
       pass
     );
   },
   calibrations: [
+    {
+      name: "a resumed program changes its random argument",
+      law: "same path",
+      history: { constructed: "another tool appears while the program waits" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "replayed arguments" ? { ...entry, value: false } : entry,
+        ),
+    },
     {
       name: "a finished call goes out again",
       law: "once",
@@ -510,8 +579,14 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       "several lost",
       "unsaved before saved",
       "starts a third time",
+      "no saved answer",
     ],
     constructed: [
+      {
+        name: "the server stops before either reply",
+        enters: ["no saved answer", "several lost"],
+        build: () => ({ quick: 0, slow: 2, unsaved: 0, later: ["publish", "publish"] }),
+      },
       {
         name: "the server stops during the second call",
         enters: ["finished calls before"],
@@ -538,7 +613,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     const { quick, slow, unsaved, later } = stopped;
     const saved = quick + slow - lostOf(stopped);
     return [
-      ...(saved > 0 ? ["finished calls before"] : []),
+      ...(saved > 0 ? ["finished calls before"] : ["no saved answer"]),
       ...(lostOf(stopped) > 1 ? ["several lost"] : []),
       ...(saved > 0 && unsaved > 0 ? ["unsaved before saved"] : []),
       ...(later.includes("publish") ? ["starts a third time"] : []),
@@ -558,10 +633,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
       const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId);
-      const together = Array.from({ length: quick + slow }, (_, index) =>
-        // Long enough for a slow computer to stop the server in the middle of it.
-        index < quick ? 0 : 1500,
-      );
+      const together = Array.from({ length: quick + slow }, (_, index) => (index < quick ? 0 : 1));
       const code = `const seen = [];
         const call = async (tool, text, ms) => {
           const args = { run: ${JSON.stringify(agent.agentId)}, text, ms };
@@ -580,14 +652,21 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         Effect.gen(function* () {
           const executions = yield* Executions;
           const approvals = yield* Approvals;
-          const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
-          while (
-            arrivals().length < together.length ||
-            (yield* Effect.promise(() => answered(""))).length < quick
-          ) {
-            yield* Effect.sleep("2 millis");
+          const release = notebook.holdDelayed(agent.agentId);
+          try {
+            const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
+            while (
+              arrivals().length < together.length ||
+              (yield* Effect.promise(() => answered(""))).length < quick
+            ) {
+              if (fiber.pollUnsafe() !== undefined)
+                return observe("early", yield* Fiber.join(fiber));
+              yield* Effect.sleep("2 millis");
+            }
+            yield* Fiber.interrupt(fiber);
+          } finally {
+            release();
           }
-          yield* Fiber.interrupt(fiber);
           const [stopped] = yield* Effect.promise(() =>
             query(`select id from al_execution where agent_id = $1`, [agent.agentId]),
           );
@@ -637,6 +716,19 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           observe("lost", answers.filter((answer) => answer === LOST).length);
           observe("different answers", new Set(answers.filter((answer) => answer !== LOST)).size);
           observe("arrivals", arrivals().length);
+          observe(
+            "first calls",
+            arrivals()
+              .slice(0, together.length)
+              .map(({ tool: name, text }) => `${name} ${text}`)
+              .toSorted(),
+          );
+          observe(
+            "continuation",
+            arrivals()
+              .slice(together.length)
+              .map(({ tool: name }) => name),
+          );
           // The order of the first calls depends on the speed of the computer.
           const starts = new Set(
             answers.map((_, length) => JSON.stringify(answers.slice(0, length))),
@@ -650,7 +742,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         }),
       );
     }),
-  check: (_, observations, { calls, lost, waits }) => {
+  check: ({ quick, slow, later }, observations, { calls, lost, waits }) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "interrupted", seen.get("error"), undefined) ??
@@ -658,6 +750,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       differs("status", "interrupted", seen.get("status"), "completed") ??
       differs("path", "interrupted", seen.get("path"), []) ??
       differs("waits", "interrupted", seen.get("waits"), waits) ??
+      differs(
+        "first calls",
+        "interrupted",
+        seen.get("first calls"),
+        Array.from({ length: quick + slow }, (_, index) => `note first ${index}`),
+      ) ??
+      differs("continuation", "interrupted", seen.get("continuation"), later) ??
       differs("answers", "interrupted", seen.get("answers"), calls) ??
       differs("lost", "interrupted", seen.get("lost"), lost) ??
       differs("different answers", "interrupted", seen.get("different answers"), calls - lost) ??

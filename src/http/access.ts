@@ -1,4 +1,4 @@
-import { Clock, Effect } from "effect";
+import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
@@ -99,17 +99,15 @@ export const accessHandlers = HttpApiBuilder.group(
           // The temporary grant must not allow more than the grant that asked.
           const asked = (yield* grants.list({ agentId })).find(({ id }) => id === grantId);
           if (asked?.status === "active") {
-            const left = asked.expiresAt
-              ? Math.ceil((Date.parse(asked.expiresAt) - (yield* Clock.currentTimeMillis)) / 60_000)
-              : Infinity;
             yield* grants.add({
               organizationId,
               agentId,
               agentName,
+              expiresBy: asked.expiresAt === null ? undefined : Date.parse(asked.expiresAt),
               grant: {
                 capability,
                 approval: "auto",
-                expiresInMinutes: Math.min(payload.allowForMinutes, left),
+                expiresInMinutes: payload.allowForMinutes,
                 reason: "Allowed for a while with an approval",
                 ...(asked.constraints ? { constraints: asked.constraints } : {}),
               },

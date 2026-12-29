@@ -29,7 +29,9 @@ The laws:
 - "paths": `project/NAME` is a secret in this project, and `NAME` alone is one in `default`. The same
   section, and README.
 
-The secrets are made of few different letters, so that they overlap all the time.
+The text model marks every unit of a secret before replacing the marked runs. The JSON model
+places secrets and already numbered keys in the same object. The reference model keeps the
+parts separate even when the driver puts several references into one header without spaces.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import * as fc from "fast-check";
@@ -387,6 +389,7 @@ type Leaf =
   | { readonly as: "number" }
   | { readonly as: "negative number" }
   | { readonly as: "two keys" }
+  | { readonly as: "numbered keys"; readonly taken: number }
   | { readonly as: "other"; readonly value: string | number | boolean | null };
 type Answer =
   | { readonly in: "leaf"; readonly leaf: Leaf }
@@ -405,6 +408,7 @@ const leaf: fc.Arbitrary<Leaf> = fc.oneof(
   fc.record({ as: fc.constant("number" as const) }),
   fc.record({ as: fc.constant("negative number" as const) }),
   fc.record({ as: fc.constant("two keys" as const) }),
+  fc.record({ as: fc.constant("numbered keys" as const), taken: fc.integer({ min: 1, max: 5 }) }),
   fc.record({
     as: fc.constant("other" as const),
     value: fc.oneof(
@@ -437,6 +441,18 @@ const build = (plan: Answer, show: (secret: string) => string): unknown => {
   if (at.as === "number") return show(HIDDEN[1]) === MARKER ? MARKER : Number(HIDDEN[1]);
   if (at.as === "negative number") {
     return show(HIDDEN[1]) === MARKER ? `-${MARKER}` : -Number(HIDDEN[1]);
+  }
+  if (at.as === "numbered keys") {
+    // The first free number follows all the keys already in the answer.
+    const existing = Array.from({ length: at.taken }, (_, index) => [
+      index === 0 ? MARKER : `${MARKER} (${index + 1})`,
+      index,
+    ]);
+    const hidden = [HIDDEN[0], HIDDEN[2], HIDDEN[3]].map((value, index) => [
+      show(value) === MARKER ? `${MARKER} (${at.taken + index + 1})` : value,
+      [show(value), index],
+    ]);
+    return Object.fromEntries([...existing, ...hidden]);
   }
   if (at.as === "two keys") {
     const [first, second] = [show(HIDDEN[0]), show(HIDDEN[2])];
@@ -475,6 +491,8 @@ oracleProperty<Answer, unknown>({
     states: [
       "key",
       "two keys",
+      "numbered keys",
+      "negative number",
       "number",
       "several lines in JSON",
       "nested",
@@ -490,6 +508,16 @@ oracleProperty<Answer, unknown>({
         name: "two keys are secrets",
         enters: ["two keys"],
         build: () => inLeaf({ as: "two keys" }),
+      },
+      {
+        name: "three secret keys follow a marker and its numbered copies",
+        enters: ["numbered keys"],
+        build: () => inLeaf({ as: "numbered keys", taken: 3 }),
+      },
+      {
+        name: "only the digits of a negative number are secret",
+        enters: ["negative number"],
+        build: () => inLeaf({ as: "negative number" }),
       },
       {
         name: "a secret of digits comes back as a number",
@@ -521,6 +549,8 @@ oracleProperty<Answer, unknown>({
     return [
       ...(leaves.some(({ as }) => as === "key") ? ["key"] : []),
       ...(leaves.some(({ as }) => as === "two keys") ? ["two keys"] : []),
+      ...(leaves.some(({ as }) => as === "numbered keys") ? ["numbered keys"] : []),
+      ...(leaves.some(({ as }) => as === "negative number") ? ["negative number"] : []),
       ...(leaves.some(({ as }) => as === "number") ? ["number"] : []),
       ...(leaves.some((at) => at.as === "JSON in text" && at.secret === 2)
         ? ["several lines in JSON"]
@@ -554,6 +584,12 @@ oracleProperty<Answer, unknown>({
   },
   calibrations: [
     {
+      name: "a numbered key replaces an earlier value",
+      law: "everywhere in an answer",
+      history: { constructed: "three secret keys follow a marker and its numbered copies" },
+      corrupt: () => [{ checkpoint: "answer", value: { k0: { [MARKER]: [MARKER, 0] } } }],
+    },
+    {
       name: "the key still has the secret",
       law: "everywhere in an answer",
       history: { constructed: "a secret is the key of an object" },
@@ -564,7 +600,7 @@ oracleProperty<Answer, unknown>({
 
 // "references". A value can look like a reference, or like a pattern of `String.replace`.
 
-const VALUES = ["abc", "$&", "${secrets.KEY}", "$1$2", ""] as const;
+const VALUES = ["abc", "$&", "${secrets.KEY}", "$1$2", "", "αβγ", "$$", "$'"] as const;
 type Part =
   | { readonly is: "text"; readonly text: string }
   | {
@@ -602,7 +638,10 @@ const reference = (
   written: "short" | "long" = "short",
 ): Part => ({ is: "reference", project, name, written });
 
-oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArray<string> }>({
+oracleProperty<
+  Template,
+  { readonly filled: ReadonlyArray<string>; readonly paths: ReadonlyArray<string> }
+>({
   id: "redaction/references",
   owns: ["src/core/references.ts"],
   law: {
@@ -623,8 +662,22 @@ oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArra
     }),
     runs: 150,
     fixedSeeds: [1],
-    states: ["value looks like a reference", "unknown", "same secret twice", "other project"],
+    states: [
+      "value looks like a reference",
+      "unknown",
+      "same secret twice",
+      "other project",
+      "empty replacement",
+    ],
     constructed: [
+      {
+        name: "an empty replacement between a known and a missing reference",
+        enters: ["empty replacement", "unknown", "other project"],
+        build: (): Template => ({
+          parts: [reference("billing"), reference("default"), reference("billing", "MISSING")],
+          values: { default: "", billing: "$1$2" },
+        }),
+      },
       {
         name: "a value that looks like a reference",
         enters: ["value looks like a reference"],
@@ -664,16 +717,17 @@ oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArra
         ? ["value looks like a reference"]
         : []),
       ...(found.some(({ name }) => name === "MISSING") ? ["unknown"] : []),
+      ...(found.some(({ name, project }) => name === "KEY" && values[project] === "")
+        ? ["empty replacement"]
+        : []),
       ...(new Set(paths).size < paths.length ? ["same secret twice"] : []),
       ...(found.some(({ project }) => project === "billing") ? ["other project"] : []),
     ];
   },
   model: ({ parts, values }) => ({
-    filled: parts
-      .map((each) =>
-        each.is === "reference" && each.name === "KEY" ? values[each.project] : spell(each),
-      )
-      .join(" "),
+    filled: parts.map((each) =>
+      each.is === "reference" && each.name === "KEY" ? values[each.project] : spell(each),
+    ),
     paths: parts
       .flatMap((each) => (each.is === "reference" ? [`${each.project}/${each.name}`] : []))
       .filter((path, index, all) => all.indexOf(path) === index),
@@ -681,29 +735,39 @@ oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArra
   driver: ({ parts, values }, observe) => {
     const text = parts.map(spell);
     attempt(observe, () => {
-      observe(
-        "filled",
-        fillReferences(
-          text.join(" "),
-          new Map([
-            ["default/KEY", values.default],
-            ["billing/KEY", values.billing],
-          ]),
-        ),
-      );
+      const secrets = new Map([
+        ["default/KEY", values.default],
+        ["billing/KEY", values.billing],
+      ]);
+      observe("filled", fillReferences(text.join(" "), secrets));
+      observe("adjacent", fillReferences(text.join(""), secrets));
       observe("paths", secretReferences(text));
+      observe("header paths", secretReferences([text.join("")]));
     });
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "references", seen.get("error"), undefined) ??
-      differs("filled", "references", seen.get("filled"), expected.filled) ??
+      differs("filled", "references", seen.get("filled"), expected.filled.join(" ")) ??
+      differs("adjacent", "references", seen.get("adjacent"), expected.filled.join("")) ??
+      differs("header paths", "references", seen.get("header paths"), expected.paths) ??
       differs("paths", "references", seen.get("paths"), expected.paths) ??
       pass
     );
   },
   calibrations: [
+    {
+      name: "the second adjacent reference is skipped",
+      law: "references",
+      history: { constructed: "an empty replacement between a known and a missing reference" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "adjacent"
+            ? { ...entry, value: "$1$2${secrets.KEY}${secrets.billing.MISSING}" }
+            : entry,
+        ),
+    },
     {
       name: "a value that is filled again",
       law: "references",
@@ -716,6 +780,8 @@ oracleProperty<Template, { readonly filled: string; readonly paths: ReadonlyArra
 
 // "paths". The CLI and the API write a secret as one text.
 
+const longestProject = "a".padEnd(48, "-");
+const longestName = "_".padEnd(128, "7");
 interface Path {
   /** Without one, the text has only the name. */
   readonly project: string | null;
@@ -734,13 +800,27 @@ oracleProperty<Path, { readonly project: string; readonly name: string }>({
   },
   histories: {
     arbitrary: fc.record({
-      project: fc.option(fc.constantFrom("billing", "a-b", "default", "x"), { nil: null }),
-      name: fc.constantFrom("KEY", "A", "STRIPE_KEY_2"),
+      project: fc.option(
+        fc.oneof(
+          fc.constantFrom("billing", "a-b", "default", "x", longestProject),
+          fc.stringMatching(/^[a-z][a-z0-9_-]{0,47}$/u),
+        ),
+        { nil: null },
+      ),
+      name: fc.oneof(
+        fc.constantFrom("KEY", "A", "STRIPE_KEY_2", longestName),
+        fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u),
+      ),
     }),
     runs: 30,
     fixedSeeds: [1],
     states: ["with a project", "only a name"],
     constructed: [
+      {
+        name: "the maximum project and secret lengths",
+        enters: ["with a project"],
+        build: () => ({ project: longestProject, name: longestName }),
+      },
       {
         name: "a secret in a project",
         enters: ["with a project"],

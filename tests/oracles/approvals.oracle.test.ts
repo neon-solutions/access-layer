@@ -48,10 +48,13 @@ const ARGUMENTS = [
   { repo: "api", labels: { a: 1, b: 2 } },
   { labels: { b: 2, a: 1 }, repo: "api" },
   { repo: "web", labels: { a: 1, b: 2 } },
+  { repo: "api", labels: { a: 2, b: 1 } },
+  { labels: ["web", "api"] },
+  { labels: ["api", "web"] },
   { text: "x".repeat(50_000 - '{"text":""}'.length) },
   { text: "x".repeat(50_001 - '{"text":""}'.length) },
 ] as const;
-const TOO_LONG = 4;
+const TOO_LONG = ARGUMENTS.length - 1;
 
 interface Call {
   readonly agent: 0 | 1;
@@ -77,7 +80,7 @@ const anyCommand: fc.Arbitrary<Command> = fc.oneof(
       do: fc.constant("call" as const),
       agent: fc.constantFrom<0 | 1>(0, 0, 0, 1),
       tool: fc.constantFrom<"x" | "y">("x", "x", "x", "y"),
-      args: fc.constantFrom(0, 0, 1, 1, 2, 3, 4),
+      args: fc.constantFrom(0, 0, 1, 1, 2, 3, 4, 5, 6, 7),
       ref: fc.constantFrom<"1" | "2">("1", "1", "1", "2"),
     }),
   },
@@ -257,6 +260,12 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       "shared request",
       "too long",
       "answered twice",
+      "decision outlives request",
+      "other place",
+      "other tool",
+      "other agent",
+      "other arguments",
+      "reordered arguments after approval",
     ],
     constructed: [
       {
@@ -285,11 +294,39 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
         build: () => [call, { ...call, args: 1 }],
       },
       {
+        name: "approval outlives the request and survives reordering",
+        enters: ["decision outlives request", "reordered arguments after approval"],
+        build: () => [call, wait(59), approve, wait(59), { ...call, args: 1 }, call],
+      },
+      {
+        name: "a late refusal holds until an hour after the decision",
+        enters: ["decision outlives request", "denied", "asks again after a refusal"],
+        build: () => [call, wait(59), deny, wait(59), call, wait(1), call],
+      },
+      {
+        name: "one approval beside four similar calls",
+        enters: ["other place", "other tool", "other agent", "other arguments", "used"],
+        build: () => [
+          call,
+          approve,
+          { ...call, ref: "2" },
+          { ...call, tool: "y" },
+          { ...call, agent: 1 },
+          { ...call, args: 3 },
+          call,
+        ],
+      },
+      {
+        name: "array order changes the arguments",
+        enters: ["other arguments", "used"],
+        build: () => [{ ...call, args: 4 }, approve, { ...call, args: 5 }, { ...call, args: 4 }],
+      },
+      {
         name: "one character more than a person can read",
         enters: ["too long"],
         build: () => [
-          { ...call, args: 3 },
-          { ...call, args: 4 },
+          { ...call, args: TOO_LONG - 1 },
+          { ...call, args: TOO_LONG },
         ],
       },
       {
@@ -308,8 +345,29 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       if (each.do !== "call") return answer === "nothing to answer" ? ["answered twice"] : [];
       const before = asked.filter((other) => isSame(other.call, each));
       const isNew = answer === `waits for ${asked.length}`;
+      const besideApproval = (field: keyof Call) =>
+        isNew &&
+        asked.some(
+          (other) =>
+            statusOf(other, now) === "approved" &&
+            isSame(other.call, { ...each, [field]: other.call[field] }),
+        );
       return [
         ...(answer === "go" ? ["used"] : []),
+        ...(before.some(
+          (other) => other.answer && !isRecent(other.at, now) && isRecent(other.answer.at, now),
+        ) &&
+        (answer === "go" || answer.startsWith("denied"))
+          ? ["decision outlives request"]
+          : []),
+        ...(besideApproval("ref") ? ["other place"] : []),
+        ...(besideApproval("tool") ? ["other tool"] : []),
+        ...(besideApproval("agent") ? ["other agent"] : []),
+        ...(besideApproval("args") ? ["other arguments"] : []),
+        ...(answer === "go" &&
+        before.some((other) => statusOf(other, now) === "approved" && other.call.args !== each.args)
+          ? ["reordered arguments after approval"]
+          : []),
         ...(isNew && before.some((other) => other.used) ? ["asks again after its approval"] : []),
         ...(answer.startsWith("denied") ? ["denied"] : []),
         ...(isNew && before.some((other) => other.answer?.is === "denied")
@@ -326,8 +384,9 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       ];
     });
   },
-  model: (commands) =>
-    worldsOf(commands).map(([{ now, asked }, answer], index) => {
+  model: (commands) => {
+    const worlds = worldsOf(commands);
+    return worlds.map(([{ now, asked }, answer], index) => {
       const statuses = asked.map((each) => statusOf(each, now));
       const each = commands[index];
       return {
@@ -335,7 +394,9 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
         statuses,
         open: statuses.flatMap((status, at) => (status === "pending" ? [at] : [])),
         requests: asked.map((request, at) => ({
+          id: at,
           agent: request.call.agent,
+          name: "Claude",
           capability: `tools.a.${request.call.tool}`,
           arguments: JSON.stringify(ARGUMENTS[request.call.args]),
           grantId: "grt_1",
@@ -346,12 +407,13 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
           answered: request.answer?.at ?? null,
           until: (request.answer?.at ?? request.at) + HOUR,
         })),
-        logged: each ? logOf(each, worldsOf(commands)[index - 1]?.[0] ?? START, answer) : [],
+        logged: each ? logOf(each, worlds[index - 1]?.[0] ?? START, answer) : [],
       };
-    }),
+    });
+  },
   driver: (commands, observe) =>
     attemptAsync(observe, async () => {
-      const { organizationId, userId, userName, run, createAgent, Approvals, Audit } =
+      const { organizationId, userId, userName, run, query, createAgent, Approvals, Audit } =
         await services.get();
       const agents = [await createAgent(), await createAgent()];
       const actor = { type: "user", id: userId, name: userName } as const;
@@ -396,12 +458,16 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                   userId,
                   actor,
                 });
-                return ids.includes(answered.id) ? "ok" : "another request";
+                return answered.id === ids[ids.length - 1 - each.back] ? "ok" : "another request";
               }
             }
           });
+          const belongs = ({ agentId, id }: Approval) =>
+            agents.includes(agentId) || ids.includes(id);
           const readable = (request: Approval & { readonly grantId?: string }) => ({
+            id: ids.indexOf(request.id),
             agent: agents.indexOf(request.agentId),
+            name: request.agentName,
             capability: request.capability,
             arguments: JSON.stringify(request.arguments),
             grantId: request.grantId,
@@ -437,7 +503,8 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                 approvals.status({ approvalId: id, agentId }),
               ),
               open: open
-                .flatMap(({ id }) => (ids.includes(id) ? [ids.indexOf(id)] : []))
+                .filter(belongs)
+                .map(({ id }) => ids.indexOf(id))
                 .toSorted((a, b) => a - b),
               requests: requests.map(readable),
               logged: entries.flatMap((entry) =>
@@ -465,7 +532,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
               ),
             });
             // The list and the single request say the same, and the newest one comes first.
-            const mine = listed.filter(({ id }) => ids.includes(id));
+            const mine = listed.filter(belongs);
             const created = mine.map(({ createdAt }) => Date.parse(createdAt));
             observe(`list after ${index + 1}`, {
               same: mine.every((request) => {
@@ -497,7 +564,10 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
             strangers.flat().filter((each) => Exit.isSuccess<unknown, unknown>(each)).length,
           );
         }),
-      );
+      ).finally(() => {
+        // A later history lists the newest 100 requests. Earlier histories must not fill that page.
+        return query("delete from al_approval where agent_id = any($1::text[])", [agents]);
+      });
     }),
   check: (commands, observations, expected) => {
     const law = "one approval, one call";
@@ -521,6 +591,17 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
     );
   },
   calibrations: [
+    {
+      name: "a decision expires with its request",
+      law: "one approval, one call",
+      history: { constructed: "approval outlives the request and survives reordering" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "after 5" && typeof entry.value === "object"
+            ? { ...entry, value: { ...entry.value, answer: "waits for 1" } }
+            : entry,
+        ),
+    },
     {
       name: "one approval serves two calls",
       law: "one approval, one call",

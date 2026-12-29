@@ -19,6 +19,7 @@ export interface Arrival {
   /** Which program sent it. */
   readonly run: string;
   readonly text: string;
+  readonly ms: number;
 }
 
 const parameters = Schema.Struct({
@@ -33,12 +34,15 @@ const other = Tool.make("other", { parameters, success: Schema.String });
 /** A real MCP server that answers each call with its number, after the time that the call names. */
 const startNotebook = async () => {
   const arrivals: Array<Arrival> = [];
+  const held = new Map<string, Promise<void>>();
   const take =
     (tool: string) =>
     ({ run, text, ms }: typeof parameters.Type) =>
       Effect.suspend(() => {
         const number = arrivals.filter((each) => each.run === run).length + 1;
-        arrivals.push({ tool, run, text });
+        arrivals.push({ tool, run, text, ms });
+        const release = held.get(run);
+        if (ms > 0 && release) return Effect.promise(() => release).pipe(Effect.as(`#${number}`));
         return Effect.delay(Effect.succeed(`#${number}`), ms);
       });
   const toolkit = Toolkit.make(note, publish, other);
@@ -59,6 +63,15 @@ const startNotebook = async () => {
   const server = await listen(web.handler);
   return {
     arrivals,
+    /** Keep delayed replies in flight until the driver has interrupted the program. */
+    holdDelayed: (run: string) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.set(run, promise);
+      return () => {
+        held.delete(run);
+        resolve();
+      };
+    },
     url: `${server.url}/mcp`,
     close: async () => {
       await server.close();

@@ -45,7 +45,7 @@ const daysIn = (year: number, month: number) =>
   [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
 
 /** The moment in UTC, or null when the calendar or the clock does not have it. */
-const momentOf = ({ year, month, day, hour, minute, second, offset }: Written) => {
+const momentOf = ({ year, month, day, hour, minute, second, fraction, offset }: Written) => {
   if (day < 1 || day > daysIn(year, month)) return null;
   if (hour > 23 || minute > 59 || second > 59) return null;
   const years = Array.from({ length: year - 1970 }, (_, index) => 1970 + index);
@@ -55,7 +55,12 @@ const momentOf = ({ year, month, day, hour, minute, second, offset }: Written) =
     months.reduce((sum, each) => sum + daysIn(year, each), 0) +
     day -
     1;
-  return days * DAY + (hour * 60 + minute - offset) * MINUTE + second * 1000;
+  return (
+    days * DAY +
+    (hour * 60 + minute - offset) * MINUTE +
+    second * 1000 +
+    Number(fraction.padEnd(3, "0"))
+  );
 };
 
 interface Written {
@@ -65,22 +70,24 @@ interface Written {
   readonly hour: number;
   readonly minute: number;
   readonly second: number;
+  readonly fraction: string;
   /** Minutes east of UTC. */
   readonly offset: number;
   readonly form: "full" | "no seconds" | "day only" | "no zone" | "words after it";
 }
 
 const two = (value: number) => String(value).padStart(2, "0");
-const write = ({ year, month, day, hour, minute, second, offset, form }: Written) => {
+const write = ({ year, month, day, hour, minute, second, fraction, offset, form }: Written) => {
   const date = `${year}-${two(month)}-${two(day)}`;
   const zone =
     offset === 0
       ? "Z"
       : `${offset < 0 ? "-" : "+"}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
+  const seconds = two(second) + (fraction === "" ? "" : `.${fraction}`);
   const time = `${two(hour)}:${two(minute)}`;
   switch (form) {
     case "full":
-      return `${date}T${time}:${two(second)}${zone}`;
+      return `${date}T${time}:${seconds}${zone}`;
     case "no seconds":
       return `${date}T${time}${zone}`;
     case "day only":
@@ -103,6 +110,7 @@ const at = (base: Partial<Written>): Written => ({
   hour: 9,
   minute: 0,
   second: 0,
+  fraction: "",
   offset: 0,
   form: "full",
   ...base,
@@ -119,19 +127,54 @@ oracleProperty<Written, Moments>({
   },
   histories: {
     arbitrary: fc.record({
-      year: fc.constantFrom(1970, 2026, 2027, 2028, 2100, 2400),
-      month: fc.integer({ min: 1, max: 13 }),
+      year: fc.oneof(
+        fc.constantFrom(1970, 2026, 2027, 2028, 2100, 2400),
+        fc.integer({ min: 1970, max: 9999 }),
+      ),
+      month: fc.integer({ min: 0, max: 13 }),
       day: fc.oneof(fc.integer({ min: 0, max: 32 }), fc.integer({ min: 28, max: 31 })),
       hour: fc.integer({ min: 0, max: 23 }),
       minute: fc.integer({ min: 0, max: 61 }),
       second: fc.integer({ min: 0, max: 61 }),
-      offset: fc.constantFrom(0, 0, 120, -330, 765),
+      fraction: fc.constantFrom("", "", "1", "09", "001", "999"),
+      offset: fc.oneof(fc.constantFrom(0, 0, 120, -330, 765), fc.integer({ min: -720, max: 840 })),
       form: fc.constantFrom("full", "no seconds", "day only", "no zone", "words after it"),
     }),
     runs: 300,
     fixedSeeds: [1],
-    states: ["no such day", "29 February", "last day", "offset over midnight", "day only"],
+    states: [
+      "no such day",
+      "29 February",
+      "last day",
+      "offset over midnight",
+      "day only",
+      "common century",
+      "leap century",
+      "before epoch",
+      "next year",
+      "fractional seconds",
+    ],
     constructed: [
+      {
+        name: "2100 has 28 days in February",
+        enters: ["common century", "no such day"],
+        build: () => at({ year: 2100, month: 2, day: 29, form: "day only" }),
+      },
+      {
+        name: "2400 has 29 days in February",
+        enters: ["leap century", "29 February"],
+        build: () => at({ year: 2400, month: 2, day: 29, form: "no seconds" }),
+      },
+      {
+        name: "a millisecond before the epoch",
+        enters: ["fractional seconds", "before epoch"],
+        build: () => at({ year: 1970, day: 1, hour: 0, second: 59, fraction: "999", offset: 1 }),
+      },
+      {
+        name: "the next year in UTC",
+        enters: ["next year", "fractional seconds"],
+        build: () => at({ month: 12, hour: 23, minute: 59, fraction: "09", offset: -30 }),
+      },
       {
         name: "31 February",
         enters: ["no such day"],
@@ -159,19 +202,27 @@ oracleProperty<Written, Moments>({
       },
     ],
   },
-  reached: ({ year, month, day, hour, offset, form }) => [
-    ...(day > daysIn(year, month) && month <= 12 && day <= 31 ? ["no such day"] : []),
-    ...(month === 2 && day === 29 && isLeap(year) ? ["29 February"] : []),
-    ...(day === daysIn(year, month) ? ["last day"] : []),
-    ...(hour * 60 < offset ? ["offset over midnight"] : []),
+  reached: ({ year, month, day, hour, minute, fraction, offset, form }, _, { instant, expiry }) => [
+    ...(year % 100 === 0 && month === 2 && day === 29
+      ? [isLeap(year) ? "leap century" : "common century"]
+      : []),
+    ...(instant !== null && instant < 0 ? ["before epoch"] : []),
+    ...(instant !== null && month === 12 && day === 31 && hour * 60 + minute - offset >= 1440
+      ? ["next year"]
+      : []),
+    ...(instant !== null && form === "full" && fraction !== "" ? ["fractional seconds"] : []),
+    ...(day > daysIn(year, month) && month > 0 && month <= 12 && day <= 31 ? ["no such day"] : []),
+    ...(expiry !== null && month === 2 && day === 29 && isLeap(year) ? ["29 February"] : []),
+    ...(expiry !== null && day === daysIn(year, month) ? ["last day"] : []),
+    ...(instant !== null && hour * 60 + minute < offset ? ["offset over midnight"] : []),
     ...(form === "day only" ? ["day only"] : []),
   ],
   model: (written) => {
     const { form } = written;
-    const day = momentOf({ ...written, hour: 0, minute: 0, second: 0, offset: 0 });
+    const day = momentOf({ ...written, hour: 0, minute: 0, second: 0, fraction: "", offset: 0 });
     const instant =
       form === "full" || form === "no seconds"
-        ? momentOf({ ...written, second: form === "full" ? written.second : 0 })
+        ? momentOf(form === "full" ? written : { ...written, second: 0, fraction: "" })
         : null;
     return { instant, expiry: form === "day only" ? day : instant };
   },
@@ -195,6 +246,13 @@ oracleProperty<Written, Moments>({
   },
   calibrations: [
     {
+      name: "the CLI drops fractional seconds",
+      law: "calendar",
+      history: { constructed: "a millisecond before the epoch" },
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "expiry" ? { ...entry, value: -1000 } : entry)),
+    },
+    {
       name: "31 February is 3 March",
       law: "calendar",
       history: { constructed: "31 February" },
@@ -207,7 +265,7 @@ oracleProperty<Written, Moments>({
 interface Duration {
   readonly amount: number;
   readonly unit: string;
-  readonly before: "" | "-" | "1.";
+  readonly before: "" | "-" | "1." | "0" | "0000";
 }
 const UNIT_MINUTES = new Map([
   ["m", 1],
@@ -230,17 +288,42 @@ oracleProperty<Duration, number | null>({
     arbitrary: fc.record({
       amount: fc.oneof(fc.integer({ min: 0, max: 100 }), fc.integer({ min: 0, max: 200_000 })),
       unit: fc.constantFrom("m", "h", "d", "w", "s", "D", "", "toString", "dd"),
-      before: fc.constantFrom("", "", "", "-", "1."),
+      before: fc.constantFrom("", "", "", "-", "1.", "0", "0000"),
     }),
     runs: 200,
     fixedSeeds: [1],
-    states: ["m", "h", "d", "w", "zero", "too many digits", "other unit"],
+    states: [
+      "m",
+      "h",
+      "d",
+      "w",
+      "zero",
+      "too many digits",
+      "other unit",
+      "leading zero",
+      "five digits",
+    ],
     constructed: [
       ...["m", "h", "d", "w"].map((unit) => ({
         name: `2${unit}`,
         enters: [unit],
         build: (): Duration => ({ amount: 2, unit, before: "" }),
       })),
+      {
+        name: "the largest duration",
+        enters: ["five digits", "w"],
+        build: (): Duration => ({ amount: 99999, unit: "w", before: "" }),
+      },
+      {
+        name: "one minute in five digits",
+        enters: ["leading zero", "five digits"],
+        build: (): Duration => ({ amount: 1, unit: "m", before: "0000" }),
+      },
+      {
+        name: "six digits for ten minutes",
+        enters: ["too many digits"],
+        build: (): Duration => ({ amount: 10, unit: "m", before: "0000" }),
+      },
       {
         name: "0d",
         enters: ["zero"],
@@ -258,15 +341,23 @@ oracleProperty<Duration, number | null>({
       },
     ],
   },
-  reached: ({ amount, unit, before }) => [
+  reached: ({ amount, unit, before }, _, duration) => [
+    ...(duration !== null && before.startsWith("0") ? ["leading zero"] : []),
+    ...(duration !== null && before.length + String(amount).length === 5 ? ["five digits"] : []),
     ...(amount > 0 && amount < 100_000 && before === "" && UNIT_MINUTES.has(unit) ? [unit] : []),
     ...(amount === 0 ? ["zero"] : []),
-    ...(amount > 99_999 ? ["too many digits"] : []),
+    ...(before.length + String(amount).length > 5 && !before.includes(".") && before !== "-"
+      ? ["too many digits"]
+      : []),
     ...(UNIT_MINUTES.has(unit) ? [] : ["other unit"]),
   ],
   model: ({ amount, unit, before }) => {
     const minutes = UNIT_MINUTES.get(unit);
-    return minutes === undefined || amount === 0 || amount > 99_999 || before !== ""
+    return minutes === undefined ||
+      amount === 0 ||
+      before.length + String(amount).length > 5 ||
+      before === "-" ||
+      before === "1."
       ? null
       : amount * minutes;
   },
@@ -322,6 +413,7 @@ type Mode = "auto" | "required" | null;
 interface Seen {
   /** Milliseconds until the expiry. Null means that the secret does not expire. */
   readonly left: number | null;
+  readonly path: readonly [string, string];
   readonly read: Mode;
   readonly write: Mode;
   readonly tags: ReadonlyArray<string>;
@@ -354,15 +446,48 @@ oracleProperty<Seen, { readonly lines: ReadonlyArray<string>; readonly unit: str
         fc.integer({ min: -DAY, max: 2 * HOUR }),
         fc.integer({ min: -DAY, max: 90 * DAY }),
       ),
+      path: fc.tuple(
+        fc.constantFrom("billing", "ci-tools", "web"),
+        fc.constantFrom("KEY", "DB_URL", "SIGNING_KEY"),
+      ),
       read: mode,
       write: mode,
-      tags: fc.array(fc.constantFrom("ci", "prod"), { maxLength: 2 }),
-      note: fc.array(fc.constantFrom("Signs sessions.", "billing/OTHER [read]"), { maxLength: 3 }),
+      tags: fc.array(fc.constantFrom("ci", "prod", "staging"), { maxLength: 4 }),
+      note: fc.array(
+        fc.constantFrom("Signs sessions.", "billing/OTHER [read]", "  keep spaces  ", "日本語 🦊"),
+        { maxLength: 3 },
+      ),
     }),
     runs: 200,
     fixedSeeds: [1],
-    states: ["seconds left", "hours left", "days left", "expired", "one unit", "several lines"],
+    states: [
+      "seconds left",
+      "hours left",
+      "days left",
+      "expired",
+      "one unit",
+      "several lines",
+      "last minute before hours",
+      "no expiry",
+      "write only",
+    ],
     constructed: [
+      {
+        name: "one millisecond below two hours",
+        enters: ["last minute before hours"],
+        build: (base): Seen => ({ ...base, left: 2 * HOUR - 1 }),
+      },
+      {
+        name: "write only with approval and no expiry",
+        enters: ["write only", "no expiry"],
+        build: (base): Seen => ({
+          ...base,
+          left: null,
+          read: null,
+          write: "required",
+          path: ["ci-tools", "DB_URL"],
+        }),
+      },
       {
         name: "30 seconds are left",
         enters: ["seconds left", "one unit"],
@@ -395,7 +520,10 @@ oracleProperty<Seen, { readonly lines: ReadonlyArray<string>; readonly unit: str
       },
     ],
   },
-  reached: ({ left, note }) => [
+  reached: ({ left, note, read, write: writes }) => [
+    ...(left === 2 * HOUR - 1 ? ["last minute before hours"] : []),
+    ...(left === null ? ["no expiry"] : []),
+    ...(read === null && writes !== null ? ["write only"] : []),
     ...(left !== null && left > 0 && left < MINUTE ? ["seconds left"] : []),
     ...(left !== null && left > 0 && left <= MINUTE ? ["one unit"] : []),
     ...(left !== null && left >= 2 * HOUR && left < 2 * DAY ? ["hours left"] : []),
@@ -403,14 +531,14 @@ oracleProperty<Seen, { readonly lines: ReadonlyArray<string>; readonly unit: str
     ...(left !== null && left <= 0 ? ["expired"] : []),
     ...(note.length > 1 ? ["several lines"] : []),
   ],
-  model: ({ left, read, write: writes, tags, note }) => {
+  model: ({ left, path, read, write: writes, tags, note }) => {
     const uses = [
       ...(read === null ? [] : [read === "required" ? "read with approval" : "read"]),
       ...(writes === null ? [] : [writes === "required" ? "write with approval" : "write"]),
     ];
     return {
       lines: [
-        `billing/KEY [${uses.join(", ")}]`,
+        `${path.join("/")} [${uses.join(", ")}]`,
         ...(left === null
           ? []
           : left <= 0
@@ -422,13 +550,13 @@ oracleProperty<Seen, { readonly lines: ReadonlyArray<string>; readonly unit: str
       unit: left === null || left <= 0 ? null : unitFor(left),
     };
   },
-  driver: ({ left, read, write: writes, tags, note }, observe) => {
+  driver: ({ left, path: [project, name], read, write: writes, tags, note }, observe) => {
     const expiresAt = new Date(NOW).toISOString();
     attempt(observe, () => {
       const lines = describeSecret(
         {
-          project: "billing",
-          name: "KEY",
+          project,
+          name,
           note: note.join("\n"),
           tags,
           expiresAt: left === null ? null : expiresAt,

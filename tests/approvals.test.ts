@@ -157,21 +157,28 @@ describe("approvals", () => {
     expect((await remove()).status).toBe(200);
   });
 
-  it("never allow calls for longer than the grant", async () => {
+  it.each([1, 600])("caps a %i-minute approval at the original expiry", async (allowForMinutes) => {
     const agent = await app.createAgent([
       { capability: "tools.tracker.delete_repo", approval: "required", expiresInMinutes: 5 },
     ]);
+    const original = await app.owner("GET", `/api/v1/agents/${agent.id}`);
+    const [source] = original.body.grants;
+    const deadline = Date.parse(source.expiresAt);
+    expect(deadline).toBe(Date.parse(source.createdAt) + 5 * 60_000);
     const asked = await agent.call("POST", "/tools/tracker/delete_repo", {
       arguments: { repo: "a/b" },
     });
-    await app.owner("POST", `/api/v1/approvals/${asked.body.approvalId}`, {
+    expect(asked.body._tag).toBe("ApprovalPending");
+    const approved = await app.owner("POST", `/api/v1/approvals/${asked.body.approvalId}`, {
       decision: "approve",
-      allowForMinutes: 600,
+      allowForMinutes,
     });
+    expect(approved.status).toBe(200);
     const { body } = await app.owner("GET", `/api/v1/agents/${agent.id}`);
     expect(body.grants).toHaveLength(2);
-    for (const { expiresAt } of body.grants) {
-      expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
-    }
+    expect(body.grants).toContainEqual(source);
+    const temporary = body.grants.find((grant: { approval: string }) => grant.approval === "auto");
+    const requested = Date.parse(temporary.createdAt) + allowForMinutes * 60_000;
+    expect(Date.parse(temporary.expiresAt)).toBe(Math.min(requested, deadline));
   });
 });
