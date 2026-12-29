@@ -1028,7 +1028,7 @@ oracleProperty<AtOnce, Result>({
           switch (change) {
             case "ask":
             case "ask for something else":
-              return String((yield* askFor(REASONS[change]))[0]?.id);
+              return yield* askFor(REASONS[change]);
             case "approve":
               yield* grants.decide({
                 organizationId,
@@ -1060,15 +1060,18 @@ oracleProperty<AtOnce, Result>({
         changes.map((change) => () => run(make(change))),
       );
       const saved = await run(Effect.flatMap(Grants, (grants) => grants.list({ agentId })));
-      const created = [...new Set(answers)].filter(
-        (answer) => answer !== requestId && saved.some(({ id }) => id === answer),
-      );
-      const nameOf = (id: string, reason = saved.find((grant) => grant.id === id)?.reason) =>
-        `${id === requestId ? "first" : `new ${created.indexOf(id) + 1}`}: ${reason ?? "not saved"}`;
+      const requests = answers.flatMap((answer) => (typeof answer === "string" ? [] : answer));
+      const created = [...new Set(requests.map(({ id }) => id))].filter((id) => id !== requestId);
+      /** What the agent or the approver reads has to be in the history, too. */
+      const nameOf = ({ id, reason }: (typeof requests)[number]) => {
+        const isSaved = saved.some((grant) => grant.id === id && grant.reason === reason);
+        const name = id === requestId ? "first" : `new ${created.indexOf(id) + 1}`;
+        return `${name}: ${reason}${isSaved ? "" : " (not saved)"}`;
+      };
       observe(
         "answers",
         answers.map((answer) =>
-          answer === "saved" || answer === "NotFound" ? answer : nameOf(answer),
+          typeof answer === "string" ? answer : answer.map(nameOf).join(", "),
         ),
       );
       await run(
@@ -1080,13 +1083,7 @@ oracleProperty<AtOnce, Result>({
             active.map(({ constraints }) => constraints?.["repo"] ?? "everything"),
           );
           const open = yield* grants.requests({ organizationId });
-          observe(
-            "open",
-            open
-              .filter((each) => each.agentId === agentId)
-              // What the approver reads, and not what the history says.
-              .map(({ id, reason }) => nameOf(id, reason ?? "none")),
-          );
+          observe("open", open.filter((each) => each.agentId === agentId).map(nameOf));
         }),
       );
     }),
@@ -1108,6 +1105,17 @@ oracleProperty<AtOnce, Result>({
       corrupt: (trace) =>
         trace.map((entry) =>
           entry.checkpoint === "counts" ? { ...entry, value: ["api", "web"] } : entry,
+        ),
+    },
+    {
+      name: "the agent gets another reason than the one it gave",
+      law: "at once",
+      history: { constructed: "two different requests, and the last one is to ask" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "answers"
+            ? { ...entry, value: ["new 1: Deploy", "new 2: Deploy"] }
+            : entry,
         ),
     },
   ],
