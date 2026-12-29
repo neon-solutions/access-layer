@@ -128,6 +128,7 @@ export class Auth extends Context.Service<
             sql<{ id: string }>`select a.id from agent a join member m
               on m."organizationId" = a."organizationId" and m."userId" = ${userId}
               where a.id = ${agentId} and a.status = 'active'
+                and (a."endsAt" is null or a."endsAt" > now())
                 and (a."userId" = ${userId} or m.role like '%owner%' or m.role like '%admin%')`.pipe(
               Effect.map(([row]) => row?.id ?? null),
             ),

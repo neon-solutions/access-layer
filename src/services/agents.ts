@@ -5,7 +5,7 @@ import { NotFound, Unauthorized, type Unavailable } from "../api/errors.ts";
 import type { Agent, AgentClaim, AgentToken } from "../api/schema.ts";
 import { hash, randomToken } from "../core/keyring.ts";
 import { isoDate, isoDateOrNull, newId, orUnavailable } from "../db/helpers.ts";
-import { type Actor, Audit } from "./audit.ts";
+import { type Actor, Audit, systemActor } from "./audit.ts";
 
 export const TOKEN_PREFIX = "alt_";
 
@@ -15,6 +15,8 @@ export interface AgentIdentity {
   readonly name: string;
   readonly organizationId: string;
   readonly organization: string;
+  /** Nothing starts after this, also when the credential was checked before. */
+  readonly endsAt?: Date | undefined;
   /** Capabilities that this one credential is limited to. Absent means all grants. */
   readonly only?: ReadonlyArray<string> | undefined;
 }
@@ -34,6 +36,7 @@ interface AgentRow {
   readonly publicKey: string;
   readonly lastUsedAt: Date | null;
   readonly createdAt: Date;
+  readonly endsAt: Date | null;
   readonly active_grants: number;
 }
 
@@ -56,6 +59,7 @@ const toAgent = (row: AgentRow): Agent => ({
   keypair: row.publicKey !== "",
   lastUsedAt: isoDateOrNull(row.lastUsedAt),
   createdAt: isoDate(row.createdAt),
+  expiresAt: isoDateOrNull(row.endsAt),
   activeGrants: Number(row.active_grants),
 });
 
@@ -97,6 +101,7 @@ export class Agents extends Context.Service<
       readonly organizationId: string;
       readonly name: string;
       readonly description: string;
+      readonly expiresInMinutes?: number | undefined;
       readonly userId: string;
       readonly actor: Actor;
     }) => Effect.Effect<Agent, Unavailable>;
@@ -111,6 +116,8 @@ export class Agents extends Context.Service<
     readonly remove: (
       input: ScopedAgent & { readonly actor: Actor },
     ) => Effect.Effect<void, NotFound | Unavailable>;
+    /** Revokes the agents whose time is over. They stopped working at that moment already. */
+    readonly removeExpired: Effect.Effect<void, Unavailable>;
     readonly tokens: (input: ScopedAgent) => Effect.Effect<ReadonlyArray<AgentToken>, Unavailable>;
     /** The token is in the answer and nowhere else. */
     readonly createToken: (
@@ -143,6 +150,7 @@ export class Agents extends Context.Service<
         readonly organizationId: string;
         readonly userId: string;
         readonly name?: string | undefined;
+        readonly expiresInMinutes?: number | undefined;
         readonly actor: Actor;
       },
     ) => Effect.Effect<Agent, NotFound | Unavailable>;
@@ -160,9 +168,17 @@ export class Agents extends Context.Service<
         and g.status = 'active' and (g."expiresAt" is null or g."expiresAt" > now())) as active_grants
       from agent a left join "user" u on u.id = a."userId"`;
 
+    /** An agent that a person accepted, that nobody deleted, and whose time is not over. */
+    const works = (now: Date) =>
+      sql`(a.status = 'active' and (a."endsAt" is null or a."endsAt" > ${now}))`;
+
+    const endOf = (now: Date, minutes: number | undefined) =>
+      minutes === undefined ? null : new Date(now.getTime() + minutes * 60_000);
+
     const get: Agents["Service"]["get"] = Effect.fn("agents.get")(function* (input) {
+      const now = new Date(yield* Clock.currentTimeMillis);
       const [row] = yield* sql<AgentRow>`${select} where a.id = ${input.agentId}
-        and a."organizationId" = ${input.organizationId} and a.status = 'active'`.pipe(
+        and a."organizationId" = ${input.organizationId} and ${works(now)}`.pipe(
         orUnavailable("Reading the agent"),
       );
       if (!row) return yield* new NotFound({ message: "There is no such agent" });
@@ -178,7 +194,8 @@ export class Agents extends Context.Service<
         organizationId: string;
         organization: string;
         lastUsedAt: Date | null;
-      }>`select a.id, a.name, a."organizationId", a."lastUsedAt", o.name as organization
+        endsAt: Date | null;
+      }>`select a.id, a.name, a."organizationId", a."lastUsedAt", a."endsAt", o.name as organization
         from agent a join organization o on o.id = a."organizationId"
         join member m on m."organizationId" = a."organizationId" and m."userId" = ${input.userId}
         where a.id = ${input.agentId} and a.status = 'active'`.pipe(
@@ -186,6 +203,9 @@ export class Agents extends Context.Service<
       );
       if (!row) return yield* invalid;
       const now = yield* Clock.currentTimeMillis;
+      if (row.endsAt !== null && row.endsAt.getTime() <= now) {
+        return yield* new Unauthorized({ message: "This agent expired" });
+      }
       if (row.lastUsedAt === null || row.lastUsedAt.getTime() < now - USED_AT_STEP_MS) {
         yield* sql`update agent set "lastUsedAt" = ${new Date(now)} where id = ${row.id}`.pipe(
           orUnavailable("Saving the agent"),
@@ -196,6 +216,7 @@ export class Agents extends Context.Service<
         name: row.name,
         organizationId: row.organizationId,
         organization: row.organization,
+        endsAt: row.endsAt ?? undefined,
         only: input.only,
       };
     });
@@ -238,13 +259,29 @@ export class Agents extends Context.Service<
       return row;
     });
 
+    const revoke = Effect.fn("agents.revoke")(function* ({
+      agentId,
+    }: {
+      readonly agentId: string;
+    }) {
+      const revoked = yield* sql`update agent set status = 'revoked', "publicKey" = '',
+        "updatedAt" = now() where id = ${agentId} and status = 'active' returning id`;
+      yield* sql`update "agentCapabilityGrant" set status = 'revoked', "updatedAt" = now()
+        where "agentId" = ${agentId} and status in ('active', 'pending')`;
+      yield* sql`delete from al_agent_token where agent_id = ${agentId}`;
+      yield* sql`update al_approval set status = 'expired'
+        where agent_id = ${agentId} and status in ('pending', 'approved')`;
+      return revoked.length > 0;
+    });
+
     return Agents.of({
       get,
       identify,
       list: Effect.fn("agents.list")(function* ({ organizationId, userId }) {
+        const now = new Date(yield* Clock.currentTimeMillis);
         const rows = yield* sql<AgentRow>`${select} where ${sql.and([
           sql`a."organizationId" = ${organizationId}`,
-          sql`a.status = 'active'`,
+          works(now),
           ...(userId === undefined ? [] : [sql`a."userId" = ${userId}`]),
         ])} order by a.name`;
         return rows.map(toAgent);
@@ -259,9 +296,10 @@ export class Agents extends Context.Service<
           values (${hostId}, ${input.name}, null, '[]', 'active', ${now}, ${now})`.pipe(
           Effect.andThen(sql`insert into agent
             (id, name, description, "organizationId", "userId", "hostId", status, mode,
-              "publicKey", "activatedAt", "createdAt", "updatedAt")
+              "publicKey", "endsAt", "activatedAt", "createdAt", "updatedAt")
             values (${id}, ${input.name}, ${input.description}, ${input.organizationId},
-              ${input.userId}, ${hostId}, 'active', 'delegated', '', ${now}, ${now}, ${now})`),
+              ${input.userId}, ${hostId}, 'active', 'delegated', '',
+              ${endOf(now, input.expiresInMinutes)}, ${now}, ${now}, ${now})`),
           orUnavailable("Saving the agent"),
         );
         yield* audit.record({
@@ -269,7 +307,7 @@ export class Agents extends Context.Service<
           actor: input.actor,
           action: "agent.create",
           target: input.name,
-          detail: { agentId: id },
+          detail: { agentId: id, expiresAt: isoDateOrNull(endOf(now, input.expiresInMinutes)) },
         });
         return yield* get({ organizationId: input.organizationId, agentId: id }).pipe(
           Effect.catchTag("NotFound", Effect.die),
@@ -291,15 +329,7 @@ export class Agents extends Context.Service<
       }, audit.together),
       remove: Effect.fn("agents.remove")(function* ({ actor, ...target }) {
         const agent = yield* get(target);
-        yield* Effect.gen(function* () {
-          yield* sql`update agent set status = 'revoked', "publicKey" = '', "updatedAt" = now()
-            where id = ${agent.id}`;
-          yield* sql`update "agentCapabilityGrant" set status = 'revoked', "updatedAt" = now()
-            where "agentId" = ${agent.id} and status in ('active', 'pending')`;
-          yield* sql`delete from al_agent_token where agent_id = ${agent.id}`;
-          yield* sql`update al_approval set status = 'expired'
-            where agent_id = ${agent.id} and status in ('pending', 'approved')`;
-        }).pipe(orUnavailable("Removing the agent"));
+        yield* revoke({ agentId: agent.id }).pipe(orUnavailable("Removing the agent"));
         yield* audit.record({
           organizationId: target.organizationId,
           actor,
@@ -308,6 +338,37 @@ export class Agents extends Context.Service<
           detail: { agentId: agent.id },
         });
       }, audit.together),
+      removeExpired: Effect.gen(function* () {
+        const now = new Date(yield* Clock.currentTimeMillis);
+        const over = yield* sql<{ id: string; name: string; organizationId: string }>`
+          select id, name, "organizationId" from agent
+          where status = 'active' and "endsAt" <= ${now}`.pipe(
+          orUnavailable("Reading the expired agents"),
+        );
+        yield* Effect.forEach(
+          over,
+          ({ id, name, organizationId }) =>
+            revoke({ agentId: id }).pipe(
+              orUnavailable("Removing the expired agent"),
+              Effect.andThen((revoked) =>
+                revoked
+                  ? audit.record({
+                      organizationId,
+                      actor: systemActor,
+                      action: "agent.expire",
+                      target: name,
+                      detail: { agentId: id },
+                    })
+                  : Effect.void,
+              ),
+              audit.together,
+              // The log has the cause. The next run tries it again, and the other agents go on.
+              Effect.ignore,
+            ),
+          // Each one can wait for a slow audit sink.
+          { concurrency: 5, discard: true },
+        );
+      }).pipe(Effect.withSpan("agents.remove_expired")),
       tokens: Effect.fn("agents.tokens")(function* (input) {
         const rows = yield* sql<TokenRow>`select t.*, u.name as creator from al_agent_token t
           left join "user" u on u.id = t.created_by
@@ -409,6 +470,7 @@ export class Agents extends Context.Service<
           yield* sql`update agent set status = 'active', "userId" = ${input.userId},
             "organizationId" = ${input.organizationId},
             name = coalesce(${input.name ?? null}::text, name),
+            "endsAt" = ${endOf(now, input.expiresInMinutes)},
             "activatedAt" = ${now}, "updatedAt" = ${now} where id = ${input.agentId}`;
           // The host has no user, so its next agent needs a person again.
           yield* sql`update "agentHost" set status = 'active', "activatedAt" = ${now},
@@ -424,7 +486,12 @@ export class Agents extends Context.Service<
           actor: input.actor,
           action: "agent.connect",
           target: agent.name,
-          detail: { agentId: agent.id, host: row.host_name, asksFor: capabilities },
+          detail: {
+            agentId: agent.id,
+            host: row.host_name,
+            asksFor: capabilities,
+            expiresAt: agent.expiresAt,
+          },
         });
         return agent;
       }, audit.together),

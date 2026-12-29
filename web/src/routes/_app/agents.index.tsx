@@ -5,10 +5,11 @@ import { useState } from "react";
 
 import { Time } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
+import { DurationField } from "@/components/grant-options.tsx";
 import { Empty, Page, Row, Rows } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
-import { plural } from "@/lib/format.ts";
+import { formatRelative, plural } from "@/lib/format.ts";
 import { agentsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -16,18 +17,28 @@ const Agents = () => {
   const { data: agents } = useSuspenseQuery(agentsQuery);
   const navigate = useNavigate();
   const [adding, setAdding] = useState(false);
+  const [minutes, setMinutes] = useState<number | null>(null);
   const create = useAction({
     inlineError: true,
     run: (data: FormData) =>
       callApi((api) =>
         api.agents.create({
-          payload: { name: text(data, "name"), description: text(data, "description") },
+          payload: {
+            name: text(data, "name"),
+            description: text(data, "description"),
+            ...(minutes === null ? {} : { expiresInMinutes: minutes }),
+          },
         }),
       ),
     onDone: ({ id }) => navigate({ to: "/agents/$id", params: { id } }),
   });
   const add = (
-    <Button onClick={() => setAdding(true)}>
+    <Button
+      onClick={() => {
+        setMinutes(null);
+        setAdding(true);
+      }}
+    >
       <PlusIcon /> Add agent
     </Button>
   );
@@ -54,7 +65,13 @@ const Agents = () => {
                 <span className="min-w-0 flex-1 basis-56">
                   <span className="font-medium group-hover:underline">{agent.name}</span>
                   <span className="block truncate text-muted-foreground">
-                    {[agent.ownerName, agent.description].filter(Boolean).join(" · ")}
+                    {[
+                      agent.ownerName,
+                      agent.expiresAt && `Expires ${formatRelative(agent.expiresAt)}`,
+                      agent.description,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </span>
                 <span className="text-muted-foreground">{plural(agent.activeGrants, "grant")}</span>
@@ -85,6 +102,7 @@ const Agents = () => {
             placeholder="Claude on my laptop"
           />
           <TextField label="Description" name="description" maxLength={1000} />
+          <DurationField forever="Until deleted" value={minutes} onChange={setMinutes} />
         </FormDialog>
       ) : null}
     </Page>

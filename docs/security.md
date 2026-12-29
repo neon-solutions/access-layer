@@ -18,6 +18,8 @@ Names, notes and tags of secrets are not encrypted. Don't write a password into 
 
 All three end at an agent, and its grants decide what it may do. access-layer reads the grants for every call, so a revoked grant ends access immediately.
 
+A person can give an agent an end when they create or accept it. From that moment, access-layer refuses all three credentials, and calls of programs that are still running. The next maintenance revokes the agent with its keys, tokens, grants and open approvals, and the audit log gets an entry `agent.expire`. The end cannot be moved. An agent that is needed for longer connects again as a new one.
+
 The protocols behind signed requests ([Agent Auth](https://agentauthprotocol.com)) and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
 
 ## Sign-ins to MCP servers
