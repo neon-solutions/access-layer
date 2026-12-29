@@ -1,8 +1,7 @@
 import variant from "@jitl/quickjs-singlefile-mjs-release-sync";
 import {
   newQuickJSWASMModuleFromVariant,
-  type QuickJSContext,
-  type QuickJSDeferredPromise,
+  Scope,
   type QuickJSHandle,
   type QuickJSWASMModule,
 } from "quickjs-emscripten-core";
@@ -46,6 +45,7 @@ const prelude = (run: Program) => `
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const call = globalThis.__callTool;
+  const deferred = Promise.withResolvers.bind(Promise);
   const log = globalThis.__log;
   delete globalThis.__callTool;
   delete globalThis.__log;
@@ -62,7 +62,9 @@ const prelude = (run: Program) => `
     tools[server] ??= Object.create(null);
     tools[server][name] = async (args = {}) => {
       // JSON has no text for a function.
-      const answer = JSON.parse(await call(server, name, JSON.stringify(args) ?? "null"));
+      const { promise, resolve } = deferred();
+      call(server, name, JSON.stringify(args) ?? "null", resolve);
+      const answer = JSON.parse(await promise);
       if (answer.error !== undefined) throw new Error(answer.error);
       return answer.value;
     };
@@ -130,8 +132,13 @@ export const runProgram = async (
     }
   };
 
+  // In quickjs-emscripten 0.32, growing WebAssembly memory during executePendingJobs
+  // detaches its context pointer view. It then creates another context on this runtime.
+  const contexts = new Scope();
+  const createContext = runtime.newContext.bind(runtime);
+  runtime.newContext = (options) => contexts.manage(createContext(options));
   const context = runtime.newContext();
-  const waiting = new Set<QuickJSDeferredPromise>();
+  const waiting = new Set<QuickJSHandle>();
   let running = 0;
   let suspended = false;
   let wake: (() => void) | undefined;
@@ -152,23 +159,25 @@ export const runProgram = async (
     return answer;
   };
 
-  const settle = (deferred: QuickJSDeferredPromise, text: string) => {
-    if (!context.alive || !deferred.alive) return;
+  const settle = (resolve: QuickJSHandle, text: string) => {
+    if (!context.alive || !resolve.alive) return;
     const handle = context.newString(text);
-    deferred.resolve(handle);
+    context.unwrapResult(context.callFunction(resolve, context.undefined, handle)).dispose();
     handle.dispose();
-    deferred.dispose();
-    waiting.delete(deferred);
+    resolve.dispose();
+    waiting.delete(resolve);
   };
 
-  const callTool = (vm: QuickJSContext, server: string, name: string, args: string) => {
+  const callTool = (server: string, name: string, args: string, resolver: QuickJSHandle) => {
     // It throws at once. An error that came later could overtake an answer when the program resumes.
     checkSize(args);
     // A program can replace `JSON.stringify`, so this can throw, or `1e20` becomes 21 characters.
     const json = JSON.stringify(JSON.parse(args));
     checkSize(json);
-    const deferred = vm.newPromise();
-    waiting.add(deferred);
+    // newPromise() in 0.32 can lose its handles when WebAssembly memory grows. The
+    // guest creates the promise and lends us its resolver for the duration of this call.
+    const resolve = resolver.dup();
+    waiting.add(resolve);
     running += 1;
     void run
       .callTool({ server, name, json })
@@ -183,7 +192,7 @@ export const runProgram = async (
           outcome.type === "error"
             ? JSON.stringify({ error: outcome.message })
             : `{"value":${outcome.json}}`;
-        const answer = () => settle(deferred, text);
+        const answer = () => settle(resolve, text);
         if ("position" in outcome && outcome.position !== undefined) {
           inOrder.set(outcome.position, answer);
         } else unordered.push(answer);
@@ -193,17 +202,16 @@ export const runProgram = async (
         running -= 1;
         wake?.();
       });
-    return deferred.handle;
   };
 
   const handles: Array<QuickJSHandle> = [];
   const compute = async (): Promise<CodeResult> => {
-    const callHandle = context.newFunction("__callTool", (server, name, args) =>
+    const callHandle = context.newFunction("__callTool", (server, name, args, resolve) =>
       callTool(
-        context,
         context.getString(server),
         context.getString(name),
         context.getString(args),
+        resolve,
       ),
     );
     const logHandle = context.newFunction("__log", (line) => {
@@ -291,11 +299,13 @@ export const runProgram = async (
       wake = undefined;
     }
   };
+  // A WebAssembly trap rejects compute itself. Let the worker exit in that case.
+  // Calling back into a broken runtime to free it can trigger a second trap.
   const result = await compute();
   try {
-    for (const deferred of waiting) if (deferred.alive) deferred.dispose();
+    for (const resolve of waiting) if (resolve.alive) resolve.dispose();
     for (const handle of handles) if (handle.alive) handle.dispose();
-    context.dispose();
+    contexts.dispose();
     runtime.dispose();
     return { result, intact: true };
   } catch {
