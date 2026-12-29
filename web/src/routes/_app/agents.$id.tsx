@@ -64,7 +64,7 @@ const GrantRow = ({
           {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
         </div>
         {grant.constraints ? (
-          <p className="font-mono text-xs break-all text-muted-foreground">
+          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
             {JSON.stringify(grant.constraints)}
           </p>
         ) : null}

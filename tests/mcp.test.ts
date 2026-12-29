@@ -182,9 +182,12 @@ describe("credentials", () => {
       arguments: { repo: "a/b", title: `invalid: ${login}` },
     });
     expect(call.body.message).toBe("Invalid title: [redacted]");
-    const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
-    const entry = log.body.find(({ action }: { action: string }) => action === "tool.result");
-    expect(entry.detail.error).toBe("Invalid title: [redacted]");
+    const loggedError = async (agentId: string) => {
+      const log = await app.owner("GET", `/api/v1/audit?actorId=${agentId}`);
+      const entry = log.body.find(({ action }: { action: string }) => action === "tool.result");
+      return entry.detail.error;
+    };
+    expect(await loggedError(agent.id)).toBe("Invalid title: [redacted]");
 
     // The same in an error of the protocol, which does not come from a tool.
     const refusing = await listen(async (request) => {
@@ -209,6 +212,7 @@ describe("credentials", () => {
     await other.call("GET", "/secrets/default/LOGIN");
     const refused = await other.call("POST", "/tools/refusing/add", { arguments: { a: 1, b: 2 } });
     expect(refused.body.message).toBe("Refusing: No call for [redacted] (code -32000)");
+    expect(await loggedError(other.id)).toBe("Refusing: No call for [redacted] (code -32000)");
     await refusing.close();
   });
 });

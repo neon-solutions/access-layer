@@ -53,7 +53,7 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
             : ` for ${formatMinutes(request.expiresInMinutes)}`}
         </p>
         {request.constraints ? (
-          <p className="font-mono text-xs break-all text-muted-foreground">
+          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
             {JSON.stringify(request.constraints)}
           </p>
         ) : null}
