@@ -1,5 +1,7 @@
 import { Schema } from "effect";
 
+import { PasskeyRequest } from "./schema.ts";
+
 /** Errors that cross the HTTP API. Every message is safe to show to the caller. */
 
 export class Unauthorized extends Schema.TaggedError<Unauthorized>()(
@@ -30,6 +32,16 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()(
   "InvalidRequest",
   { message: Schema.String },
   { httpApiStatus: 400 },
+) {}
+
+/**
+ * The person has to confirm this with a passkey. Send the same request again with the answer of
+ * the passkey in the header `x-access-layer-confirmation`.
+ */
+export class ConfirmationRequired extends Schema.TaggedError<ConfirmationRequired>()(
+  "ConfirmationRequired",
+  { message: Schema.String, passkey: PasskeyRequest },
+  { httpApiStatus: 403 },
 ) {}
 
 /** The call needs a person to approve it. Repeat the same call once it is approved. */

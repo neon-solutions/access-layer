@@ -1,15 +1,17 @@
 import { agentAuth } from "@better-auth/agent-auth";
 import { oauthProvider, oauthProviderAuthServerMetadata } from "@better-auth/oauth-provider";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { getMigrations } from "better-auth/db/migration";
 import { jwt } from "better-auth/plugins/jwt";
 import { organization } from "better-auth/plugins/organization";
+import { Schema } from "effect";
 import type { JSONWebKeySet } from "jose";
 import type { Dialect } from "kysely";
 
 import type { EmailSender } from "../adapters/contracts.ts";
-import { accessLayerSchema } from "./plugin.ts";
+import { ConfirmationRequired, Forbidden, Unavailable } from "../api/errors.ts";
+import { accessLayerSchema, oauthRequestOf } from "./plugin.ts";
 
 /** Carries the ID of an invitation when somebody without an account signs up. */
 export const INVITATION_HEADER = "x-access-layer-invitation";
@@ -22,6 +24,8 @@ export interface MemberEvent {
   readonly target: string;
   readonly detail: Readonly<Record<string, unknown>>;
 }
+
+const Refusal = Schema.Union([ConfirmationRequired, Forbidden, Unavailable]);
 
 export interface AuthDependencies {
   readonly baseUrl: string;
@@ -42,6 +46,12 @@ export interface AuthDependencies {
     readonly agentId: string;
   }) => Promise<string | null>;
   readonly validCapability: (capability: string) => boolean;
+  /** Whether the person confirmed a change of the team, or the answer that asks them to. */
+  readonly confirmTeamChange: (input: {
+    readonly headers: Headers;
+    readonly path: keyof typeof TEAM_CHANGES;
+    readonly body: unknown;
+  }) => Promise<typeof Refusal.Type | undefined>;
   readonly onMemberEvent: (event: MemberEvent) => Promise<void>;
 }
 
@@ -98,6 +108,14 @@ const disabledPaths = [
   "/organization/list-user-invitations",
 ];
 
+/** Endpoints that let somebody else make decisions, and their names in the audit log. */
+export const TEAM_CHANGES = {
+  "/organization/invite-member": "member.invite",
+  "/organization/update-member-role": "member.role",
+} as const;
+
+const isTeamChange = (path: string): path is keyof typeof TEAM_CHANGES => path in TEAM_CHANGES;
+
 /** Signs the first user up without an invitation. The value never leaves this process. */
 const setupNonce = crypto.randomUUID();
 
@@ -110,6 +128,7 @@ export interface AccessLayerAuth {
     readonly user: { readonly id: string; readonly name: string; readonly email: string };
     readonly session: {
       readonly id: string;
+      readonly createdAt: Date;
       readonly activeOrganizationId?: string | null | undefined;
     };
   } | null>;
@@ -136,6 +155,14 @@ export interface AccessLayerAuth {
   /** Resolves when Better Auth has started. It starts on its own. */
   readonly started: () => Promise<void>;
 }
+
+const hasField = <Name extends string>(
+  value: unknown,
+  name: Name,
+): value is Record<Name, unknown> => typeof value === "object" && value !== null && name in value;
+
+const chooseFirst = () =>
+  new APIError("BAD_REQUEST", { message: "Choose an agent for this client first" });
 
 export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
   const { baseUrl, email } = dependencies;
@@ -181,6 +208,33 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
         : {}),
     },
     ...(dependencies.socialProviders ? { socialProviders: dependencies.socialProviders } : {}),
+    hooks: {
+      before: createAuthMiddleware(async (context) => {
+        const { path, headers } = context;
+        const body: unknown = context.body;
+        if (headers && isTeamChange(path)) {
+          const refusal = await dependencies.confirmTeamChange({ headers, path, body });
+          if (refusal) {
+            throw new APIError(
+              refusal._tag === "Unavailable" ? "SERVICE_UNAVAILABLE" : "FORBIDDEN",
+              Schema.encodeSync(Refusal)(refusal),
+            );
+          }
+        }
+        // `consent` with `accept: false` needs no agent.
+        const finishes = path === "/oauth2/continue" || path === "/oauth2/consent";
+        if (finishes && !(hasField(body, "accept") && body.accept === false)) {
+          const session = await getSessionFromCtx(context);
+          const chosenFor =
+            session && "oauthRequest" in session.session ? session.session["oauthRequest"] : null;
+          const request =
+            hasField(body, "oauth_query") && typeof body.oauth_query === "string"
+              ? oauthRequestOf(body.oauth_query)?.id
+              : undefined;
+          if (request === undefined || request !== chosenFor) throw chooseFirst();
+        }
+      }),
+    },
     databaseHooks: {
       user: {
         create: {
@@ -275,9 +329,7 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
                 ? await dependencies.permittedAgent({ userId: user.id, agentId })
                 : null;
             if (!agent) {
-              throw new APIError("BAD_REQUEST", {
-                message: "Choose an agent for this client first",
-              });
+              throw chooseFirst();
             }
             return agent;
           },

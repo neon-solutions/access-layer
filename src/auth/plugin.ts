@@ -1,5 +1,19 @@
 import type { BetterAuthPlugin } from "better-auth";
 
+/**
+ * Names one sign-in of one MCP client. Only the client that made the code challenge can use the
+ * code that this sign-in ends with.
+ */
+export const oauthRequestOf = (oauthQuery: string) => {
+  const query = new URLSearchParams(oauthQuery);
+  const client = query.get("client_id");
+  const redirectUri = query.get("redirect_uri") ?? "";
+  const challenge = query.get("code_challenge");
+  return client && challenge
+    ? { client, redirectUri, id: `${client} ${challenge} ${redirectUri}` }
+    : undefined;
+};
+
 /** The columns that access-layer adds to the tables of Better Auth. */
 export const accessLayerSchema = () =>
   ({
@@ -32,6 +46,8 @@ export const accessLayerSchema = () =>
         fields: {
           /** The agent that the user picked for the MCP client that is signing in right now. */
           oauthAgentId: { type: "string", required: false, input: false },
+          /** The sign-in that the choice is for, so that no other client gets the agent. */
+          oauthRequest: { type: "string", required: false, input: false },
         },
       },
     },

@@ -147,6 +147,8 @@ A grant without an expiry replaces the earlier ones for the same capability, als
 
 People have one of three roles. Members connect their own agents and ask for access. Administrators also manage secrets, servers, grants and the team, and they answer requests and approvals. Owners can appoint other owners.
 
+An agent that controls the browser of a person could approve its own requests. Whoever adds a passkey under Your account confirms each approval, grant, token, invitation and shown secret on their device. [Security](docs/security.md#passkeys) has the details.
+
 ## Embed it
 
 `access-layer serve` is a small shell around one function that answers web requests, so it also runs in a serverless function or inside your own server:
@@ -173,14 +175,15 @@ export default { fetch };
 
 Each part is an adapter:
 
-| Option        | Default                                      | Replace it to                                  |
-| ------------- | -------------------------------------------- | ---------------------------------------------- |
-| `storage`     | `postgres({ url })` or `pglite({ dataDir })` | Choose where the data lives                    |
-| `secretStore` | AES-256-GCM in the database                  | Keep values in AWS Secrets Manager or similar  |
-| `codeRuntime` | `quickJsRuntime()`                           | Run agent code in another sandbox              |
-| `email`       | None. Administrators share the links.        | Send invitations, for example with `resend()`  |
-| `auditSinks`  | None                                         | Copy the audit log to your logging service     |
-| `ui`          | None                                         | Serve the web app, or leave it to another host |
+| Option            | Default                                      | Replace it to                                          |
+| ----------------- | -------------------------------------------- | ------------------------------------------------------ |
+| `storage`         | `postgres({ url })` or `pglite({ dataDir })` | Choose where the data lives                            |
+| `secretStore`     | AES-256-GCM in the database                  | Keep values in AWS Secrets Manager or similar          |
+| `codeRuntime`     | `quickJsRuntime()`                           | Run agent code in another sandbox                      |
+| `email`           | None. Administrators share the links.        | Send invitations, for example with `resend()`          |
+| `confirmDecision` | The passkey of the person, if they have one  | Ask on their phone or in a chat before access is given |
+| `auditSinks`      | None                                         | Copy the audit log to your logging service             |
+| `ui`              | None                                         | Serve the web app, or leave it to another host         |
 
 An adapter is an object with plain async functions:
 
@@ -192,6 +195,15 @@ const secretStore: SecretStore = {
   put: async ({ organizationId, key, value }) => …,
   remove: async ({ organizationId, key }) => …,
 };
+```
+
+`confirmDecision` is a function. The decision goes through only when it returns `true` within 50 seconds, and `signal` aborts after that:
+
+```ts
+import type { ConfirmDecision } from "access-layer";
+
+const confirmDecision: ConfirmDecision = async ({ user, action, target, detail }, { signal }) =>
+  askOnPhone(user.email, `${action}: ${target}`, detail, signal); // "approval.approve: tools.github.issue_write"
 ```
 
 ## Documentation

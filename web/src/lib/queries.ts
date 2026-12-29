@@ -14,6 +14,10 @@ export const meQuery = queryOptions({
   queryFn: () => callApi(({ account }) => account.me()),
   staleTime: 60_000,
 });
+export const passkeysQuery = queryOptions({
+  queryKey: ["passkeys"],
+  queryFn: () => callApi(({ account }) => account.passkeys()),
+});
 export const overviewQuery = queryOptions({
   queryKey: ["overview"],
   queryFn: () => callApi(({ account }) => account.overview()),

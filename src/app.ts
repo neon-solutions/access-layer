@@ -3,10 +3,17 @@ import { HttpServer } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import type { BetterAuthOptions } from "better-auth";
 
-import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
+import type {
+  AuditSink,
+  CodeRuntime,
+  ConfirmDecision,
+  EmailSender,
+  SecretStore,
+  Ui,
+} from "./adapters/contracts.ts";
 import type { Storage } from "./adapters/storage.ts";
 import { AccessLayerApi } from "./api/api.ts";
-import { MAX_CAPABILITY } from "./api/schema.ts";
+import { MAX_PASSKEY_ID } from "./api/schema.ts";
 import { Auth } from "./auth/service.ts";
 import { Features, Settings } from "./config.ts";
 import { authSecret, Keyring, setupTokenFor } from "./core/keyring.ts";
@@ -27,6 +34,7 @@ import { mcpLayer } from "./mcp/server.ts";
 import { Agents } from "./services/agents.ts";
 import { Approvals } from "./services/approvals.ts";
 import { Audit } from "./services/audit.ts";
+import { Confirmations } from "./services/confirmations.ts";
 import { Executions } from "./services/executions.ts";
 import { Gateway } from "./services/gateway.ts";
 import { Grants } from "./services/grants.ts";
@@ -44,6 +52,7 @@ export interface ResolvedOptions {
   readonly secretStore: SecretStore | undefined;
   readonly codeRuntime: CodeRuntime;
   readonly email: EmailSender | undefined;
+  readonly confirmDecision: ConfirmDecision | undefined;
   readonly auditSinks: ReadonlyArray<AuditSink>;
   readonly ui: Ui | undefined;
   readonly signups: "invited" | "open";
@@ -79,6 +88,7 @@ export const servicesLayer = (options: ResolvedOptions) => {
     ),
     Layer.succeed(Features, {
       emailDelivery: options.email !== undefined,
+      passkeys: options.confirmDecision === undefined,
       socialProviders: Object.keys(options.socialProviders ?? {}),
     }),
   );
@@ -99,6 +109,7 @@ export const servicesLayer = (options: ResolvedOptions) => {
     Layer.provideMerge(ServerOAuth.layer),
     Layer.provideMerge(Secrets.layer),
     Layer.provideMerge(Layer.mergeAll(Agents.layer, Grants.layer, Approvals.layer, Team.layer)),
+    Layer.provideMerge(Confirmations.layer({ confirmDecision: options.confirmDecision })),
     Layer.provideMerge(Layer.mergeAll(values, Audit.layer({ sinks: options.auditSinks }))),
     Layer.provideMerge(foundation),
   );
@@ -119,8 +130,8 @@ const apiLayer = HttpApiBuilder.layer(AccessLayerApi, { openapiPath: "/api/v1/op
   Layer.provide(middlewareLayer),
 );
 
-/** The router allows 100 characters for a part of a path, and names of secrets and tools can be longer. */
-export const routerConfig = { maxParamLength: MAX_CAPABILITY };
+/** The router allows 100 characters for a part of a path, and names and passkeys can be longer. */
+export const routerConfig = { maxParamLength: MAX_PASSKEY_ID };
 
 export const httpLayer = (ui: Ui | undefined) =>
   Layer.mergeAll(apiLayer, mcpLayer, routesLayer(ui), bodyLimit).pipe(

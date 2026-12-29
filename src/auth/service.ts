@@ -1,5 +1,5 @@
 import { isAPIError } from "better-auth/api";
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Option, Predicate, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { createLocalJWKSet, decodeJwt, jwtVerify } from "jose";
 import type { BetterAuthOptions } from "better-auth";
@@ -13,14 +13,15 @@ import {
   Unauthorized,
   type Unavailable,
 } from "../api/errors.ts";
-import { Capability, type Role } from "../api/schema.ts";
+import { Capability, CONFIRMATION_HEADER, type Role } from "../api/schema.ts";
 import { Settings } from "../config.ts";
 import { randomToken } from "../core/keyring.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { type AgentIdentity, Agents, TOKEN_PREFIX } from "../services/agents.ts";
 import { Audit, operatorActor, systemActor } from "../services/audit.ts";
+import { Confirmations } from "../services/confirmations.ts";
 import { readRole } from "../services/team.ts";
-import { createAuth } from "./auth.ts";
+import { createAuth, TEAM_CHANGES } from "./auth.ts";
 import { sqlClientDialect } from "./dialect.ts";
 import { screenAuthRequest } from "./screen.ts";
 
@@ -29,6 +30,7 @@ export interface Viewer {
   readonly name: string;
   readonly email: string;
   readonly sessionId: string;
+  readonly signedInAt: Date;
   readonly membership:
     | {
         readonly organizationId: string;
@@ -96,6 +98,7 @@ export class Auth extends Context.Service<
       const settings = yield* Settings;
       const audit = yield* Audit;
       const agents = yield* Agents;
+      const confirmations = yield* Confirmations;
       const services = yield* Effect.context();
       const run = Effect.runPromiseWith(services);
 
@@ -131,6 +134,49 @@ export class Auth extends Context.Service<
                 and (a."endsAt" is null or a."endsAt" > now())
                 and (a."userId" = ${userId} or m.role like '%owner%' or m.role like '%admin%')`.pipe(
               Effect.map(([row]) => row?.id ?? null),
+            ),
+          ),
+        confirmTeamChange: ({ headers, path, body }) =>
+          run(
+            Effect.gen(function* () {
+              const { userId, name, email, signedInAt, membership } = yield* viewer({ headers });
+              if (!membership) return undefined;
+              const {
+                email: invited,
+                memberId,
+                role,
+                organizationId: named,
+              } = Predicate.isReadonlyObject(body) ? body : {};
+              const wanted =
+                typeof named === "string" && named !== "" ? named : membership.organizationId;
+              const [changed] = yield* sql<{ role: string; person: string | null }>`select m.role,
+                (select u.email from member o join "user" u on u.id = o."userId"
+                  where o.id = ${typeof memberId === "string" ? memberId : ""}
+                    and o."organizationId" = m."organizationId") as person
+                from member m where m."userId" = ${userId} and m."organizationId" = ${wanted}`.pipe(
+                orUnavailable("Reading the membership"),
+              );
+              const person = typeof invited === "string" ? invited : changed?.person;
+              // Better Auth refuses these: only administrators change the team they are in.
+              if (!changed || !person || readRole(changed.role) === "member") return undefined;
+              yield* confirmations.confirm({
+                by: {
+                  organizationId: wanted,
+                  userId,
+                  email,
+                  signedInAt,
+                  actor: { type: "user", id: userId, name },
+                  proof: headers.get(CONFIRMATION_HEADER) ?? undefined,
+                },
+                action: TEAM_CHANGES[path],
+                target: person,
+                detail: { role },
+                request: body,
+              });
+              return undefined;
+            }).pipe(
+              Effect.catchTag("Unauthorized", () => Effect.undefined),
+              Effect.catch((refusal) => Effect.succeed(refusal)),
             ),
           ),
         validCapability: Schema.is(Capability),
@@ -216,6 +262,33 @@ export class Auth extends Context.Service<
         orUnavailable("Reading the users"),
       );
 
+      const viewer: Auth["Service"]["viewer"] = Effect.fn("auth.viewer")(function* ({ headers }) {
+        const found = yield* call(() => auth.session(headers)).pipe(
+          orUnavailable("Reading the session"),
+        );
+        if (!found) return yield* new Unauthorized({ message: "Sign in first" });
+        const { user, session } = found;
+        const rows = yield* sql<{ organizationId: string; name: string; role: string }>`
+            select m."organizationId", o.name, m.role from member m
+            join organization o on o.id = m."organizationId"
+            where m."userId" = ${user.id}
+            order by m."organizationId" = ${session.activeOrganizationId ?? ""} desc, m."createdAt"
+            limit 1`.pipe(orUnavailable("Reading the membership"));
+        const [row] = rows;
+        return {
+          userId: user.id,
+          name: user.name,
+          email: user.email,
+          sessionId: session.id,
+          signedInAt: session.createdAt,
+          membership: row && {
+            organizationId: row.organizationId,
+            organization: row.name,
+            role: readRole(row.role),
+          },
+        };
+      });
+
       return Auth.of({
         handle: Effect.fn("auth.handle")((request: Request) =>
           screenAuthRequest(request).pipe(
@@ -226,31 +299,7 @@ export class Auth extends Context.Service<
           (request: Request) => call(() => auth.metadata(request)),
           orUnavailable("Reading the OAuth settings"),
         ),
-        viewer: Effect.fn("auth.viewer")(function* ({ headers }) {
-          const found = yield* call(() => auth.session(headers)).pipe(
-            orUnavailable("Reading the session"),
-          );
-          if (!found) return yield* new Unauthorized({ message: "Sign in first" });
-          const { user, session } = found;
-          const rows = yield* sql<{ organizationId: string; name: string; role: string }>`
-            select m."organizationId", o.name, m.role from member m
-            join organization o on o.id = m."organizationId"
-            where m."userId" = ${user.id}
-            order by m."organizationId" = ${session.activeOrganizationId ?? ""} desc, m."createdAt"
-            limit 1`.pipe(orUnavailable("Reading the membership"));
-          const [row] = rows;
-          return {
-            userId: user.id,
-            name: user.name,
-            email: user.email,
-            sessionId: session.id,
-            membership: row && {
-              organizationId: row.organizationId,
-              organization: row.name,
-              role: readRole(row.role),
-            },
-          };
-        }),
+        viewer,
         agent: Effect.fn("auth.agent")(function* ({ headers }) {
           const token = /^Bearer\s+(\S+)$/iu.exec(headers.get("authorization") ?? "")?.[1];
           if (!token) {

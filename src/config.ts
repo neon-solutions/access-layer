@@ -18,6 +18,7 @@ export class Features extends Context.Service<
   Features,
   {
     readonly emailDelivery: boolean;
+    readonly passkeys: boolean;
     readonly socialProviders: ReadonlyArray<string>;
   }
 >()("access-layer/Features") {}

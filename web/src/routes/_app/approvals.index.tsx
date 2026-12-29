@@ -11,7 +11,7 @@ import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
 import { formatMinutes, limitsText } from "@/lib/format.ts";
-import { approvalsQuery, requestsQuery } from "@/lib/queries.ts";
+import { approvalsQuery, passkeysQuery, requestsQuery, setupQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
@@ -93,15 +93,29 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
 };
 
 const Approvals = () => {
-  const [{ data: approvals }, { data: requests }] = useSuspenseQueries({
-    queries: [approvalsQuery("all"), requestsQuery],
-  });
+  const [{ data: approvals }, { data: requests }, { data: passkeys }, { data: server }] =
+    useSuspenseQueries({
+      queries: [approvalsQuery("all"), requestsQuery, passkeysQuery, setupQuery],
+    });
   const pending = approvals.filter(({ status }) => status === "pending");
   const answered = approvals.filter(({ status }) => status !== "pending");
   return (
     <Page
       title="Approvals"
-      description="Calls that need a person each time, and agents that ask for more access."
+      description={
+        <>
+          Calls that need a person each time, and agents that ask for more access.
+          {server.passkeys && passkeys.length === 0 ? (
+            <>
+              {" "}
+              <Link to="/account" className="underline underline-offset-4 hover:text-foreground">
+                Add a passkey
+              </Link>{" "}
+              and your device asks you to confirm each approval.
+            </>
+          ) : null}
+        </>
+      }
     >
       <Section title="Calls">
         {pending.length === 0 ? (
@@ -165,6 +179,8 @@ export const Route = createFileRoute("/_app/approvals/")({
     Promise.all([
       queryClient.ensureQueryData(approvalsQuery("all")),
       queryClient.ensureQueryData(requestsQuery),
+      queryClient.ensureQueryData(passkeysQuery),
+      queryClient.ensureQueryData(setupQuery),
     ]),
   component: Approvals,
 });

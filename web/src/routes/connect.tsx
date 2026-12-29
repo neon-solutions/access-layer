@@ -23,10 +23,11 @@ const clientHost = () => {
 
 /** Finishes the sign-in of an MCP client as `agentId`, and goes back to the client. */
 const finish = async (agentId: string) => {
-  await callApi(({ agents }) => agents.chooseForClient({ payload: { agentId } }));
+  const oauthQuery = window.location.search.slice(1);
+  await callApi(({ agents }) => agents.chooseForClient({ payload: { agentId, oauthQuery } }));
   const next = await callAuth("/oauth2/continue", {
     postLogin: true,
-    oauth_query: window.location.search.slice(1),
+    oauth_query: oauthQuery,
   });
   const url = new URL(String(next["url"]), window.location.origin);
   if (url.origin !== window.location.origin || url.pathname !== "/connect") return url.href;

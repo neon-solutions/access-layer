@@ -5,6 +5,7 @@ import {
   ApprovalPending,
   Conflict,
   Forbidden,
+  InvalidRequest,
   NotFound,
   SecretExpired,
   Unavailable,
@@ -30,8 +31,11 @@ import {
   Minutes,
   Name,
   NewGrant,
+  NewPasskey,
   Note,
   Overview,
+  Passkey,
+  PasskeySetup,
   Project,
   Reason,
   RequestAnswer,
@@ -131,6 +135,24 @@ class AccountGroup extends HttpApiGroup.make("account")
   .add(
     HttpApiEndpoint.get("me", "/me", { success: Viewer }),
     HttpApiEndpoint.get("overview", "/overview", { success: Overview, error: Unavailable }),
+    HttpApiEndpoint.get("passkeys", "/passkeys", {
+      success: Schema.Array(Passkey),
+      error: Unavailable,
+    }),
+    HttpApiEndpoint.post("startPasskey", "/passkeys/setup", {
+      success: PasskeySetup,
+      error: Unavailable,
+    }),
+    HttpApiEndpoint.post("addPasskey", "/passkeys", {
+      payload: NewPasskey,
+      success: Passkey,
+      error: Unavailable,
+    }),
+    HttpApiEndpoint.delete("removePasskey", "/passkeys/:id", {
+      params: byId,
+      success: Done,
+      error: [NotFound, Unavailable],
+    }),
   )
   .middleware(UserSession) {}
 
@@ -309,9 +331,13 @@ class AgentsGroup extends HttpApiGroup.make("agents")
       error: [NotFound, Unavailable],
     }),
     HttpApiEndpoint.post("chooseForClient", "/oauth/agent", {
-      payload: Schema.Struct({ agentId: Schema.String }),
+      payload: Schema.Struct({
+        agentId: Schema.String,
+        /** The query of the page, which names the sign-in that the choice is for. */
+        oauthQuery: Schema.String,
+      }),
       success: Done,
-      error: [NotFound, Unavailable],
+      error: [InvalidRequest, NotFound, Unavailable],
     }),
   )
   .middleware(UserSession) {}

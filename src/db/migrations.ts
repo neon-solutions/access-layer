@@ -192,7 +192,33 @@ const answerOrder = Effect.gen(function* () {
   yield* sql`alter table al_execution_call add column position integer`;
 });
 
+const passkeys = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`create table al_passkey (
+    id text primary key,
+    user_id text not null,
+    name text not null,
+    public_key text not null,
+    counter bigint not null,
+    transports jsonb not null,
+    created_at timestamptz not null,
+    last_used_at timestamptz
+  )`;
+  yield* sql`create index al_passkey_user on al_passkey (user_id)`;
+  // What a passkey has to sign. `purpose` is the hash of the decision that it is for.
+  yield* sql`create table al_challenge (
+    challenge text primary key,
+    user_id text not null,
+    purpose text not null,
+    expires_at timestamptz not null
+  )`;
+});
+
 export const runMigrations = Migrator.make({})({
-  loader: Migrator.fromRecord({ "0001_initial": initial, "0002_answer_order": answerOrder }),
+  loader: Migrator.fromRecord({
+    "0001_initial": initial,
+    "0002_answer_order": answerOrder,
+    "0003_passkeys": passkeys,
+  }),
   table: "al_migrations",
 });

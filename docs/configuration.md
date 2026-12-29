@@ -30,7 +30,7 @@ access-layer reset-password ada@example.com
 
 ## The local database
 
-One process at a time can use the folder in `ACCESS_LAYER_DATA_DIR`. Stop `access-layer serve` before you run `rotate-key`, `reset-password` or another command that opens the database. With `DATABASE_URL`, the commands work while the server runs.
+One process at a time can use the folder in `ACCESS_LAYER_DATA_DIR`. Stop `access-layer serve` before you run `rotate-key`, `reset-password`, `remove-passkeys` or another command that opens the database. With `DATABASE_URL`, the commands work while the server runs.
 
 ## Replace the encryption key
 

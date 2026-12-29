@@ -48,6 +48,29 @@ A request is open for one hour, and equal calls share it. A refusal also holds f
 
 A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
 
+## Passkeys
+
+A session proves that a browser belongs to a person, and an agent that controls this browser has the session too. When a person has a passkey, access-layer asks for it before each of these decisions:
+
+- approve a call or a request for access, or grant access directly
+- create a token, or connect an MCP client as an agent
+- show the value of a secret
+- add an MCP server, or change its address, headers or sign-in, because the server gets the secrets in them
+- invite somebody, or change the role of a member
+- add or remove a passkey
+
+Each confirmation is for one request with exactly this content. It works once and for five minutes, and the device has to check the person with a fingerprint, a face or a PIN. The audit log has an entry `decision.confirm` with the decision and the name of the passkey. Denying, revoking and deleting need no confirmation. Neither does the sign-in to an MCP server that somebody added, because an agent needs a grant for its tools.
+
+The first passkey needs a sign-in from the last ten minutes. People without a passkey decide with their session alone, so every administrator should add one. An administrator without a passkey can still give access from a browser that an agent controls.
+
+The prompt of the device shows the address of the server and not what the person confirms. An agent in the browser can put its own request behind a click of the person. To show the decision on another device, set `confirmDecision`, which replaces passkeys for the whole server. It gets the arguments of a call. access-layer replaces secrets in them with the same limits as in the audit log.
+
+Passkeys belong to the host name in `ACCESS_LAYER_URL` and stop working when it changes. An operator removes the passkeys of a person who lost them:
+
+```bash
+access-layer remove-passkeys ada@example.com
+```
+
 ## Limits
 
 These limits protect the memory of the server:
@@ -91,6 +114,6 @@ Each entry contains the hash of the one before it, and the log keeps the number 
 
 A sink gets each entry at most once, after the database saved it. Entries that are saved at the same time can arrive in another order, and `seq` has the order of the log. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error. An entry is also missing there when the server stops before it sent it. To find missing entries, wait a few minutes and compare the `seq` numbers in the sink with the page Audit log. A gap in the sink alone can be an entry that still arrives.
 
-The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
+The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value, one with fewer than six characters, or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
 
 A change and its entry are saved together, or neither. The entry of a grant names the agent, how its calls are approved, the limits on arguments, and when the grant ends. The entry of a request has the reason and the time that the agent asked for, and the entry of an answer has the approval and the reason. Refused changes write no entry.

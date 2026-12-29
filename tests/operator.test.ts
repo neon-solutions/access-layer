@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pglite } from "../src/adapters/pglite.ts";
 import { createAccessLayer } from "../src/index.ts";
 import { agentClient, BASE_URL, browser, OWNER } from "./support/app.ts";
+import { addPasskey, createAuthenticator } from "./support/authenticator.ts";
 
 const MAIN = join(import.meta.dirname, "../src/cli/main.ts");
 const OLD = "the-old-secret-with-more-than-32-characters";
@@ -46,7 +47,7 @@ const open = (secret: string) =>
   });
 
 describe("operating a server", () => {
-  it("rotates the key and resets a password", async () => {
+  it("rotates the key, resets a password and removes lost passkeys", async () => {
     const before = open(OLD);
     await before.migrate();
     const owner = browser(before.fetch);
@@ -62,6 +63,8 @@ describe("operating a server", () => {
       agentClient(fetch, alt.body.token)("PUT", "/secrets/default/KEY", { note: "Changed" });
     const asked = await write(before.fetch);
     expect(asked.body._tag).toBe("ApprovalPending");
+    expect((await addPasskey(owner, createAuthenticator())).status).toBe(200);
+    expect((await owner("POST", "/api/v1/secrets/default/KEY/reveal")).status).toBe(403);
     await before.close();
 
     const rotated = await cli(["rotate-key"], {
@@ -72,6 +75,8 @@ describe("operating a server", () => {
     expect(rotated.output).toContain("Encrypted 1 values");
     const reset = await cli(["reset-password", OWNER.email], { ACCESS_LAYER_SECRET: NEW });
     const token = /\?token=(\S+)/u.exec(reset.output)?.[1];
+    const removed = await cli(["remove-passkeys", OWNER.email], { ACCESS_LAYER_SECRET: NEW });
+    expect(removed.output).toContain("Removed 1 passkey");
     expect(
       (await cli(["reset-password", "no@example.com"], { ACCESS_LAYER_SECRET: NEW })).code,
     ).toBe(1);
