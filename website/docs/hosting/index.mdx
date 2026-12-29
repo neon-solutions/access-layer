@@ -1,0 +1,47 @@
+---
+title: Host a team server
+description: Host access-layer on a server or in a container with Postgres. Configure its public origin, health checks, proxy and maintenance schedule.
+---
+
+Use one origin for the web app, API, OAuth callbacks and MCP endpoint. For example, set `ACCESS_LAYER_URL` to `https://access.example.com`. A path prefix is unsupported.
+
+## Run a persistent process
+
+Use Node.js 22.18 or newer. Configure these settings in your host's secret store.
+
+- `DATABASE_URL` points to the Postgres database.
+- `ACCESS_LAYER_SECRET` encrypts stored values and signs sessions. Generate it once with `npx access-layer generate-key` in a private terminal. Keep a backup separate from the database.
+- `ACCESS_LAYER_URL` is the external origin.
+
+```bash
+npx access-layer serve
+```
+
+The process applies migrations, serves HTTP and runs maintenance every five minutes. Open the setup link from the first start to create the owner. Keep the setup token private. With the same environment, `npx access-layer setup-link` prints a new setup link while setup is pending.
+
+## Run a container
+
+```dockerfile
+FROM node:24-slim
+RUN npm install --global access-layer
+USER node
+ENV HOST=0.0.0.0 PORT=3000
+EXPOSE 3000
+CMD ["access-layer", "serve"]
+```
+
+Supply the three settings at runtime. Terminate HTTPS at your proxy. Enable `ACCESS_LAYER_TRUST_PROXY=true` only if the proxy overwrites `X-Forwarded-For`. Check `GET /healthz` before routing traffic.
+
+## Use a serverless host
+
+The [Neon example](/hosting/neon) deploys a Function, Postgres and a maintenance schedule. For another host, [embed the Fetch handler](/sdk/embed) and schedule `POST /internal/maintain` every few minutes. Maintenance refreshes OAuth sessions, checks servers and removes expired data.
+
+## Serve the web app separately
+
+```bash
+npx access-layer export-ui public
+```
+
+Serve `public` as a single-page app. Forward `/api/*`, `/mcp`, `/oauth/*` and `/.well-known/*` to the server before falling back to `index.html`. Set `ACCESS_LAYER_URL` to the web app origin and send `X-Frame-Options: DENY` with pages.
+
+The [hosting examples](https://github.com/neon-solutions/access-layer/blob/main/docs/hosting.md) include Vercel, Netlify and Cloudflare routing rules.

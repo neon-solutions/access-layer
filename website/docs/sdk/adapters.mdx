@@ -1,0 +1,40 @@
+---
+title: Adapters
+description: Choose adapters for storage, secret management, code execution, email, confirmations and audit delivery when embedding access-layer.
+---
+
+Pass adapters to [`createAccessLayer`](/sdk/embed). The package exports the contracts as TypeScript types. Implement them with ordinary async functions.
+
+| Option            | Default or purpose                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------- |
+| `storage`         | Supply `postgres({ url })` or `pglite({ dataDir })`.                               |
+| `secretStore`     | Encrypt values in the database by default, or connect an external vault.           |
+| `codeRuntime`     | Run agent JavaScript with `quickJsRuntime()`.                                      |
+| `email`           | Administrators share invitation links manually unless you provide a sender.        |
+| `confirmDecision` | Use enrolled passkeys by default, or replace the confirmation flow for every user. |
+| `auditSinks`      | Send a copy to each configured [audit sink](/hosting/audit).                       |
+| `ui`              | Import `ui` from `access-layer/ui` to serve the bundled web app.                   |
+
+## Deliver email
+
+Set `RESEND_API_KEY` and `ACCESS_LAYER_EMAIL_FROM` for `optionsFromEnv` to configure Resend. For an explicit adapter, pass the resulting `email` object to `createAccessLayer`.
+
+```ts
+import { resend } from "access-layer";
+
+const { RESEND_API_KEY, ACCESS_LAYER_EMAIL_FROM } = process.env;
+if (!RESEND_API_KEY || !ACCESS_LAYER_EMAIL_FROM) {
+  throw new Error("Configure the email sender");
+}
+const email = resend({ apiKey: RESEND_API_KEY, from: ACCESS_LAYER_EMAIL_FROM });
+```
+
+## Store values elsewhere
+
+A `SecretStore` implements `get`, `put` and `remove`. Use both `organizationId` and `key` to address each item. A missing item returns `undefined`. The store also holds downstream OAuth credentials.
+
+## Confirm a decision
+
+A `ConfirmDecision` callback receives the user, organization, action, target and detail, plus an abort signal. Show the exact action on a trusted device. The decision only proceeds if the callback resolves to `true` within 50 seconds.
+
+See the [adapter contracts](https://github.com/neon-solutions/access-layer/blob/main/src/adapters/contracts.ts) for signatures and event fields.

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 174 32" width="174" height="32" fill="none">
+  <rect x="2" y="2" width="28" height="28" rx="7" stroke="#ededec" stroke-width="2.5"/>
+  <path fill="#ff783d" d="M16 7a5 5 0 0 0-2.6 9.27L12 25h8l-1.4-8.73A5 5 0 0 0 16 7Z"/>
+  <text x="41" y="23" fill="#ededec" font-family="Geist, sans-serif" font-size="21" font-weight="600" letter-spacing="-0.4">access-layer</text>
+</svg>

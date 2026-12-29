@@ -1,0 +1,59 @@
+---
+title: CLI commands
+description: Connect a machine with the access-layer CLI, request a grant, pass secrets to programs and use an agent token in continuous integration.
+---
+
+Run `npx access-layer --help` or install the CLI globally for the examples below.
+
+```bash
+npm install --global access-layer
+access-layer login http://localhost:3000 --name "Invoice sync"
+access-layer whoami
+```
+
+Open the link printed by `login` and verify the code before connecting. The CLI stores a signing key for the server. Set `ACCESS_LAYER_URL` to use another connected server for agent commands. `access-layer logout` removes the key for the current server saved by `login`, even when `ACCESS_LAYER_URL` points elsewhere.
+
+## Request a grant
+
+```bash
+access-layer request secrets.read.billing.API_KEY --reason "Run invoice sync" --for 1h
+access-layer secrets list --project billing --json
+```
+
+An administrator answers under **Approvals**. You can also repeat `--request` during login to ask for several grants.
+
+## Run a program
+
+```bash
+access-layer run --secret billing/API_KEY -- node sync.js
+access-layer run --secret billing/API_KEY=BILLING_KEY -- npm test
+access-layer run --project billing -- npm test
+```
+
+Repeat `--secret` to select more values. `--project` takes all readable, unexpired values in that project. The default wait for a person is 600 seconds. Set `--wait 0` for an immediate response.
+
+The CLI masks matching values in stdout and stderr, including Base64, hex, URL, form and JSON encodings. Values and individual lines shorter than six characters, and values the program splits, may remain visible. `--no-mask` passes the output through unchanged.
+
+## Write a secret
+
+With a write grant in the `billing` project, pipe a value to the CLI or let it prompt for one.
+
+```bash
+openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --expires 90d
+access-layer secrets set billing/SESSION_KEY --details-only --tag staging --note "Session signing"
+```
+
+`--expires` accepts a date, a timestamp with time zone, a duration in minutes, hours, days or weeks, or `never`. To read a value directly, `secrets get` requires `--output <file>` or `--reveal`. Prefer `run` when a program needs the value.
+
+## Use CI
+
+Create a dedicated agent and grant just the secrets the tests need. Store its token in your CI secret store. Replace the example host with your server.
+
+```yaml
+- run: npx access-layer run --project billing -- npm test
+  env:
+    ACCESS_LAYER_URL: https://access.example.com
+    ACCESS_LAYER_TOKEN: ${{ secrets.ACCESS_LAYER_TOKEN }}
+```
+
+For server commands, see [Hosting](/hosting) and [Configuration](/hosting/configuration).
