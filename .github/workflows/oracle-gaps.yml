@@ -46,7 +46,9 @@ jobs:
           set -o pipefail
           args=()
           if [[ -n "$SOURCE" ]]; then args+=(--source "$SOURCE"); fi
-          pnpm run gaps:oracles --contexts 2 "${args[@]}" --out "$RUNNER_TEMP/oracle-gaps" | tee "$RUNNER_TEMP/oracle-gaps.log"
+          # Each mutation has a ten-second budget. Concurrent QuickJS and Postgres
+          # runs can exhaust it before the program releases its last slot.
+          pnpm run gaps:oracles --contexts 1 "${args[@]}" --out "$RUNNER_TEMP/oracle-gaps" | tee "$RUNNER_TEMP/oracle-gaps.log"
           grep '^oracle-gaps: done' "$RUNNER_TEMP/oracle-gaps.log" >> "$GITHUB_STEP_SUMMARY"
           grep -q '^oracle-gaps: done completed, 0 gaps' "$RUNNER_TEMP/oracle-gaps.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
