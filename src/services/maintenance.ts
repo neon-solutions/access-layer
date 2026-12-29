@@ -32,6 +32,7 @@ export class Maintenance extends Context.Service<
       yield* sql`delete from al_oauth_flow where expires_at < ${time}`;
       yield* sql`delete from al_execution where expires_at < ${time}`;
       yield* sql`delete from al_replay where expires_at < ${time}`;
+      yield* sql`delete from al_challenge where expires_at < ${time}`;
       yield* sql`update al_approval set status = 'expired'
         where status in ('pending', 'approved') and expires_at < ${time}`;
       // Agents that registered themselves and nobody approved.

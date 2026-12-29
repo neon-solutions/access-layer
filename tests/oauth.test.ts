@@ -51,7 +51,9 @@ const allow = async (user: Browser, authorizeUrl: string) => {
   const started = await user("GET", `${target.pathname}${target.search}`);
   const page = new URL(started.headers.get("location") ?? started.body.url);
   expect(page.pathname).toBe("/connect");
-  expect((await user("POST", "/api/v1/oauth/agent", { agentId })).status).toBe(204);
+  expect(
+    (await user("POST", "/api/v1/oauth/agent", { agentId, oauthQuery: page.search })).status,
+  ).toBe(204);
   const continued = await user("POST", "/api/auth/oauth2/continue", {
     postLogin: true,
     oauth_query: page.search.slice(1),
@@ -275,9 +277,32 @@ describe("a downstream server with OAuth", () => {
   });
 });
 
+/** The query of the page /connect, when a new client starts to sign in. */
+const openConnect = async () => {
+  const redirect = "http://localhost:4567/callback";
+  const client = await browser(inner.fetch, innerServer.url)("POST", "/api/auth/oauth2/register", {
+    redirect_uris: [redirect],
+    token_endpoint_auth_method: "none",
+  });
+  const query = new URLSearchParams({
+    client_id: client.body.client_id,
+    redirect_uri: redirect,
+    response_type: "code",
+    scope: "mcp",
+    state: "state",
+    code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    code_challenge_method: "S256",
+  });
+  const started = await inner.owner("GET", `/api/auth/oauth2/authorize?${query}`);
+  return new URL(started.headers.get("location") ?? started.body.url);
+};
+
 describe("OAuth clients", () => {
   it("cannot sign in as an agent of somebody else", async () => {
-    const chosen = await inner.owner("POST", "/api/v1/oauth/agent", { agentId: "nothing" });
+    const chosen = await inner.owner("POST", "/api/v1/oauth/agent", {
+      agentId: "nothing",
+      oauthQuery: "",
+    });
     expect(chosen.status).toBe(404);
   });
 
@@ -287,27 +312,11 @@ describe("OAuth clients", () => {
       expiresInMinutes: 5,
     });
     const id: string = created.body.id;
-    const redirect = "http://localhost:4567/callback";
-    const client = await browser(inner.fetch, innerServer.url)(
-      "POST",
-      "/api/auth/oauth2/register",
-      {
-        redirect_uris: [redirect],
-        token_endpoint_auth_method: "none",
-      },
-    );
-    const query = new URLSearchParams({
-      client_id: client.body.client_id,
-      redirect_uri: redirect,
-      response_type: "code",
-      scope: "mcp",
-      state: "state",
-      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-      code_challenge_method: "S256",
-    });
-    const started = await inner.owner("GET", `/api/auth/oauth2/authorize?${query}`);
-    const page = new URL(started.headers.get("location") ?? started.body.url);
-    expect((await inner.owner("POST", "/api/v1/oauth/agent", { agentId: id })).status).toBe(204);
+    const page = await openConnect();
+    expect(
+      (await inner.owner("POST", "/api/v1/oauth/agent", { agentId: id, oauthQuery: page.search }))
+        .status,
+    ).toBe(204);
     await innerDatabase.query(`update agent set "endsAt" = now() where id = $1`, [id]);
     const continued = await inner.owner("POST", "/api/auth/oauth2/continue", {
       postLogin: true,
@@ -317,5 +326,30 @@ describe("OAuth clients", () => {
       status: 400,
       body: { message: "Choose an agent for this client first" },
     });
+  });
+
+  it("cannot use the agent that a person chose for another client", async () => {
+    const created = await inner.owner("POST", "/api/v1/agents", { name: "Chosen" });
+    const [first, second] = [await openConnect(), await openConnect()];
+    const goOn = (page: URL) =>
+      inner.owner("POST", "/api/auth/oauth2/continue", {
+        postLogin: true,
+        oauth_query: page.search.slice(1),
+      });
+    const choice = { agentId: created.body.id, oauthQuery: first.search };
+    expect((await inner.owner("POST", "/api/v1/oauth/agent", choice)).status).toBe(204);
+    expect(await goOn(second)).toMatchObject({
+      status: 400,
+      body: { message: "Choose an agent for this client first" },
+    });
+    const next = new URL((await goOn(first)).body.url);
+    const consent = (page: URL) =>
+      inner.owner("POST", "/api/auth/oauth2/consent", {
+        accept: true,
+        oauth_query: page.search.slice(1),
+      });
+    expect((await consent(second)).status).toBe(400);
+    const done = new URL((await consent(next)).body.url);
+    expect(done.searchParams.get("code")).toEqual(expect.any(String));
   });
 });

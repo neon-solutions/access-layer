@@ -3,10 +3,12 @@ import { HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 
 import { AccessLayerApi } from "../api/api.ts";
-import { NotFound } from "../api/errors.ts";
+import { InvalidRequest, NotFound } from "../api/errors.ts";
 import { CurrentViewer } from "../api/middleware.ts";
+import { oauthRequestOf } from "../auth/plugin.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Agents } from "../services/agents.ts";
+import { Confirmations } from "../services/confirmations.ts";
 import { Grants } from "../services/grants.ts";
 import { admin, member, type MemberContext } from "./session.ts";
 
@@ -17,6 +19,7 @@ export const agentsHandlers = HttpApiBuilder.group(
     const sql = yield* SqlClient.SqlClient;
     const agents = yield* Agents;
     const grants = yield* Grants;
+    const confirmations = yield* Confirmations;
 
     /** Members see and manage their own agents, admins every agent. */
     const reachable = Effect.fn("http.reachable_agent")(function* (
@@ -71,8 +74,15 @@ export const agentsHandlers = HttpApiBuilder.group(
       }),
       createToken: Effect.fn("http.create_token")(function* ({ params, payload }) {
         const context = yield* member;
-        const { id: agentId } = yield* reachable(params.id, context);
+        const { id: agentId, name } = yield* reachable(params.id, context);
         const { organizationId, userId, actor } = context;
+        yield* confirmations.confirm({
+          by: context,
+          action: "token.create",
+          target: name,
+          detail: payload,
+          request: { ...params, ...payload },
+        });
         return yield* agents.createToken({ ...payload, organizationId, agentId, userId, actor });
       }),
       revokeToken: Effect.fn("http.revoke_token")(function* ({ params }) {
@@ -82,8 +92,16 @@ export const agentsHandlers = HttpApiBuilder.group(
         yield* agents.revokeToken({ organizationId, agentId, tokenId: params.tokenId, actor });
       }),
       grant: Effect.fn("http.grant")(function* ({ params, payload }) {
-        const { organizationId, userId, actor } = yield* admin;
+        const by = yield* admin;
+        const { organizationId, userId, actor } = by;
         const agent = yield* agents.get({ organizationId, agentId: params.id });
+        yield* confirmations.confirm({
+          by,
+          action: "grant.create",
+          target: payload.capability,
+          detail: { agent: agent.name, ...payload },
+          request: { ...params, ...payload },
+        });
         return yield* grants.add({
           organizationId,
           agentId: agent.id,
@@ -122,11 +140,22 @@ export const agentsHandlers = HttpApiBuilder.group(
       }),
       chooseForClient: Effect.fn("http.choose_agent")(function* ({ payload }) {
         const context = yield* member;
-        const { id: agentId } = yield* reachable(payload.agentId, context);
+        const { id: agentId, name } = yield* reachable(payload.agentId, context);
+        const oauthRequest = oauthRequestOf(payload.oauthQuery);
+        if (oauthRequest === undefined) {
+          return yield* new InvalidRequest({
+            message: "Start the sign-in in your MCP client again",
+          });
+        }
+        yield* confirmations.confirm({
+          by: context,
+          action: "agent.connect_client",
+          target: name,
+          request: { agentId, oauthRequest },
+        });
         const { sessionId } = yield* CurrentViewer;
-        yield* sql`update session set "oauthAgentId" = ${agentId} where id = ${sessionId}`.pipe(
-          orUnavailable("Saving the choice"),
-        );
+        yield* sql`update session set "oauthAgentId" = ${agentId}, "oauthRequest" = ${oauthRequest}
+          where id = ${sessionId}`.pipe(orUnavailable("Saving the choice"));
       }),
     });
   }),

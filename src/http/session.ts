@@ -1,16 +1,14 @@
 import { Effect } from "effect";
+import { HttpServerRequest } from "effect/http";
 
 import { Forbidden } from "../api/errors.ts";
 import { CurrentViewer } from "../api/middleware.ts";
-import type { Role } from "../api/schema.ts";
-import type { Actor } from "../services/audit.ts";
+import { CONFIRMATION_HEADER, type Role } from "../api/schema.ts";
+import type { Decider } from "../services/confirmations.ts";
 
-export interface MemberContext {
-  readonly organizationId: string;
+export interface MemberContext extends Decider {
   readonly role: Role;
   readonly isAdmin: boolean;
-  readonly userId: string;
-  readonly actor: Actor;
 }
 
 /** The signed-in user as a member of their organization. */
@@ -20,11 +18,15 @@ export const member = Effect.gen(function* () {
     return yield* new Forbidden({ message: "You are not a member of an organization" });
   }
   const { organizationId, role } = viewer.membership;
+  const { headers } = yield* HttpServerRequest.HttpServerRequest;
   const context: MemberContext = {
     organizationId,
     role,
     isAdmin: role !== "member",
     userId: viewer.userId,
+    email: viewer.email,
+    signedInAt: viewer.signedInAt,
+    proof: headers[CONFIRMATION_HEADER],
     actor: { type: "user", id: viewer.userId, name: viewer.name },
   };
   return context;

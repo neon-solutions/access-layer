@@ -3,7 +3,14 @@ import { HttpRouter } from "effect/http";
 import { SqlClient } from "effect/sql";
 import type { BetterAuthOptions } from "better-auth";
 
-import type { AuditSink, CodeRuntime, EmailSender, SecretStore, Ui } from "./adapters/contracts.ts";
+import type {
+  AuditSink,
+  CodeRuntime,
+  ConfirmDecision,
+  EmailSender,
+  SecretStore,
+  Ui,
+} from "./adapters/contracts.ts";
 import { quickJsRuntime } from "./adapters/quickjs.ts";
 import type { Storage } from "./adapters/storage.ts";
 import { httpLayer, isLocal, type ResolvedOptions, routerConfig, servicesLayer } from "./app.ts";
@@ -18,6 +25,8 @@ export type {
   CodeRun,
   CodeRuntime,
   CodeTool,
+  ConfirmDecision,
+  DecisionToConfirm,
   Email,
   EmailSender,
   SecretStore,
@@ -51,6 +60,11 @@ export interface AccessLayerOptions {
   readonly codeRuntime?: CodeRuntime | undefined;
   /** Sends invitations and password resets. Without it, administrators share the links. */
   readonly email?: EmailSender | undefined;
+  /**
+   * Asks the person before access is given or a secret is shown, on a device that no agent
+   * controls. Default: with their passkey, for people who added one.
+   */
+  readonly confirmDecision?: ConfirmDecision | undefined;
   /** Receive a copy of every audit entry. */
   readonly auditSinks?: ReadonlyArray<AuditSink> | undefined;
   /** `invited` is the default. With `open`, anybody can create an account and an organization. */
@@ -97,6 +111,7 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
     secretStore: options.secretStore,
     codeRuntime: options.codeRuntime ?? quickJsRuntime(),
     email: options.email,
+    confirmDecision: options.confirmDecision,
     auditSinks: options.auditSinks ?? [],
     ui: options.ui,
     signups: options.signups ?? "invited",

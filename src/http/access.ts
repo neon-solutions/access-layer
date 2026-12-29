@@ -3,6 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
 import { Approvals } from "../services/approvals.ts";
+import { Confirmations } from "../services/confirmations.ts";
 import { Grants } from "../services/grants.ts";
 import { admin } from "./session.ts";
 
@@ -12,20 +13,34 @@ export const accessHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const grants = yield* Grants;
     const approvals = yield* Approvals;
+    const confirmations = yield* Confirmations;
     return handlers.handleAll({
       requests: () => Effect.flatMap(admin, grants.requests),
-      decideRequest: ({ params, payload }) =>
-        Effect.flatMap(admin, ({ organizationId, userId, actor }) => {
-          const { decision, ...options } = payload;
-          return grants.decide({
-            organizationId,
-            requestId: params.id,
-            decision,
-            options,
-            userId,
-            actor,
+      decideRequest: Effect.fn("http.decide_request")(function* ({ params, payload }) {
+        const by = yield* admin;
+        const { organizationId, userId, actor } = by;
+        const { decision, ...options } = payload;
+        if (decision === "approve") {
+          const asked = (yield* grants.requests({ organizationId })).find(
+            ({ id }) => id === params.id,
+          );
+          yield* confirmations.confirm({
+            by,
+            action: "request.approve",
+            target: asked?.capability ?? params.id,
+            detail: { agent: asked?.agentName, ...options },
+            request: { ...params, ...payload },
           });
-        }),
+        }
+        yield* grants.decide({
+          organizationId,
+          requestId: params.id,
+          decision,
+          options,
+          userId,
+          actor,
+        });
+      }),
       approvals: ({ query }) =>
         Effect.flatMap(admin, ({ organizationId }) =>
           approvals.list({ organizationId, pending: query.status !== "all" }),
@@ -39,9 +54,24 @@ export const accessHandlers = HttpApiBuilder.group(
         return approval;
       }),
       decideApproval: Effect.fn("http.decide_approval")(function* ({ params, payload }) {
-        const { organizationId, userId, actor } = yield* admin;
+        const by = yield* admin;
+        const { organizationId, userId, actor } = by;
         const target = { organizationId, approvalId: params.id };
-        const { agentId, agentName, capability, grantId } = yield* approvals.get(target);
+        const open = yield* approvals.get(target);
+        const { agentId, agentName, capability, grantId } = open;
+        if (payload.decision === "approve") {
+          yield* confirmations.confirm({
+            by,
+            action: "approval.approve",
+            target: capability,
+            detail: {
+              agent: agentName,
+              arguments: open.arguments,
+              allowForMinutes: payload.allowForMinutes,
+            },
+            request: { ...params, ...payload },
+          });
+        }
         const decided = yield* approvals.decide({
           ...target,
           decision: payload.decision,

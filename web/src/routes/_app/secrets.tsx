@@ -55,42 +55,34 @@ const Expiry = ({ value }: { readonly value: string }) => {
   );
 };
 
+interface RevealedSecret {
+  readonly path: string;
+  readonly value: string;
+}
+
 const Revealed = ({
   secret,
   onClose,
 }: {
-  readonly secret: Secret;
+  readonly secret: RevealedSecret;
   readonly onClose: () => void;
 }) => {
-  const [value, setValue] = useState<string>();
-  const [error, setError] = useState<string>();
-  const { project, name } = secret;
   useEffect(() => {
-    callApi(({ vault }) => vault.revealSecret({ params: { project, name } })).then(
-      (answer) => setValue(answer.value),
-      (cause: Error) => setError(cause.message),
-    );
     const timer = setTimeout(onClose, REVEAL_MS);
     return () => clearTimeout(timer);
-  }, [project, name, onClose]);
+  }, [onClose]);
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>
-            {project}/{name}
-          </DialogTitle>
+          <DialogTitle>{secret.path}</DialogTitle>
         </DialogHeader>
-        {error ? (
-          <p className="text-destructive">{error}</p>
-        ) : (
-          <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted p-2 pl-3">
-            <pre className="max-h-60 min-h-7 flex-1 overflow-auto py-1 font-mono text-[0.8rem] break-all whitespace-pre-wrap">
-              {value}
-            </pre>
-            {value === undefined ? null : <Copy value={value} />}
-          </div>
-        )}
+        <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted p-2 pl-3">
+          <pre className="max-h-60 min-h-7 flex-1 overflow-auto py-1 font-mono text-[0.8rem] break-all whitespace-pre-wrap">
+            {secret.value}
+          </pre>
+          <Copy value={secret.value} />
+        </div>
         <p className="text-muted-foreground">
           The audit log has an entry about this. The dialog closes after 30 seconds.
         </p>
@@ -243,9 +235,18 @@ const Secrets = () => {
     queries: [meQuery, projectsQuery, secretsQuery],
   });
   const [open, setOpen] = useState<Open>();
-  const [revealed, setRevealed] = useState<Secret>();
+  const [revealed, setRevealed] = useState<RevealedSecret>();
   const [query, setQuery] = useState("");
   const [closeReveal] = useState(() => () => setRevealed(undefined));
+  const reveal = useAction({
+    run: async ({ project, name }: Secret) => {
+      const { value } = await callApi(({ vault }) =>
+        vault.revealSecret({ params: { project, name } }),
+      );
+      return { path: `${project}/${name}`, value };
+    },
+    onDone: setRevealed,
+  });
   const close = () => setOpen(undefined);
   const isAdmin = me.organization?.role !== "member";
   const found = secrets.filter((secret) => matches(secret, query));
@@ -335,7 +336,7 @@ const Secrets = () => {
                     key={secret.id}
                     secret={secret}
                     isAdmin={isAdmin}
-                    onReveal={() => setRevealed(secret)}
+                    onReveal={() => reveal.mutate(secret)}
                     onOpen={setOpen}
                   />
                 ))}

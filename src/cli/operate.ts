@@ -24,6 +24,7 @@ import { randomToken, setupTokenFor } from "../core/keyring.ts";
 import { optionsFromEnv } from "../env.ts";
 import { migrateAll, resolveOptions } from "../index.ts";
 import { Audit, operatorActor } from "../services/audit.ts";
+import { Confirmations } from "../services/confirmations.ts";
 import { Maintenance } from "../services/maintenance.ts";
 import { reencryptValues } from "../services/secret-values.ts";
 import { ui, uiFiles } from "../ui.ts";
@@ -252,6 +253,19 @@ export const resetPassword = Effect.fn("cli.reset_password")(function* ({
 }) {
   const link = yield* withServices(Effect.flatMap(Auth, (auth) => auth.resetLink({ email })));
   yield* Console.log(`Valid for one hour:\n${link}`);
+});
+
+export const removePasskeys = Effect.fn("cli.remove_passkeys")(function* ({
+  email,
+}: {
+  readonly email: string;
+}) {
+  const count = yield* withServices(
+    Effect.flatMap(Confirmations, (confirmations) => confirmations.removeAll({ email })),
+  );
+  yield* Console.log(
+    `Removed ${count} ${count === 1 ? "passkey" : "passkeys"} of ${email}. They can add a new one after their next sign-in.`,
+  );
 });
 
 export const exportUi = Effect.fn("cli.export_ui")(function* ({

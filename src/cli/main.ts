@@ -12,6 +12,7 @@ import {
   exportUi,
   generateKey,
   migrate,
+  removePasskeys,
   resetPassword,
   rotateKey,
   serve,
@@ -36,7 +37,16 @@ const accessLayer = Command.make("access-layer").pipe(
     },
     {
       group: "Server",
-      commands: [serve, migrate, setupLink, resetPassword, generateKey, rotateKey, exportUi],
+      commands: [
+        serve,
+        migrate,
+        setupLink,
+        resetPassword,
+        removePasskeys,
+        generateKey,
+        rotateKey,
+        exportUi,
+      ],
     },
   ]),
 );

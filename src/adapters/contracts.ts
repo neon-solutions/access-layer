@@ -105,6 +105,23 @@ export interface AuditSink {
   readonly write: (event: AuditEvent) => Promise<void>;
 }
 
+/** Something that gives access or shows a secret, before it happens. */
+export interface DecisionToConfirm {
+  readonly organizationId: string;
+  readonly user: { readonly id: string; readonly name: string; readonly email: string };
+  /** Such as `approval.approve`, `grant.create` or `secret.reveal`. */
+  readonly action: string;
+  /** What it is about: a capability, an agent, a secret, a server or an email address. */
+  readonly target: string;
+  readonly detail: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Asks the person whose session made a decision whether it was them, for example on their phone.
+ * Everything other than `true` refuses the decision, and so does no answer within 50 seconds.
+ */
+export type ConfirmDecision = (decision: DecisionToConfirm) => Promise<boolean>;
+
 /** The web app as static files. `access-layer/ui` exports the built one. */
 export interface Ui {
   readonly serve: (request: {

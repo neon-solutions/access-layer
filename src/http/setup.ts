@@ -25,6 +25,7 @@ export const setupHandlers = HttpApiBuilder.group(
           signups: settings.signups,
           emailDelivery: features.emailDelivery,
           socialProviders: features.socialProviders,
+          passkeys: features.passkeys,
           baseUrl: settings.baseUrl,
         })),
       start: Effect.fn("http.setup")(function* ({ payload }) {

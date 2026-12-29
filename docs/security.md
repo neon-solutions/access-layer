@@ -48,6 +48,29 @@ A request is open for one hour, and equal calls share it. A refusal also holds f
 
 A call waits 20 seconds for its answer, and gets it within one second. After that, `execute` answers with the link for the user, and `resume` goes on later.
 
+## Passkeys
+
+A session proves that a browser belongs to a person, and an agent that controls this browser has the session too. When a person has a passkey, access-layer asks for it before each of these decisions:
+
+- approve a call or a request for access, or grant access directly
+- create a token, or connect an MCP client as an agent
+- show the value of a secret
+- add an MCP server, or change its address, headers or sign-in, because the server gets the secrets in them
+- invite somebody, or change the role of a member
+- add or remove a passkey
+
+Each confirmation is for one request with exactly this content. It works once and for five minutes, and the device has to check the person with a fingerprint, a face or a PIN. The audit log has an entry `decision.confirm` with the decision and the name of the passkey. Denying, revoking and deleting need no confirmation.
+
+The first passkey needs a sign-in from the last ten minutes. People without a passkey decide with their session alone, so every administrator should add one. An administrator without a passkey can still give access from a browser that an agent controls.
+
+The prompt of the device shows the address of the server and not what the person confirms. An agent in the browser can put its own request behind a click of the person. To show the decision on another device, set `confirmDecision`, which replaces passkeys for the whole server.
+
+Passkeys belong to the host name in `ACCESS_LAYER_URL` and stop working when it changes. An operator removes the passkeys of a person who lost them:
+
+```bash
+access-layer remove-passkeys ada@example.com
+```
+
 ## Limits
 
 These limits protect the memory of the server:

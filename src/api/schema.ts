@@ -91,9 +91,81 @@ export const SetupStatus = Schema.Struct({
   signups: Schema.Literals(["open", "invited"]),
   emailDelivery: Schema.Boolean,
   socialProviders: Schema.Array(Schema.String),
+  /** Whether people can confirm their decisions with a passkey. */
+  passkeys: Schema.Boolean,
   baseUrl: Schema.String,
 });
 export type SetupStatus = typeof SetupStatus.Type;
+
+/** The header with a `PasskeyProof` as JSON. */
+export const CONFIRMATION_HEADER = "x-access-layer-confirmation";
+
+/** Ed25519, ES256 and RS256, as numbers of the COSE registry. */
+export const PASSKEY_ALGORITHMS = [-8, -7, -257];
+
+const PasskeyReference = Schema.Struct({
+  type: Schema.Literal("public-key"),
+  id: Schema.String,
+  transports: Schema.Array(Schema.String),
+});
+
+/** For `PublicKeyCredential.parseRequestOptionsFromJSON` in the browser. */
+export const PasskeyRequest = Schema.Struct({
+  challenge: Schema.String,
+  rpId: Schema.String,
+  userVerification: Schema.Literal("required"),
+  allowCredentials: Schema.Array(PasskeyReference),
+});
+export type PasskeyRequest = typeof PasskeyRequest.Type;
+
+/** For `PublicKeyCredential.parseCreationOptionsFromJSON` in the browser. */
+export const PasskeySetup = Schema.Struct({
+  challenge: Schema.String,
+  rp: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  user: Schema.Struct({ id: Schema.String, name: Schema.String, displayName: Schema.String }),
+  pubKeyCredParams: Schema.Array(
+    Schema.Struct({ type: Schema.Literal("public-key"), alg: Schema.Number }),
+  ),
+  excludeCredentials: Schema.Array(PasskeyReference),
+  authenticatorSelection: Schema.Struct({
+    residentKey: Schema.Literal("preferred"),
+    userVerification: Schema.Literal("required"),
+  }),
+});
+export type PasskeySetup = typeof PasskeySetup.Type;
+
+const Base64Url = Schema.String.check(
+  Schema.isPattern(/^[\w-]+$/u, { message: "Expected base64url" }),
+  Schema.isMaxLength(20_000),
+);
+
+/** What a passkey signed, in base64url. */
+export const PasskeyProof = Schema.Struct({
+  id: Base64Url,
+  clientDataJSON: Base64Url,
+  authenticatorData: Base64Url,
+  signature: Base64Url,
+});
+export type PasskeyProof = typeof PasskeyProof.Type;
+
+export const NewPasskey = Schema.Struct({
+  name: Name,
+  id: Base64Url,
+  clientDataJSON: Base64Url,
+  attestationObject: Base64Url,
+  transports: Schema.Array(Schema.String.check(Schema.isMaxLength(40))).check(
+    Schema.isMaxLength(10),
+  ),
+});
+export type NewPasskey = typeof NewPasskey.Type;
+
+export const Passkey = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  createdAt: Timestamp,
+  lastUsedAt: NullableTimestamp,
+});
+export type Passkey = typeof Passkey.Type;
 
 export const Project = Schema.Struct({
   slug: Schema.String,

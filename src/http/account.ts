@@ -3,6 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
 import { CurrentViewer } from "../api/middleware.ts";
+import { Confirmations } from "../services/confirmations.ts";
 import { Team } from "../services/team.ts";
 import { admin, member } from "./session.ts";
 
@@ -11,6 +12,7 @@ export const accountHandlers = HttpApiBuilder.group(
   "account",
   Effect.fn(function* (handlers) {
     const team = yield* Team;
+    const confirmations = yield* Confirmations;
     return handlers.handleAll({
       me: () =>
         Effect.map(CurrentViewer, ({ userId, name, email, membership }) => ({
@@ -29,6 +31,12 @@ export const accountHandlers = HttpApiBuilder.group(
         Effect.flatMap(member, ({ organizationId, isAdmin, userId }) =>
           team.overview({ organizationId, userId: isAdmin ? undefined : userId }),
         ),
+      passkeys: () => Effect.flatMap(member, confirmations.passkeys),
+      startPasskey: () => Effect.flatMap(member, (by) => confirmations.startPasskey({ by })),
+      addPasskey: ({ payload }) =>
+        Effect.flatMap(member, (by) => confirmations.addPasskey({ ...payload, by })),
+      removePasskey: ({ params }) =>
+        Effect.flatMap(member, (by) => confirmations.removePasskey({ ...params, by })),
     });
   }),
 );

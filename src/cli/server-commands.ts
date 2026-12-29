@@ -52,6 +52,12 @@ export const resetPassword = Command.make(
   (input) => Effect.flatMap(operate, (commands) => commands.resetPassword(input)),
 ).pipe(Command.withDescription("Print a link that sets a new password for a user"));
 
+export const removePasskeys = Command.make(
+  "remove-passkeys",
+  { email: Argument.String("email") },
+  (input) => Effect.flatMap(operate, (commands) => commands.removePasskeys(input)),
+).pipe(Command.withDescription("Remove the passkeys of a user who lost them"));
+
 export const exportUi = Command.make(
   "export-ui",
   { directory: Argument.String("directory") },
