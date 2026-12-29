@@ -53,7 +53,7 @@ const withEscapes = (json: string, characters: RegExp) =>
   });
 
 const NOT_ASCII = /[^ -~]/gu;
-const INVISIBLE = /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800]/gu;
+const INVISIBLE = /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800\ufffc]/gu;
 
 /**
  * The limits of a grant as JSON in ASCII. An agent can ask for a limit on `repo` that is written
