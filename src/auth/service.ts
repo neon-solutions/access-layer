@@ -140,7 +140,6 @@ export class Auth extends Context.Service<
           run(
             Effect.gen(function* () {
               const { userId, name, email, signedInAt, membership } = yield* viewer({ headers });
-              // Better Auth refuses people who are not in the organization or not signed in.
               if (!membership) return undefined;
               const {
                 email: invited,
@@ -150,13 +149,19 @@ export class Auth extends Context.Service<
               } = Predicate.isReadonlyObject(body) ? body : {};
               const wanted =
                 typeof named === "string" && named !== "" ? named : membership.organizationId;
-              const [changed] = yield* sql<{ organizationId: string }>`select "organizationId"
-                from member where "userId" = ${userId}
-                  and "organizationId" = ${wanted}`.pipe(orUnavailable("Reading the membership"));
-              if (!changed) return undefined;
+              const [changed] = yield* sql<{ role: string; person: string | null }>`select m.role,
+                (select u.email from member o join "user" u on u.id = o."userId"
+                  where o.id = ${typeof memberId === "string" ? memberId : ""}
+                    and o."organizationId" = m."organizationId") as person
+                from member m where m."userId" = ${userId} and m."organizationId" = ${wanted}`.pipe(
+                orUnavailable("Reading the membership"),
+              );
+              const person = typeof invited === "string" ? invited : changed?.person;
+              // Better Auth refuses these: only administrators change the team they are in.
+              if (!changed || !person || readRole(changed.role) === "member") return undefined;
               yield* confirmations.confirm({
                 by: {
-                  organizationId: changed.organizationId,
+                  organizationId: wanted,
                   userId,
                   email,
                   signedInAt,
@@ -164,7 +169,7 @@ export class Auth extends Context.Service<
                   proof: headers.get(CONFIRMATION_HEADER) ?? undefined,
                 },
                 action: TEAM_CHANGES[path],
-                target: String(invited ?? memberId),
+                target: person,
                 detail: { role },
                 request: body,
               });

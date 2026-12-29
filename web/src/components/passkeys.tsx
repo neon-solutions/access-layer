@@ -38,8 +38,7 @@ export const Passkeys = () => {
     >
       {passkeys.length === 0 ? (
         <Empty>
-          With a passkey, your device asks you before you give access or see a secret. An agent that
-          controls your browser cannot approve its own requests then.
+          With a passkey, your device asks you to confirm each time you give access or see a secret.
         </Empty>
       ) : (
         <Rows>

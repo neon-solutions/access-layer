@@ -3,10 +3,13 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
 import { NotFound } from "../api/errors.ts";
+import { mapStrings } from "../core/json.ts";
+import { redactor } from "../core/references.ts";
 import { firstOr } from "../db/helpers.ts";
 import { Approvals } from "../services/approvals.ts";
 import { Confirmations } from "../services/confirmations.ts";
 import { Grants } from "../services/grants.ts";
+import { Secrets } from "../services/secrets.ts";
 import { admin } from "./session.ts";
 
 export const accessHandlers = HttpApiBuilder.group(
@@ -16,6 +19,7 @@ export const accessHandlers = HttpApiBuilder.group(
     const grants = yield* Grants;
     const approvals = yield* Approvals;
     const confirmations = yield* Confirmations;
+    const secrets = yield* Secrets;
     return handlers.handleAll({
       requests: () => Effect.flatMap(admin, grants.requests),
       decideRequest: Effect.fn("http.decide_request")(function* ({ params, payload }) {
@@ -66,13 +70,19 @@ export const accessHandlers = HttpApiBuilder.group(
         const open = yield* approvals.get(target);
         const { agentId, agentName, capability, grantId } = open;
         if (payload.decision === "approve") {
+          if (open.status !== "pending") {
+            return yield* new NotFound({
+              message: "This request was answered already or expired",
+            });
+          }
+          const redact = redactor(yield* secrets.seenBy({ organizationId, agentId }));
           yield* confirmations.confirm({
             by,
             action: "approval.approve",
             target: capability,
             detail: {
               agent: agentName,
-              arguments: open.arguments,
+              arguments: mapStrings(open.arguments, redact),
               allowForMinutes: payload.allowForMinutes,
             },
             request: { ...params, ...payload },

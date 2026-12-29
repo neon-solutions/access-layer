@@ -59,11 +59,11 @@ A session proves that a browser belongs to a person, and an agent that controls 
 - invite somebody, or change the role of a member
 - add or remove a passkey
 
-Each confirmation is for one request with exactly this content. It works once and for five minutes, and the device has to check the person with a fingerprint, a face or a PIN. The audit log has an entry `decision.confirm` with the decision and the name of the passkey. Denying, revoking and deleting need no confirmation.
+Each confirmation is for one request with exactly this content. It works once and for five minutes, and the device has to check the person with a fingerprint, a face or a PIN. The audit log has an entry `decision.confirm` with the decision and the name of the passkey. Denying, revoking and deleting need no confirmation. Neither does the sign-in to an MCP server that somebody added, because an agent needs a grant for its tools.
 
 The first passkey needs a sign-in from the last ten minutes. People without a passkey decide with their session alone, so every administrator should add one. An administrator without a passkey can still give access from a browser that an agent controls.
 
-The prompt of the device shows the address of the server and not what the person confirms. An agent in the browser can put its own request behind a click of the person. To show the decision on another device, set `confirmDecision`, which replaces passkeys for the whole server.
+The prompt of the device shows the address of the server and not what the person confirms. An agent in the browser can put its own request behind a click of the person. To show the decision on another device, set `confirmDecision`, which replaces passkeys for the whole server. It gets the arguments of a call without the secrets that the agent has read.
 
 Passkeys belong to the host name in `ACCESS_LAYER_URL` and stop working when it changes. An operator removes the passkeys of a person who lost them:
 

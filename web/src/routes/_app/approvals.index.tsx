@@ -111,7 +111,7 @@ const Approvals = () => {
               <Link to="/account" className="underline underline-offset-4 hover:text-foreground">
                 Add a passkey
               </Link>{" "}
-              so that an agent in your browser cannot answer for you.
+              and your device asks you to confirm each approval.
             </>
           ) : null}
         </>

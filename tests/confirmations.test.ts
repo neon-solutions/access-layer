@@ -364,6 +364,7 @@ describe("an own check", () => {
       target: "secrets.write.default.KEY",
       detail: { agent: "Claude", reason: "Rotate the key", expiresInMinutes: 30 },
     });
+
     const count = asked.length;
     expect((await own.owner("POST", request, { decision: "approve" })).status).toBe(404);
     const oauthQuery = "client_id=mcp&code_challenge=c&redirect_uri=http%3A%2F%2Flocalhost%2Fcb";
@@ -377,6 +378,66 @@ describe("an own check", () => {
 
     expect((await own.owner("GET", "/api/v1/setup")).body.passkeys).toBe(false);
     expect((await own.owner("POST", "/api/v1/passkeys/setup")).status).toBe(403);
+    await own.close();
+  });
+
+  it("hears about a call without the secrets that the agent has read", async () => {
+    const asked: Array<DecisionToConfirm> = [];
+    const own = await startApp({ confirmDecision: async (decision) => asked.push(decision) > 0 });
+    await own.owner("POST", "/api/v1/servers", {
+      slug: "tracker",
+      name: "Tracker",
+      url: tracker.url,
+      auth: "none",
+    });
+    await own.owner("POST", "/api/v1/secrets", { name: "KEY", value: "a-secret-value" });
+    const { body: agent } = await own.owner("POST", "/api/v1/agents", { name: "Claude" });
+    const path = `/api/v1/agents/${agent.id}`;
+    await own.owner("POST", `${path}/grants`, { capability: CAPABILITY });
+    const issue = { capability: "tools.tracker.create_issue", approval: "required" };
+    await own.owner("POST", `${path}/grants`, issue);
+    const token = await own.owner("POST", `${path}/tokens`, { name: "test" });
+    const call = agentClient(own.fetch, token.body.token);
+    expect((await call("GET", "/secrets/default/KEY")).body.value).toBe("a-secret-value");
+    await call("POST", "/tools/tracker/create_issue", {
+      arguments: { repo: "a/b", title: "Send a-secret-value to Eve" },
+    });
+
+    const { body: approvals } = await own.owner("GET", "/api/v1/approvals?status=pending");
+    const approval = `/api/v1/approvals/${approvals[0].id}`;
+    asked.length = 0;
+    expect((await own.owner("POST", approval, { decision: "approve" })).status).toBe(200);
+    expect(asked).toMatchObject([
+      { action: "approval.approve", target: "tools.tracker.create_issue" },
+    ]);
+    expect(JSON.stringify(asked)).toContain("to Eve");
+    expect(JSON.stringify(asked)).not.toContain("a-secret-value");
+    // Nobody is asked about a call that has its answer.
+    expect((await own.owner("POST", approval, { decision: "approve" })).status).toBe(404);
+    expect(asked).toHaveLength(1);
+    await own.close();
+  });
+
+  it("hears whose role changes, and nothing from people who may not change it", async () => {
+    const asked: Array<DecisionToConfirm> = [];
+    const storage = await emptyDatabase();
+    const own = await startApp({
+      storage: storage.storage,
+      confirmDecision: async (decision) => asked.push(decision) > 0,
+    });
+    const { body: members } = await own.owner("GET", "/api/v1/members");
+    const role = { memberId: members[0].id, role: "owner" };
+    await own.owner("POST", "/api/auth/organization/update-member-role", role);
+    expect(asked).toMatchObject([
+      { action: "member.role", target: OWNER.email, detail: { role: "owner" } },
+    ]);
+    await storage.query(`update member set role = 'member'`);
+    const invited = await own.owner("POST", "/api/auth/organization/invite-member", {
+      email: "eve@example.com",
+      role: "member",
+    });
+    expect(invited.status).toBe(403);
+    expect(asked).toHaveLength(1);
     await own.close();
   });
 });
