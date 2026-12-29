@@ -52,6 +52,9 @@ describe("the client for programs", () => {
     await expect(agent.callTool("tracker", "delete_repo", { repo: "a/b" })).rejects.toThrow(
       "No grant allows tools.tracker.delete_repo",
     );
+    await expect(agent.callTool("tracker", "create_issue", { number: 1n })).rejects.toThrow(
+      TypeError,
+    );
     const requests = await agent.requestAccess({
       capabilities: ["tools.tracker.delete_repo"],
       reason: "Clean up",

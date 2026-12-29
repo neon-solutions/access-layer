@@ -1,7 +1,7 @@
 import { Effect, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { AgentClient as EffectAgentClient, type AgentClientOperations } from "./effect-client.ts";
+import { agentCalls } from "./agent-api.ts";
 import type { AccessRequest, AgentAccess, Secret, UpdateSecret } from "./schema.ts";
 
 export { agentApi, waitForApproval } from "./agent-api.ts";
@@ -36,23 +36,20 @@ export interface AgentClient {
 
 /** Lets a program read its own secrets at runtime. */
 export const createAgentClient = (options: AgentClientOptions): AgentClient => {
-  const client = EffectAgentClient.make({
-    ...options,
+  const calls = agentCalls({
+    baseUrl: options.baseUrl,
     token: Redacted.make(options.token),
+    waitSeconds: options.waitSeconds,
   }).pipe(Effect.provide(FetchHttpClient.layer));
-  const run = <A, E>(use: (agent: AgentClientOperations) => Effect.Effect<A, E>) =>
-    Effect.runPromise(Effect.flatMap(client, use));
+  type Calls = Effect.Success<typeof calls>;
+  const run = <A, E>(use: (agent: Calls) => Effect.Effect<A, E>) =>
+    Effect.runPromise(Effect.flatMap(calls, use));
   return {
     access: () => run((agent) => agent.access()),
-    readSecret: (path) => run((agent) => Effect.map(agent.readSecret(path), Redacted.value)),
-    writeSecret: (path, { value, ...details }) =>
-      run((agent) =>
-        agent.writeSecret(path, {
-          ...details,
-          value: value === undefined ? undefined : Redacted.make(value),
-        }),
-      ),
-    callTool: (server, tool, args) => run((agent) => agent.callTool(server, tool, args)),
+    readSecret: (path) => run((agent) => agent.readSecret(path)),
+    writeSecret: (path, changes) => run((agent) => agent.writeSecret(path, changes)),
+    callTool: (server, tool, args = {}) =>
+      run((agent) => agent.callTool(server, tool, JSON.parse(JSON.stringify(args)))),
     requestAccess: (input) => run((agent) => agent.requestAccess(input)),
   };
 };

@@ -2,7 +2,7 @@ import { Config, Context, Effect, Layer, Redacted, type Schema } from "effect";
 import type { HttpClient, HttpClientError } from "effect/http";
 
 import { parseSecretPath } from "../core/references.ts";
-import { agentApi, waitForApproval } from "./agent-api.ts";
+import { agentCalls } from "./agent-api.ts";
 import {
   type ApprovalPending,
   type Conflict,
@@ -91,47 +91,37 @@ const toJson = (args: Readonly<Record<string, unknown>>) =>
       }),
   });
 
-const makeClient = Effect.fn("agent_client.make")(function* (options: AgentClientOptions) {
-  const api = yield* agentApi({
-    baseUrl: options.baseUrl,
-    bearer: Effect.succeed(options.token),
-  });
-  const withApproval = <A, E>(
-    call: (query: { readonly waitSeconds: number }) => Effect.Effect<A, E>,
-  ) =>
-    waitForApproval({
-      call,
-      waitSeconds: options.waitSeconds ?? 0,
-      onWaiting: options.onWaiting,
-    });
+/** The HTTP client throws for these, because a URL cannot contain them. */
+const refuseDots = (...names: ReadonlyArray<string>) =>
+  names.some((name) => name === "." || name === "..")
+    ? Effect.fail(new InvalidRequest({ message: "A name cannot be . or .." }))
+    : Effect.void;
 
+const checkPath = (path: string) => {
+  const { name, project } = parseSecretPath(path);
+  return refuseDots(project, name);
+};
+
+const makeClient = Effect.fn("agent_client.make")(function* (options: AgentClientOptions) {
+  const calls = yield* agentCalls(options);
   const operations: AgentClientOperations = {
-    access: Effect.fn("agent_client.access")(() => api.access()),
-    readSecret: Effect.fn("agent_client.read_secret")((path) =>
-      withApproval((query) => api.readSecret({ params: parseSecretPath(path), query })).pipe(
-        Effect.map(({ value }) => Redacted.make(value)),
-      ),
-    ),
-    writeSecret: Effect.fn("agent_client.write_secret")((path, { value, ...details }) =>
-      withApproval((query) =>
-        api.writeSecret({
-          params: parseSecretPath(path),
-          query,
-          payload: value === undefined ? details : { ...details, value: Redacted.value(value) },
-        }),
-      ),
-    ),
-    callTool: Effect.fn("agent_client.call_tool")((server, tool, args = {}) =>
-      toJson(args).pipe(
-        Effect.flatMap((json) =>
-          withApproval((query) =>
-            api.callTool({ params: { server, tool }, query, payload: { arguments: json } }),
-          ),
-        ),
-        Effect.map(({ result }) => result),
-      ),
-    ),
-    requestAccess: Effect.fn("agent_client.request_access")((payload) => api.request({ payload })),
+    access: Effect.fn("agent_client.access")(() => calls.access()),
+    readSecret: Effect.fn("agent_client.read_secret")(function* (path) {
+      yield* checkPath(path);
+      return Redacted.make(yield* calls.readSecret(path));
+    }),
+    writeSecret: Effect.fn("agent_client.write_secret")(function* (path, { value, ...details }) {
+      yield* checkPath(path);
+      return yield* calls.writeSecret(
+        path,
+        value === undefined ? details : { ...details, value: Redacted.value(value) },
+      );
+    }),
+    callTool: Effect.fn("agent_client.call_tool")(function* (server, tool, args = {}) {
+      yield* refuseDots(server, tool);
+      return yield* calls.callTool(server, tool, yield* toJson(args));
+    }),
+    requestAccess: Effect.fn("agent_client.request_access")((input) => calls.requestAccess(input)),
   };
   return operations;
 });

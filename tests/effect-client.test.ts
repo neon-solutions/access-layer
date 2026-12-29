@@ -5,7 +5,6 @@ import { Config, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, Tracer 
 import { FetchHttpClient } from "effect/http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createAgentClient } from "../src/api/client.ts";
 import { AgentClient, type AgentClientOptions } from "../src/api/effect-client.ts";
 import { startApp, type TestApp } from "./support/app.ts";
 import { listen, startTracker } from "./support/downstream.ts";
@@ -141,6 +140,9 @@ describe("the client for Effect programs", () => {
           waiting: yield* tagOf(agent.callTool("tracker", "delete_repo", { repo: "a/b" })),
           failed: yield* tagOf(agent.callTool("tracker", "create_issue", { repo: 1 })),
           circular: yield* tagOf(agent.callTool("tracker", "create_issue", circular)),
+          dots: yield* tagOf(agent.readSecret("..")),
+          dotsInWrite: yield* tagOf(agent.writeSecret("../KEY", { note: "No" })),
+          dotsInTool: yield* tagOf(agent.callTool("tracker", "..")),
           stranger: yield* tagOf(stranger.access()),
           nobody: yield* tagOf(nobody.access()),
         };
@@ -152,12 +154,12 @@ describe("the client for Effect programs", () => {
       waiting: "ApprovalPending",
       failed: "UpstreamError",
       circular: "InvalidRequest",
+      dots: "InvalidRequest",
+      dotsInWrite: "InvalidRequest",
+      dotsInTool: "InvalidRequest",
       stranger: "Unauthorized",
       nobody: "HttpClientError",
     });
-    await expect(
-      createAgentClient({ baseUrl: server.url, token }).callTool("tracker", "x", circular),
-    ).rejects.toThrow("circular");
   });
 
   it("tells once that it waits for a person, and continues with their answer", async () => {

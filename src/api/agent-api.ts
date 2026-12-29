@@ -1,10 +1,12 @@
-import { Effect, type Redacted } from "effect";
+import { Effect, type Redacted, type Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
+import { parseSecretPath } from "../core/references.ts";
 import { AccessLayerApi } from "./api.ts";
 import type { ApprovalPending } from "./errors.ts";
 import { AgentCredential } from "./middleware.ts";
+import type { UpdateSecret } from "./schema.ts";
 
 /** Seconds that one request waits for an approval. Serverless hosts end longer ones. */
 const WAIT_SECONDS = 25;
@@ -53,3 +55,41 @@ export const waitForApproval = <A, E, R>(options: {
   };
   return go(options.waitSeconds, false);
 };
+
+type AgentApi = Effect.Success<ReturnType<typeof agentApi>>;
+type AccessInput = Parameters<AgentApi["request"]>[0]["payload"];
+
+/** What the clients for programs share. Each of them has its own types for secrets and errors. */
+export const agentCalls = Effect.fn("client.make_agent_calls")(function* (options: {
+  readonly baseUrl: string;
+  readonly token: Redacted.Redacted;
+  readonly waitSeconds?: number | undefined;
+  readonly onWaiting?: ((pending: ApprovalPending) => Effect.Effect<void>) | undefined;
+}) {
+  const api = yield* agentApi({
+    baseUrl: options.baseUrl,
+    bearer: Effect.succeed(options.token),
+  });
+  const withApproval = <A, E>(
+    call: (query: { readonly waitSeconds: number }) => Effect.Effect<A, E>,
+  ) =>
+    waitForApproval({
+      call,
+      waitSeconds: options.waitSeconds ?? 0,
+      onWaiting: options.onWaiting,
+    });
+  return {
+    access: () => api.access(),
+    readSecret: (path: string) =>
+      withApproval((query) => api.readSecret({ params: parseSecretPath(path), query })).pipe(
+        Effect.map(({ value }) => value),
+      ),
+    writeSecret: (path: string, payload: UpdateSecret) =>
+      withApproval((query) => api.writeSecret({ params: parseSecretPath(path), query, payload })),
+    callTool: (server: string, tool: string, args: Readonly<Record<string, Schema.Json>>) =>
+      withApproval((query) =>
+        api.callTool({ params: { server, tool }, query, payload: { arguments: args } }),
+      ).pipe(Effect.map(({ result }) => result)),
+    requestAccess: (payload: AccessInput) => api.request({ payload }),
+  };
+});
