@@ -302,17 +302,16 @@ export const runProgram = async (
       wake = undefined;
     }
   };
-  let intact = true;
-  const result = await compute().finally(() => {
-    try {
-      for (const resolve of waiting) if (resolve.alive) resolve.dispose();
-      for (const handle of handles) if (handle.alive) handle.dispose();
-      contexts.dispose();
-      runtime.dispose();
-    } catch {
-      // The worker must retire even if the program itself returned a value.
-      intact = false;
-    }
-  });
-  return { result, intact };
+  // A WebAssembly trap rejects compute itself. Let the worker exit in that case.
+  // Calling back into a broken runtime to free it can trigger a second trap.
+  const result = await compute();
+  try {
+    for (const resolve of waiting) if (resolve.alive) resolve.dispose();
+    for (const handle of handles) if (handle.alive) handle.dispose();
+    contexts.dispose();
+    runtime.dispose();
+    return { result, intact: true };
+  } catch {
+    return { result, intact: false };
+  }
 };
