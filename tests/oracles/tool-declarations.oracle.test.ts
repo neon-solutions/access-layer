@@ -542,6 +542,12 @@ oracleProperty<Arguments, ReadonlyArray<Verdict>, TypePlan>({
     ],
     constructed: [
       {
+        name: "a named field and additional properties beside an unrestricted object",
+        enters: ["open", "allOf"],
+        build: (base): Arguments =>
+          inline({ fields: [text(true)], spelling: "beside allOf", open: "schema" }, base),
+      },
+      {
         name: "literal alternatives and quoted names behind a reference",
         enters: ["ref", "mixed literals", "quoted argument names"],
         build: (base): Arguments =>
@@ -1185,7 +1191,10 @@ oracleProperty<Nested, boolean>({
 
 // "last character". The limit of "size limit", to the character.
 
-oracleProperty<{ readonly characters: number }, boolean>({
+oracleProperty<
+  { readonly characters: number },
+  { readonly direct: boolean; readonly afterType: boolean }
+>({
   id: "declarations/last-character",
   owns: ["src/core/declarations.ts"],
   law: {
@@ -1198,29 +1207,51 @@ oracleProperty<{ readonly characters: number }, boolean>({
     arbitrary: fc.record({ characters: fc.integer({ min: 19_900, max: 20_100 }) }),
     runs: 30,
     fixedSeeds: [1],
-    states: ["just fits", "just too long"],
+    states: ["just fits", "just too long", "fits beside a type", "too long beside a type"],
     constructed: [
+      {
+        name: "the last character beside a type",
+        enters: ["fits beside a type"],
+        build: () => ({ characters: 19_970 }),
+      },
+      {
+        name: "one extra character beside a type",
+        enters: ["too long beside a type"],
+        build: () => ({ characters: 19_971 }),
+      },
       { name: "it just fits", enters: ["just fits"], build: () => ({ characters: 19_980 }) },
       { name: "one more", enters: ["just too long"], build: () => ({ characters: 19_981 }) },
     ],
   },
   reached: ({ characters }) => [
+    ...(characters === 19_970 ? ["fits beside a type"] : []),
+    ...(characters === 19_971 ? ["too long beside a type"] : []),
     ...(characters === 19_980 ? ["just fits"] : []),
     ...(characters === 19_981 ? ["just too long"] : []),
   ],
-  model: ({ characters }) => 10 + 10 + characters <= MAX_CHARACTERS,
+  // The same literal in allOf beside a string type has one more type to share the limit with.
+  model: ({ characters }) => ({
+    direct: 10 + 10 + characters <= MAX_CHARACTERS,
+    afterType: 10 + 10 + 10 + characters <= MAX_CHARACTERS,
+  }),
   driver: ({ characters }, observe) => {
     const value = "x".repeat(characters - 2);
     attempt(observe, () => {
       const declaration = declare({ type: "object", properties: { p: { const: value } } });
       observe("shown", declaration.includes(`p?: "${value}"`));
+      const intersection = declare({
+        type: "object",
+        properties: { p: { type: "string", allOf: [{ const: value }] } },
+      });
+      observe("beside a type", intersection.includes(JSON.stringify(value)));
     });
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "last character", seen.get("error"), undefined) ??
-      differs("shown", "last character", seen.get("shown"), expected) ??
+      differs("shown", "last character", seen.get("shown"), expected.direct) ??
+      differs("beside a type", "last character", seen.get("beside a type"), expected.afterType) ??
       pass
     );
   },
@@ -1229,7 +1260,17 @@ oracleProperty<{ readonly characters: number }, boolean>({
       name: "a value that is left out although it fits",
       law: "last character",
       history: { constructed: "it just fits" },
-      corrupt: () => [{ checkpoint: "shown", value: false }],
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "shown" ? { ...entry, value: false } : entry)),
+    },
+    {
+      name: "the declaration spends the same space on a type and a literal",
+      law: "last character",
+      history: { constructed: "one extra character beside a type" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "beside a type" ? { ...entry, value: true } : entry,
+        ),
     },
   ],
 });
