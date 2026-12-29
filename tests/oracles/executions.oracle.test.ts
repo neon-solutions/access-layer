@@ -215,7 +215,17 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
       const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId);
-      const tracked = trackCalls(quickJs);
+      // Enter the real runtime only after a second client has tried to claim the
+      // same continuation. The first client already owns its renewed lease here.
+      let onResume: (() => Promise<void>) | undefined;
+      const tracked = trackCalls({
+        run: async (input) => {
+          const checkLease = onResume;
+          onResume = undefined;
+          if (checkLease) await checkLease();
+          return quickJs.run(input);
+        },
+      });
       const together = Array.from({ length: quick + slow }, (_, index) => (index < quick ? 0 : 1));
       const code = `const seen = [];
         const call = async (tool, text, ms) => {
@@ -240,13 +250,12 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
             () =>
               Effect.gen(function* () {
                 const fiber = yield* Effect.forkChild(executions.run({ agent, code, waitMs: 0 }));
-                while (
-                  arrivals().length < together.length ||
-                  (yield* Effect.promise(() => answered(""))).length < quick
-                ) {
+                // Wait for the downstream calls, independently of what the journal saved.
+                while (arrivals().length < together.length) {
                   if (fiber.pollUnsafe() !== undefined) return yield* Fiber.join(fiber);
                   yield* Effect.sleep("2 millis");
                 }
+                yield* Effect.promise(() => Promise.allSettled(tracked.calls.slice(0, quick)));
                 const [journal] = yield* Effect.promise(() =>
                   query(
                     `select count(c.call_ref)::int as started,
@@ -297,11 +306,24 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
               [executionId],
             );
           });
+          onResume = async () => {
+            const other = await run(
+              Effect.gen(function* () {
+                const second = yield* Executions;
+                return yield* Effect.result(second.resume({ agent, executionId, waitMs: 0 }));
+              }),
+            );
+            observe("concurrent", Result.isFailure(other) ? other.failure._tag : "resumed");
+          };
           let result = yield* executions.resume({
             agent,
             executionId,
             waitMs: 0,
           });
+          const replay = yield* Effect.promise(() =>
+            Promise.all(tracked.calls.slice(together.length, 2 * together.length)),
+          );
+          observe("replayed results", replay.filter((answer) => answer.type === "result").length);
           let waits = 0;
           for (; result.status === "awaiting_approval" && waits < 10; waits += 1) {
             const open = yield* approvals.list({
@@ -384,6 +406,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       differs("seeds", "interrupted", seen.get("seeds"), true) ??
       differs("saved before resume", "interrupted", seen.get("saved before resume"), quick) ??
       differs("early", "interrupted", seen.get("early"), "Conflict") ??
+      differs("concurrent", "interrupted", seen.get("concurrent"), "Conflict") ??
+      differs(
+        "replayed results",
+        "interrupted",
+        seen.get("replayed results"),
+        quick + slow - lost,
+      ) ??
       differs(
         "status",
         "interrupted",
