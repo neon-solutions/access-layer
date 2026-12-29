@@ -275,7 +275,7 @@ export const runProgram = async (
       if (running === 0) {
         if (inOrder.size > 0) {
           const error =
-            "The program made other calls than in its first run, so it was stopped. Run it again with the calls that are left.";
+            "The program made other calls than in its first run, so it was stopped. Check which calls took effect before you run it again.";
           return { type: "failed", error, logs };
         }
         if (suspended) return { type: "suspended", logs };

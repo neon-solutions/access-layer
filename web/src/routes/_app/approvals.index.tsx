@@ -52,6 +52,11 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
             ? null
             : ` for ${formatMinutes(request.expiresInMinutes)}`}
         </p>
+        {request.constraints ? (
+          <p className="font-mono text-xs break-all text-muted-foreground">
+            {JSON.stringify(request.constraints)}
+          </p>
+        ) : null}
         <p className="max-w-prose text-muted-foreground">
           {request.reason ? `${request.reason} · ` : ""}
           <Time value={request.createdAt} />

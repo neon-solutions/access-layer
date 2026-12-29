@@ -52,7 +52,7 @@ The tests run against a real database and real MCP servers on localhost. The def
 `tests/oracles` holds the promises of the README and of `docs/security.md` as laws, written with [`@tanstack/oracles`](https://github.com/TanStack/oracles). Each file starts with its laws. It generates inputs, such as a sequence of grants and revocations, and compares the code with a small model that states the rule in another way. `pnpm run test` runs them with all other tests, and this command runs only them:
 
 ```bash
-npx vitest run --config vitest.oracle.config.ts
+pnpm exec vitest run --config vitest.oracle.config.ts
 ```
 
 The gap check changes the code of one module, one place at a time, and reports each change that no law notices. A finished change of an owned module has 0 gaps:

@@ -35,7 +35,8 @@ const LABELS: Readonly<Record<Grant["status"], string>> = {
   pending: "Requested",
   expired: "Expired",
   denied: "Denied",
-  revoked: "Revoked",
+  // Also for one that a newer one replaced.
+  revoked: "Ended",
 };
 
 const GrantRow = ({

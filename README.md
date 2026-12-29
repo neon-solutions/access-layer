@@ -85,9 +85,9 @@ openssl rand -hex 32 | access-layer secrets set billing/SESSION_KEY --note "Sign
 access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h
 ```
 
-`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`, also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line. Values and lines with fewer than 6 characters stay.
+`login` makes the machine an agent with its own key, and a person confirms it in the browser. `run` replaces the values in the output of the program with `***`, also when the program prints them as Base64, hex, in a URL, in a form, or in JSON. A value with several lines, such as a private key, is also replaced line by line. Values and lines with fewer than 6 characters stay, and so does a value that the program splits.
 
-An agent sees the name, note, tags and expiry of its secrets, and never a value it did not ask for. `--expires` takes a day (`2027-01-31`), a time with a time zone (`2027-01-31T09:00:00Z`), or a duration in minutes, hours, days or weeks (`90d`). `never` removes the expiry.
+An agent sees the name, note, tags and expiry of its secrets. `--expires` takes a day (`2027-01-31`), a time with a time zone (`2027-01-31T09:00:00Z`), or a duration in minutes, hours, days or weeks (`90d`). `never` removes the expiry.
 
 In CI, set a token of the agent instead of signing in:
 

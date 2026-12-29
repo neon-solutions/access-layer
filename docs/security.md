@@ -75,7 +75,7 @@ These limits protect the memory of the server:
 
 In the types of a tool, each type counts as at least 10 characters. What does not fit becomes `unknown`.
 
-When the names of two arguments become equal, because they are cut or contain a secret, the second one gets a number, like `name (2)`.
+When two names in the arguments or in the answer of a call become equal, because they are cut or contain a secret, the second one gets a number, like `name (2)`.
 
 A program counts until its last call ended. An agent with many large calls can still slow the server down for everybody until somebody removes the agent. With `ACCESS_LAYER_SIGNUPS=open`, anybody who can reach the server can create such an agent, so set it only when you trust all of them.
 
