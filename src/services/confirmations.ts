@@ -158,14 +158,15 @@ export class Confirmations extends Context.Service<
       ) {
         const { organizationId, userId, email, actor } = by;
         const user = { id: userId, name: actor.name, email };
-        const agreed = yield* Effect.tryPromise({
-          try: () => ask({ organizationId, user, action, target, detail }),
+        // Adapters can be JavaScript without types.
+        const agreed = yield* Effect.tryPromise<unknown, CheckFailed>({
+          try: (signal) => ask({ organizationId, user, action, target, detail }, { signal }),
           catch: (cause) => new CheckFailed({ cause }),
         }).pipe(
           Effect.timeoutOrElse({ duration: CUSTOM_TIMEOUT, orElse: () => Effect.succeed(false) }),
           orUnavailable("Asking for the confirmation"),
         );
-        if (!agreed) return yield* new Forbidden({ message: "Nobody confirmed this" });
+        if (agreed !== true) return yield* new Forbidden({ message: "Nobody confirmed this" });
         return yield* audit.record({
           organizationId,
           actor,
@@ -181,7 +182,8 @@ export class Confirmations extends Context.Service<
           const { by, action, target, request } = decision;
           const passkeys = yield* rowsOf(by.userId);
           if (passkeys.length === 0) return;
-          const purpose = yield* hash(canonicalJson({ action, target, request }));
+          const { organizationId } = by;
+          const purpose = yield* hash(canonicalJson({ organizationId, action, target, request }));
           if (by.proof === undefined) {
             return yield* new ConfirmationRequired({
               message: "Confirm this with your passkey",
@@ -230,14 +232,22 @@ export class Confirmations extends Context.Service<
           if (!verified) return yield* refused;
           const now = new Date(yield* Clock.currentTimeMillis);
           yield* sql`update al_passkey set counter = ${authenticationInfo.newCounter},
-            last_used_at = ${now} where id = ${id}`.pipe(orUnavailable("Saving the passkey"));
-          yield* audit.record({
-            organizationId: by.organizationId,
-            actor: by.actor,
-            action: "decision.confirm",
-            target,
-            detail: { action, passkey: passkey.name },
-          });
+            last_used_at = ${now} where id = ${id} and counter = ${passkey.counter}
+            returning id`.pipe(
+            orUnavailable("Saving the passkey"),
+            // Somebody removed it in the meantime, or it signed something else.
+            Effect.flatMap((saved) => firstOr(saved, refused)),
+            Effect.andThen(
+              audit.record({
+                organizationId,
+                actor: by.actor,
+                action: "decision.confirm",
+                target,
+                detail: { action, passkey: passkey.name },
+              }),
+            ),
+            audit.together,
+          );
         },
       );
 

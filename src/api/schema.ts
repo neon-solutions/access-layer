@@ -34,7 +34,7 @@ export const SecretPath = Schema.String.check(
   }),
 );
 
-export const MAX_CAPABILITY = 300;
+const MAX_CAPABILITY = 300;
 
 /**
  * `secrets.read.<project>.<NAME>`, `secrets.write.<project>.<NAME>` or `tools.<server>.<tool>`.
@@ -139,9 +139,13 @@ const Base64Url = Schema.String.check(
   Schema.isMaxLength(20_000),
 );
 
+/** WebAuthn allows 1,023 bytes for the ID of a passkey. */
+export const MAX_PASSKEY_ID = 1364;
+const PasskeyId = Base64Url.check(Schema.isMaxLength(MAX_PASSKEY_ID));
+
 /** What a passkey signed, in base64url. */
 export const PasskeyProof = Schema.Struct({
-  id: Base64Url,
+  id: PasskeyId,
   clientDataJSON: Base64Url,
   authenticatorData: Base64Url,
   signature: Base64Url,
@@ -150,7 +154,7 @@ export type PasskeyProof = typeof PasskeyProof.Type;
 
 export const NewPasskey = Schema.Struct({
   name: Name,
-  id: Base64Url,
+  id: PasskeyId,
   clientDataJSON: Base64Url,
   attestationObject: Base64Url,
   transports: Schema.Array(Schema.String.check(Schema.isMaxLength(40))).check(

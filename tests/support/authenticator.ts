@@ -6,6 +6,9 @@ import { type Answer, BASE_URL, type Browser } from "./app.ts";
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest();
 const base64url = (data: string | Buffer) => Buffer.from(data).toString("base64url");
 
+/** The longest ID that WebAuthn allows. */
+export const LONGEST_ID = 1023;
+
 /** CBOR of 24 to 65535 bytes, with their length in the shortest form. */
 const cborBytes = (value: Buffer) =>
   Buffer.concat([
@@ -26,9 +29,9 @@ interface Prompt {
 }
 
 /** A device with one passkey (ES256), which signs what a browser would send to it. */
-export const createAuthenticator = (baseUrl = BASE_URL) => {
+export const createAuthenticator = (baseUrl = BASE_URL, idLength = 32) => {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const id = randomBytes(32);
+  const id = randomBytes(idLength);
   let uses = 0;
 
   const authenticatorData = (flags: number, counter: number, rest = Buffer.alloc(0)) => {
@@ -51,7 +54,12 @@ export const createAuthenticator = (baseUrl = BASE_URL) => {
         Buffer.from([0x22]),
         cborBytes(Buffer.from(y, "base64url")),
       ]);
-      const credential = Buffer.concat([Buffer.alloc(16), Buffer.from([0, id.length]), id, key]);
+      const credential = Buffer.concat([
+        Buffer.alloc(16),
+        Buffer.from([id.length >> 8, id.length & 0xff]),
+        id,
+        key,
+      ]);
       const attestation = Buffer.concat([
         Buffer.from([0xa3]),
         cborText("fmt"),

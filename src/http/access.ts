@@ -2,6 +2,8 @@ import { Clock, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { AccessLayerApi } from "../api/api.ts";
+import { NotFound } from "../api/errors.ts";
+import { firstOr } from "../db/helpers.ts";
 import { Approvals } from "../services/approvals.ts";
 import { Confirmations } from "../services/confirmations.ts";
 import { Grants } from "../services/grants.ts";
@@ -21,14 +23,18 @@ export const accessHandlers = HttpApiBuilder.group(
         const { organizationId, userId, actor } = by;
         const { decision, ...options } = payload;
         if (decision === "approve") {
-          const asked = (yield* grants.requests({ organizationId })).find(
-            ({ id }) => id === params.id,
+          const { capability, agentName, constraints, expiresInMinutes, reason } = yield* firstOr(
+            (yield* grants.requests({ organizationId })).filter(({ id }) => id === params.id),
+            new NotFound({
+              message:
+                "Somebody answered this request, or the agent changed it. Load the list again.",
+            }),
           );
           yield* confirmations.confirm({
             by,
             action: "request.approve",
-            target: asked?.capability ?? params.id,
-            detail: { agent: asked?.agentName, ...options },
+            target: capability,
+            detail: { agent: agentName, reason, constraints, expiresInMinutes, ...options },
             request: { ...params, ...payload },
           });
         }

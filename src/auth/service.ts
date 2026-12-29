@@ -140,16 +140,23 @@ export class Auth extends Context.Service<
           run(
             Effect.gen(function* () {
               const { userId, name, email, signedInAt, membership } = yield* viewer({ headers });
-              // Better Auth refuses people who are not in an organization or not signed in.
+              // Better Auth refuses people who are not in the organization or not signed in.
               if (!membership) return undefined;
               const {
                 email: invited,
                 memberId,
                 role,
+                organizationId: named,
               } = Predicate.isReadonlyObject(body) ? body : {};
+              const wanted =
+                typeof named === "string" && named !== "" ? named : membership.organizationId;
+              const [changed] = yield* sql<{ organizationId: string }>`select "organizationId"
+                from member where "userId" = ${userId}
+                  and "organizationId" = ${wanted}`.pipe(orUnavailable("Reading the membership"));
+              if (!changed) return undefined;
               yield* confirmations.confirm({
                 by: {
-                  organizationId: membership.organizationId,
+                  organizationId: changed.organizationId,
                   userId,
                   email,
                   signedInAt,

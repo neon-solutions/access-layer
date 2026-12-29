@@ -119,8 +119,12 @@ export interface DecisionToConfirm {
 /**
  * Asks the person whose session made a decision whether it was them, for example on their phone.
  * Everything other than `true` refuses the decision, and so does no answer within 50 seconds.
+ * `signal` aborts when nobody waits for the answer any more.
  */
-export type ConfirmDecision = (decision: DecisionToConfirm) => Promise<boolean>;
+export type ConfirmDecision = (
+  decision: DecisionToConfirm,
+  options: { readonly signal: AbortSignal },
+) => Promise<boolean>;
 
 /** The web app as static files. `access-layer/ui` exports the built one. */
 export interface Ui {

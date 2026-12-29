@@ -243,9 +243,9 @@ const Secrets = () => {
       const { value } = await callApi(({ vault }) =>
         vault.revealSecret({ params: { project, name } }),
       );
-      return { path: `${project}/${name}`, value };
+      // Returning it would keep it in memory after the dialog closes.
+      setRevealed({ path: `${project}/${name}`, value });
     },
-    onDone: setRevealed,
   });
   const close = () => setOpen(undefined);
   const isAdmin = me.organization?.role !== "member";

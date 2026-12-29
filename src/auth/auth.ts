@@ -229,7 +229,7 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
             session && "oauthRequest" in session.session ? session.session["oauthRequest"] : null;
           const request =
             hasField(body, "oauth_query") && typeof body.oauth_query === "string"
-              ? oauthRequestOf(body.oauth_query)
+              ? oauthRequestOf(body.oauth_query)?.id
               : undefined;
           if (request === undefined || request !== chosenFor) throw chooseFirst();
         }

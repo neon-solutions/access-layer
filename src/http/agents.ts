@@ -151,10 +151,11 @@ export const agentsHandlers = HttpApiBuilder.group(
           by: context,
           action: "agent.connect_client",
           target: name,
-          request: { agentId, oauthRequest },
+          detail: { client: oauthRequest.client, redirectUri: oauthRequest.redirectUri },
+          request: { agentId, oauthRequest: oauthRequest.id },
         });
         const { sessionId } = yield* CurrentViewer;
-        yield* sql`update session set "oauthAgentId" = ${agentId}, "oauthRequest" = ${oauthRequest}
+        yield* sql`update session set "oauthAgentId" = ${agentId}, "oauthRequest" = ${oauthRequest.id}
           where id = ${sessionId}`.pipe(orUnavailable("Saving the choice"));
       }),
     });

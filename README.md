@@ -197,13 +197,13 @@ const secretStore: SecretStore = {
 };
 ```
 
-`confirmDecision` is a function. The decision goes through only when it returns `true` within 50 seconds:
+`confirmDecision` is a function. The decision goes through only when it returns `true` within 50 seconds, and `signal` aborts after that:
 
 ```ts
 import type { ConfirmDecision } from "access-layer";
 
-const confirmDecision: ConfirmDecision = async ({ user, action, target, detail }) =>
-  askOnPhone(user.email, `${action}: ${target}`, detail); // "approval.approve: tools.github.issue_write"
+const confirmDecision: ConfirmDecision = async ({ user, action, target, detail }, { signal }) =>
+  askOnPhone(user.email, `${action}: ${target}`, detail, signal); // "approval.approve: tools.github.issue_write"
 ```
 
 ## Documentation

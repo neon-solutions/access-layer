@@ -2,8 +2,21 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CONFIRMATION_HEADER } from "../src/api/schema.ts";
 import type { DecisionToConfirm } from "../src/index.ts";
-import { type Answer, browser, OWNER, startApp, type TestApp } from "./support/app.ts";
-import { addPasskey, confirming, createAuthenticator } from "./support/authenticator.ts";
+import {
+  agentClient,
+  type Answer,
+  BASE_URL,
+  browser,
+  OWNER,
+  startApp,
+  type TestApp,
+} from "./support/app.ts";
+import {
+  addPasskey,
+  confirming,
+  createAuthenticator,
+  LONGEST_ID,
+} from "./support/authenticator.ts";
 import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 import { startTracker } from "./support/downstream.ts";
 
@@ -212,6 +225,30 @@ describe("a confirmation", () => {
     for (const proof of wrong) expect(await send(proof)).toMatchObject(REFUSED);
   });
 
+  it("works only in the organization that asked for it", async () => {
+    const invite = "/api/auth/organization/invite-member";
+    const body = { email: "eve@other.example.com", role: "member" };
+    const [home] = await database.query(`select "organizationId" as id from member`);
+    await database.query(`insert into organization (id, name, slug, "createdAt")
+      values ('other', 'Other', 'other', now())`);
+    await database.query(`insert into member (id, "organizationId", "userId", role, "createdAt")
+      select 'other', 'other', "userId", 'owner', now() from member`);
+    const enter = (organizationId: unknown) =>
+      app.owner("POST", "/api/auth/organization/set-active", { organizationId });
+
+    const proof = device.confirm({ challenge: await ask(invite, body) });
+    expect((await enter("other")).status).toBe(200);
+    expect(await send(proof, invite, body)).toMatchObject(REFUSED);
+    // Better Auth also takes an organization that is not the current one.
+    expect((await enter(home?.["id"])).status).toBe(200);
+    const invited = await person("POST", invite, { ...body, organizationId: "other" });
+    expect(invited).toMatchObject({ status: 200, body: { organizationId: "other" } });
+    const entries = `select org_id from al_audit where action = 'decision.confirm'
+      and target = $1`;
+    expect(await database.query(entries, [body.email])).toEqual([{ org_id: "other" }]);
+    await database.query(`delete from organization where id = 'other'`);
+  });
+
   it("ends after five minutes", async () => {
     const proof = device.confirm({ challenge: await ask() });
     await database.query("update al_challenge set expires_at = now() - interval '1 second'");
@@ -247,7 +284,7 @@ describe("a confirmation", () => {
 
 describe("another passkey", () => {
   it("is added and removed only with one that is there", async () => {
-    const second = createAuthenticator();
+    const second = createAuthenticator(BASE_URL, LONGEST_ID);
     expect(await app.owner("POST", "/api/v1/passkeys/setup")).toMatchObject(ASKED);
     const { body } = await person("POST", "/api/v1/passkeys/setup");
     const added = await app.owner("POST", "/api/v1/passkeys", {
@@ -281,6 +318,7 @@ describe("an own check", () => {
     const answers: Array<() => Promise<boolean>> = [
       async () => true,
       async () => false,
+      async () => JSON.parse('"no"'),
       async () => {
         throw new Error("The phone is off");
       },
@@ -295,10 +333,12 @@ describe("an own check", () => {
     const grant = () =>
       own.owner("POST", `/api/v1/agents/${agent.id}/grants`, { capability: CAPABILITY });
     expect((await grant()).status).toBe(200);
-    expect(await grant()).toMatchObject({
-      status: 403,
-      body: { message: "Nobody confirmed this" },
-    });
+    for (let refusal = 0; refusal < 2; refusal += 1) {
+      expect(await grant()).toMatchObject({
+        status: 403,
+        body: { message: "Nobody confirmed this" },
+      });
+    }
     expect((await grant()).status).toBe(503);
     expect((await own.owner("GET", `/api/v1/agents/${agent.id}`)).body.grants).toHaveLength(1);
     expect(asked[0]).toMatchObject({
@@ -307,6 +347,34 @@ describe("an own check", () => {
       target: CAPABILITY,
       detail: { agent: "Claude", capability: CAPABILITY },
     });
+
+    answers.push(async () => true);
+    const token = await own.owner("POST", `/api/v1/agents/${agent.id}/tokens`, { name: "test" });
+    await agentClient(own.fetch, token.body.token)("POST", "/requests", {
+      capabilities: ["secrets.write.default.KEY"],
+      reason: "Rotate the key",
+      expiresInMinutes: 30,
+    });
+    const { body: requests } = await own.owner("GET", "/api/v1/requests");
+    const request = `/api/v1/requests/${requests[0].id}`;
+    answers.push(async () => true);
+    expect((await own.owner("POST", request, { decision: "approve" })).status).toBe(204);
+    expect(asked.at(-1)).toMatchObject({
+      action: "request.approve",
+      target: "secrets.write.default.KEY",
+      detail: { agent: "Claude", reason: "Rotate the key", expiresInMinutes: 30 },
+    });
+    const count = asked.length;
+    expect((await own.owner("POST", request, { decision: "approve" })).status).toBe(404);
+    const oauthQuery = "client_id=mcp&code_challenge=c&redirect_uri=http%3A%2F%2Flocalhost%2Fcb";
+    await own.owner("POST", "/api/v1/oauth/agent", { agentId: agent.id, oauthQuery });
+    expect(asked.slice(count)).toMatchObject([
+      {
+        action: "agent.connect_client",
+        detail: { client: "mcp", redirectUri: "http://localhost/cb" },
+      },
+    ]);
+
     expect((await own.owner("GET", "/api/v1/setup")).body.passkeys).toBe(false);
     expect((await own.owner("POST", "/api/v1/passkeys/setup")).status).toBe(403);
     await own.close();

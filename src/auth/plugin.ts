@@ -6,8 +6,12 @@ import type { BetterAuthPlugin } from "better-auth";
  */
 export const oauthRequestOf = (oauthQuery: string) => {
   const query = new URLSearchParams(oauthQuery);
-  const [client, challenge] = [query.get("client_id"), query.get("code_challenge")];
-  return client && challenge ? `${client} ${challenge}` : undefined;
+  const client = query.get("client_id");
+  const redirectUri = query.get("redirect_uri") ?? "";
+  const challenge = query.get("code_challenge");
+  return client && challenge
+    ? { client, redirectUri, id: `${client} ${challenge} ${redirectUri}` }
+    : undefined;
 };
 
 /** The columns that access-layer adds to the tables of Better Auth. */
