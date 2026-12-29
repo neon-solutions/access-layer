@@ -123,7 +123,7 @@ export const lazyFinderOf = (values: ReadonlyArray<string>, shortest: number) =>
   const starts = new Set(values.map((value) => value.slice(0, shortest)));
   let find: ReturnType<typeof finderOf> | undefined;
   return (text: string): ReadonlyArray<Stretch> => {
-    for (const at of Array(text.length).keys()) {
+    for (let at = 0; at + shortest <= text.length; at += 1) {
       if (starts.has(text.slice(at, at + shortest)))
         return (find ??= finderOf(values))(text).stretches;
     }

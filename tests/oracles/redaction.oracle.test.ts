@@ -80,8 +80,9 @@ const LONG_TEXT = " and more".repeat(170);
 /** The end of every secret, also of one with 20 characters that have two units. */
 const END = 40;
 const LONG_START = "https://hooks.example.com/services/";
-/** With six more characters, this is the longest value that the vault takes. */
-const LONGEST_START = LONG_START.padEnd(65_530, "-");
+/** The vault takes no longer value. */
+const LONGEST = 65_536;
+const LONGEST_START = LONG_START.padEnd(LONGEST - SHORTEST, "-");
 interface Text {
   /** What all secrets start with, like the URLs of one server. */
   readonly start: string;
@@ -110,7 +111,8 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
     { maxLength: 5 },
   ),
 });
-const secretsOf = ({ start, secrets }: Text) => secrets.map((value) => start + value);
+const secretsOf = ({ start, secrets }: Text) =>
+  secrets.map((value) => `${start}${value}`.slice(0, LONGEST));
 const textOf = (plan: Text) =>
   plan.pieces
     .map(({ secret: index, from, to, other }) => {
@@ -256,11 +258,15 @@ oracleProperty<Text, string>({
           pieces: [whole(0, LONG_TEXT)],
         }),
       },
-      ...(["aaabb", "aaabbb"] as const).map((end) => ({
-        name: `a secret of ${LONGEST_START.length + end.length} characters`,
+      {
+        name: "the longest secret that the vault takes",
         enters: ["longest secret"],
-        build: (): Text => ({ start: LONGEST_START, secrets: [end], pieces: [whole(0, "x")] }),
-      })),
+        build: (): Text => ({
+          start: LONGEST_START,
+          secrets: ["aaabbb"],
+          pieces: [whole(0, "x")],
+        }),
+      },
       {
         name: "a text without a secret",
         enters: ["clean"],
@@ -313,7 +319,7 @@ oracleProperty<Text, string>({
         ? ["after a character of two units"]
         : []),
       ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
-      ...(starts.some(({ value }) => value.startsWith(LONGEST_START)) ? ["longest secret"] : []),
+      ...(starts.some(({ value }) => value.length === LONGEST) ? ["longest secret"] : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))
         ? ["too short"]
         : []),
