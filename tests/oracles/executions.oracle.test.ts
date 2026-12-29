@@ -885,10 +885,10 @@ oracleProperty<Plan, Expected>({
             const recordedRefs = new Set(refs.map((row) => row.call_ref));
             observe(
               "numbered",
-              [...next].every(([base, count]) =>
-                Array.from({ length: count }, (_, i) => recordedRefs.has(`${base}:${i}`)).every(
-                  Boolean,
-                ),
+              [...next].every(([base, occurrences]) =>
+                Array.from({ length: occurrences }, (_, i) =>
+                  recordedRefs.has(`${base}:${i}`),
+                ).every(Boolean),
               ),
             );
             const again = yield* executions.resume({
