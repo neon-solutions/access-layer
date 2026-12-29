@@ -16,7 +16,7 @@ import { AccessLayerApi } from "./api/api.ts";
 import { MAX_PASSKEY_ID } from "./api/schema.ts";
 import { Auth } from "./auth/service.ts";
 import { Features, Settings } from "./config.ts";
-import { authSecret, Keyring, setupTokenFor } from "./core/keyring.ts";
+import { authSecret, Keyring } from "./core/keyring.ts";
 import { Connections } from "./downstream/connections.ts";
 import { DownstreamHttp } from "./downstream/http.ts";
 import { ServerOAuth } from "./downstream/oauth.ts";
@@ -73,19 +73,7 @@ export const servicesLayer = (options: ResolvedOptions) => {
     options.storage.layer,
     Keyring.layer({ secret: options.secret, previousSecrets: options.previousSecrets }),
     DownstreamHttp.layer({ allowPrivateNetwork: options.allowPrivateNetwork }),
-    // oxlint-disable-next-line anti-slop-effect/require-service-make-layer -- Settings are the options with their defaults.
-    Layer.effect(
-      Settings,
-      Effect.map(
-        Effect.promise(() => setupTokenFor(options.secret)),
-        (setupToken) => ({
-          baseUrl: options.baseUrl,
-          signups: options.signups,
-          setupToken: options.exposed ? setupToken : undefined,
-          logArguments: options.logArguments,
-        }),
-      ),
-    ),
+    Settings.layer(options),
     Layer.succeed(Features, {
       emailDelivery: options.email !== undefined,
       passkeys: options.confirmDecision === undefined,

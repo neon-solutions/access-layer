@@ -1,4 +1,4 @@
-import { Console, Context, Effect, Layer, Redacted } from "effect";
+import { Console, Context, Effect, Layer, Predicate, Redacted } from "effect";
 import { FetchHttpClient, HttpClientError } from "effect/http";
 
 import { agentApi, waitForApproval } from "../api/client.ts";
@@ -45,7 +45,6 @@ export class Connection extends Context.Service<
     });
 
     const explain = (error: unknown) => {
-      const tag = hasTag(error) ? error._tag : undefined;
       if (HttpClientError.isHttpClientError(error)) {
         return new CliFailure({
           message: error.response
@@ -53,12 +52,12 @@ export class Connection extends Context.Service<
             : `${baseUrl} does not answer`,
         });
       }
-      if (tag === "Unauthorized" && credential.type === "key") {
+      if (Predicate.isTagged(error, "Unauthorized") && credential.type === "key") {
         return new CliFailure({
           message: `${baseUrl} does not accept this sign-in any more. Run: access-layer login ${baseUrl}`,
         });
       }
-      if (tag === "ApprovalPending") {
+      if (Predicate.isTagged(error, "ApprovalPending")) {
         return new CliFailure({ message: "Nobody approved this in time. Run the command again." });
       }
       return new CliFailure({
@@ -82,6 +81,3 @@ export class Connection extends Context.Service<
     Layer.provide([Credentials.layer, FetchHttpClient.layer]),
   );
 }
-
-const hasTag = (error: unknown): error is { readonly _tag: string } =>
-  typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string";
