@@ -109,6 +109,10 @@ describe("a temporary agent", () => {
     expect(await access()).toBe(200);
     await endIn(key.agentId, -1);
     expect([await access(), await access()]).toEqual([401, 401]);
+    // The key does not come back after the removal either.
+    await database.query("update al_claim set claimed_at = now() - interval '1 hour'");
+    expect((await app.maintain()).ran).toBe(true);
+    expect([await access(), await access()]).toEqual([401, 401]);
   });
 
   it("gets nothing for a call that a person approves after its time", async () => {
