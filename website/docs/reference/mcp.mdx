@@ -1,0 +1,58 @@
+---
+title: MCP tools
+description: Use the five access-layer MCP tools to discover allowed operations, run JavaScript, resume after approval and request access.
+---
+
+[Connect your client](/gateway) to `/mcp`. The gateway exposes five tools, independent of how many MCP servers you add.
+
+## search
+
+With `{}`, list servers and tool names. Supply a query or server to get TypeScript declarations. The default limit is 8 and the range is 1 to 50.
+
+```json
+{ "server": "github", "query": "list issues", "limit": 5 }
+```
+
+## execute
+
+Pass the body of an async JavaScript function as `code`. This example counts open issues in one page of results. Replace the repository details and grant `tools.github.list_issues` first.
+
+```json
+{
+  "code": "const page = await tools.github.list_issues({ owner: 'acme', repo: 'api', state: 'OPEN' }); return page.issues.length;"
+}
+```
+
+Use `return` for the result. Failed tool calls throw an error. The default QuickJS runtime provides access to granted tools, with no direct network, filesystem or imports. The code limit is 100,000 characters. Computation has a ten-second budget, excluding time waiting for tools. The program has a five-minute overall limit.
+
+## resume
+
+After `execute` returns `awaiting_approval`, give the reviewer the approval link. Once they respond, use the execution ID from that response.
+
+```json
+{ "executionId": "<execution ID from execute>" }
+```
+
+Only the original agent can resume the program, for up to 24 hours. If another call needs approval, follow the same [review process](/approvals).
+
+## request_access
+
+Ask an administrator for 1 to 20 capabilities. Give a reason and specify the requested lifetime in minutes. Omit the duration only for permanent access.
+
+```json
+{
+  "capabilities": ["tools.github.list_issues"],
+  "reason": "Count open issues for the release",
+  "expiresInMinutes": 60
+}
+```
+
+## list_secrets
+
+Use `{}` for all visible secret metadata or filter by project and tag.
+
+```json
+{ "project": "billing", "tag": "staging" }
+```
+
+The answer includes notes, tags, expiry and a CLI command. To pass the value to a process, use [`access-layer run`](/reference/cli).

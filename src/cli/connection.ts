@@ -1,7 +1,7 @@
 import { Console, Context, Effect, Layer, Predicate, Redacted } from "effect";
 import { FetchHttpClient, HttpClientError } from "effect/http";
 
-import { agentApi, waitForApproval } from "../api/client.ts";
+import { agentApi, waitForApproval } from "../api/agent-api.ts";
 import { type ApprovalPending, Unauthorized } from "../api/errors.ts";
 import { signRequest } from "./agent-key.ts";
 import { Credentials } from "./credentials.ts";

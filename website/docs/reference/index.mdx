@@ -1,0 +1,66 @@
+---
+title: HTTP API
+description: Authenticate agent requests to the access-layer HTTP API, read secret metadata, call MCP tools and handle approvals and errors.
+---
+
+The server publishes its OpenAPI document at `/api/v1/openapi.json`. Use it for the exact schemas of your installed version. All paths below start at `/api/v1`.
+
+## Agent requests
+
+Create a token on the agent's page. Set `ACCESS_LAYER_TOKEN` in the calling process and `ACCESS_LAYER_URL` to the server origin. This request lists the agent's visible tools and secret metadata.
+
+```bash
+curl --fail-with-body "$ACCESS_LAYER_URL/api/v1/agent/access" \
+  -H "Authorization: Bearer $ACCESS_LAYER_TOKEN"
+```
+
+| Method and path                       | Response                                    |
+| ------------------------------------- | ------------------------------------------- |
+| `GET /agent/access`                   | `agent`, `secrets` and `tools`              |
+| `GET /agent/secrets/{project}/{name}` | Secret metadata plus the raw `value`        |
+| `PUT /agent/secrets/{project}/{name}` | Updated secret metadata                     |
+| `POST /agent/tools/{server}/{tool}`   | A JSON object containing `result`           |
+| `POST /agent/requests`                | One access request per requested capability |
+| `GET /agent/approvals/{id}`           | The approval's `status`                     |
+
+Use JSON request bodies. A secret update accepts `value`, `note`, `tags` and `expiresAt`. Omit `value` to edit details, or send `expiresAt: null` to clear an expiry. Create the project before writing its first secret.
+
+## Call a tool
+
+After [connecting GitHub](/gateway), substitute your repository and issue number.
+
+```bash
+curl --fail-with-body "$ACCESS_LAYER_URL/api/v1/agent/tools/github/issue_read?waitSeconds=20" \
+  -H "Authorization: Bearer $ACCESS_LAYER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"arguments":{"owner":"acme","repo":"api","method":"get","issue_number":7}}'
+```
+
+Secret reads, writes and tool calls accept `waitSeconds` between 0 and 55. An HTTP 409 with `_tag` set to `ApprovalPending` includes `approvalId` and `approvalUrl`. Show the URL to the reviewer. Check `GET /agent/approvals/{id}` and repeat the identical operation once approved. Possible states are `pending`, `approved`, `denied`, `used` and `expired`.
+
+## Request access
+
+Send this body to `POST /agent/requests` to ask for one hour. Each request takes 1 to 20 capabilities and a reason of up to 1,000 characters.
+
+```json
+{
+  "capabilities": ["tools.github.issue_read"],
+  "reason": "Check the issue linked from the release notes",
+  "expiresInMinutes": 60
+}
+```
+
+## Handle errors
+
+| Status | Action                                                                      |
+| ------ | --------------------------------------------------------------------------- |
+| 400    | Check field names, required inputs and bounds in OpenAPI.                   |
+| 401    | Check the credential and agent lifetime.                                    |
+| 403    | Check grants and argument limits, or complete a required user confirmation. |
+| 404    | Check the resource name and organization.                                   |
+| 409    | Distinguish `ApprovalPending` from a conflicting change.                    |
+| 410    | Renew the expired secret.                                                   |
+| 502    | Check the downstream MCP server.                                            |
+| 503    | Check the database and secret store.                                        |
+
+Administrative endpoints such as [creating a grant](/reference/grants) use the signed-in user's session. For health checks, use `GET /healthz` at the server root.

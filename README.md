@@ -118,7 +118,47 @@ const issue = await agent.callTool("github", "issue_read", {
 });
 ```
 
-The client uses the REST API, which `/api/v1/openapi.json` describes.
+Programs written with [Effect](https://effect.website) v4 use `AgentClient`, which has the same methods with typed errors. Secret values are `Redacted`, so logs and traces don't show them. It needs `effect` 4.2.2 or newer in the 4.x line.
+
+```ts
+import { Config, Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { AgentClient } from "access-layer/client/effect";
+
+const program = Effect.gen(function* () {
+  const agent = yield* AgentClient;
+  const key = yield* agent.readSecret("billing/STRIPE_KEY");
+  const issue = yield* agent.callTool("github", "issue_read", {
+    method: "get",
+    owner: "acme",
+    repo: "api",
+    issue_number: 7,
+  });
+  return { key, issue };
+}).pipe(Effect.catchTag("Forbidden", (error) => Effect.logWarning(error.message)));
+
+const AgentClientLive = AgentClient.layerConfig({
+  baseUrl: Config.String("ACCESS_LAYER_URL"),
+  token: Config.Redacted("ACCESS_LAYER_TOKEN"),
+}).pipe(Layer.provide(FetchHttpClient.layer));
+
+await Effect.runPromise(program.pipe(Effect.provide(AgentClientLive)));
+```
+
+A call that needs approval fails with `ApprovalPending`, which has the `approvalUrl`. To wait for the answer instead, add `waitSeconds`. `onWaiting` runs once when the wait starts, so a program can show the link:
+
+```ts
+const AgentClientLive = AgentClient.layerConfig({
+  baseUrl: Config.String("ACCESS_LAYER_URL"),
+  token: Config.Redacted("ACCESS_LAYER_TOKEN"),
+  waitSeconds: Config.succeed(60),
+  onWaiting: Config.succeed((pending) => Effect.log(pending.approvalUrl)),
+}).pipe(Layer.provide(FetchHttpClient.layer));
+```
+
+`AgentClient.make(options)` returns a client without a layer, for programs that act as several agents.
+
+Both clients use the REST API, which `/api/v1/openapi.json` describes.
 
 ## Access
 

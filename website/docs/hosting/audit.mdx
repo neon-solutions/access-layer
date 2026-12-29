@@ -1,0 +1,22 @@
+---
+title: Audit log
+description: Review an agent's actions in access-layer, verify the audit chain, control argument retention and check exported events for gaps.
+---
+
+Open **Audit log** to review activity for your organization. Look for the agent, action, target, time and outcome. Each entry references the hash of the previous one.
+
+## Verify the chain
+
+Click **Verify the log**. The server checks the chain against the stored entry count and latest hash. The corresponding user-session endpoint, `GET /api/v1/audit/verify`, returns `valid`, `entries` and `brokenAt`. A valid chain has `brokenAt: null`.
+
+A change commits together with its audit entry. Secret reads and tool calls record an entry before the operation. Someone who can rewrite both the database and its chain can also rewrite the history. Keep an independent copy when that matters.
+
+## Control argument retention
+
+The log includes tool arguments by default. Masking can miss older secret values, values under six characters and credentials from other sources. Set `ACCESS_LAYER_REDACT_ARGUMENTS=true` to omit tool arguments, or `logArguments: false` when embedding.
+
+## Export entries
+
+Supply `auditSinks` to [`createAccessLayer`](/sdk/embed). Each sink implements `write(event)`. Events include the organization, sequence number, time, actor, action, target, outcome, detail and hash.
+
+Delivery happens after commit and at most once per entry. A failure or a timeout after five seconds leaves the database change intact. Events may arrive out of order. Group by organization, order by `seq` and compare persistent gaps with the server's log.
