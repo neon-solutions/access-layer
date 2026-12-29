@@ -733,6 +733,7 @@ oracleProperty<Plan, Listed>({
       pass
     );
   },
+  work: { ratio: 1.1 },
   calibrations: [
     {
       name: "ignoring a remaining automatic combination",

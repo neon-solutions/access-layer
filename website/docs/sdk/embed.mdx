@@ -1,0 +1,57 @@
+---
+title: Embed the server
+description: Run access-layer with a Fetch handler and Postgres, or start an isolated in-memory server with PGlite for a local test.
+---
+
+`createAccessLayer` returns four methods. `migrate()` prepares the database, `fetch(request)` serves a request, `maintain()` refreshes sign-ins and cleans up, and `close()` releases resources.
+
+## Run an in-memory server
+
+After `npm install access-layer`, save this as `check.mjs` and run `node check.mjs`. The database lives for one run. Use a persistent database and stable key for a shared server.
+
+```js
+import { createAccessLayer } from "access-layer";
+import { pglite } from "access-layer/storage/pglite";
+
+const baseUrl = "http://localhost:3000";
+const app = createAccessLayer({
+  baseUrl,
+  storage: pglite(),
+  secret: crypto.randomUUID(),
+});
+
+try {
+  await app.migrate();
+  const response = await app.fetch(new Request(baseUrl + "/healthz"));
+  if (!response.ok) throw new Error("Health check failed");
+  console.log(await response.json());
+} finally {
+  await app.close();
+}
+```
+
+## Serve the web app and API
+
+On a host with a Fetch handler, supply `DATABASE_URL`, `ACCESS_LAYER_URL` and `ACCESS_LAYER_SECRET` in the environment. The host needs to support Node.js and requests of at least 60 seconds.
+
+```ts
+import { createAccessLayer, optionsFromEnv } from "access-layer";
+import { postgres } from "access-layer/storage/postgres";
+import { ui } from "access-layer/ui";
+
+const { DATABASE_URL, ACCESS_LAYER_URL } = process.env;
+if (!DATABASE_URL || !ACCESS_LAYER_URL) {
+  throw new Error("Set DATABASE_URL and ACCESS_LAYER_URL");
+}
+
+const app = createAccessLayer({
+  ...optionsFromEnv(process.env),
+  baseUrl: ACCESS_LAYER_URL,
+  storage: postgres({ url: DATABASE_URL }),
+  ui,
+});
+
+export default { fetch: app.fetch };
+```
+
+Run `npx access-layer migrate` before deploying, then schedule `POST /internal/maintain` every few minutes. Your host must set `X-Forwarded-For` from the actual connection for sign-in limits. See [Hosting](/hosting) for setup and lifecycle details.

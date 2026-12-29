@@ -1,0 +1,25 @@
+/* Blume uses the root tab for every route outside the other tabs, including home. */
+body:has([data-landing])
+  :is(header[data-blume-header], #blume-nav-drawer)
+  nav
+  a[aria-current="page"] {
+  color: var(--blume-muted-foreground);
+  background-color: transparent;
+}
+
+header[data-blume-header] a[class*="bg-accent"] {
+  border-radius: var(--blume-radius) !important;
+}
+
+[data-landing] :is(button, select) {
+  cursor: pointer;
+}
+
+[data-landing] :is(a, button, select, input):focus-visible {
+  outline: 2px solid var(--blume-accent);
+  outline-offset: 3px;
+}
+
+[data-landing] .prose pre > code {
+  max-height: none;
+}

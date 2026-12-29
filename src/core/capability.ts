@@ -177,11 +177,17 @@ const decidesCalls = (grant: GrantRule, newer: ReadonlyArray<GrantRule>) => {
 export const listedApprovals = (grants: ReadonlyArray<GrantRule>) => {
   if (grants.length === 0) return () => null;
   // All names matched by the same most-specific pattern have the same candidates.
-  const groups = Map.groupBy(grants, (grant) => grant.capability);
+  type Group = [GrantRule, ...GrantRule[]];
+  const groups = new Map<string, Group>();
+  for (const grant of grants) {
+    const group = groups.get(grant.capability);
+    if (group) group.push(grant);
+    else groups.set(grant.capability, [grant]);
+  }
   const known = new Map<string, ApprovalMode>();
-  const approval = (pattern: string, group: ReadonlyArray<GrantRule>) => {
+  const approval = (pattern: string, group: Group) => {
     const first = group[0];
-    if (group.length === 1 && first?.constraints === null) return first.approval;
+    if (group.length === 1 && first.constraints === null) return first.approval;
     const previous = known.get(pattern);
     if (previous) return previous;
     const candidates = group.toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());

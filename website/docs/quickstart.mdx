@@ -1,0 +1,49 @@
+---
+title: Quickstart
+description: Start access-layer locally with PGlite, connect a CLI agent, grant it a secret for one hour and verify revocation in the audit log.
+sidebar:
+  order: 2
+---
+
+Use Node.js 22.18 or newer and two terminals. For a comparison of the CLI and MCP, see the [introduction](/introduction). This example uses an embedded PGlite database and a disposable value. Leave `DATABASE_URL`, `ACCESS_LAYER_URL` and `ACCESS_LAYER_TOKEN` unset.
+
+## Start the server
+
+```bash
+npx access-layer serve
+```
+
+Open the setup link printed in the terminal, normally `http://localhost:3000/setup`. Create your account and organization. On later starts, sign in with the account you created. The database and local encryption key persist in `~/.access-layer`.
+
+## Add a secret
+
+Open **Secrets**, click **Add secret** and choose the `default` project. Name the secret `DEMO_KEY`, enter `first-local-example` as the value and save it.
+
+## Connect the CLI
+
+In the second terminal, register a new agent. The last argument asks for permission to read just the secret you created.
+
+```bash
+npx access-layer login http://localhost:3000 --name "Local demo" --request secrets.read.default.DEMO_KEY
+```
+
+Open the link from the CLI, check that the code matches your terminal and click **Connect**. The command finishes when the server accepts the machine's key.
+
+Open **Approvals**. Under **Access requests**, click **Grant** for `Local demo`. Set **Approval** to **Not needed** and **Duration** to **1 hour**, then click **Grant**.
+
+## Use the secret
+
+```bash
+npx access-layer secrets list
+npx access-layer run --secret DEMO_KEY -- node -e 'console.log(process.env.DEMO_KEY ? "Key loaded" : "Key missing")'
+```
+
+The list shows the secret's name and metadata. The second command passes the value to Node.js and prints `Key loaded`. Only grant a read to a program you trust with the full value.
+
+## Revoke the grant
+
+Open **Agents**, select **Local demo** and revoke the grant for `secrets.read.default.DEMO_KEY`. Run the same `run` command again. The gateway refuses the read before Node.js starts.
+
+Open **Audit log** to find the grant, read and denial. Click **Verify the log** to check the chain. Remove the demo agent and secret when you're done.
+
+If you want an agent to use a service while its credential stays on the server, [connect an MCP server](/gateway).
