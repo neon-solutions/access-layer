@@ -83,6 +83,7 @@ const tool = fc.constantFrom<Tool>("note", "note", "publish");
 interface Stopped {
   /** Calls that start together. The server answers the quick ones before it stops. */
   readonly quick: number;
+  readonly throws: boolean;
   readonly slow: number;
   /** How many of the quick answers it could not save. */
   readonly unsaved: number;
@@ -108,6 +109,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
   histories: {
     arbitrary: fc.record({
       quick: fc.nat({ max: 3 }),
+      throws: fc.boolean(),
       slow: fc.integer({ min: 1, max: 2 }),
       unsaved: fc.nat({ max: 2 }),
       later: fc.array(tool, { maxLength: 4 }),
@@ -116,17 +118,23 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     fixedSeeds: [1],
     fixed: [
       {
+        name: "a resumed program logs both replies before throwing",
+        history: { throws: true, quick: 1, slow: 1, unsaved: 0, later: [] },
+        enters: ["finished calls before", "stored failure"],
+      },
+      {
         name: "the server stops during the first call",
-        history: { quick: 0, slow: 1, unsaved: 0, later: [] },
+        history: { throws: false, quick: 0, slow: 1, unsaved: 0, later: [] },
         enters: ["no saved answer"],
       },
       {
         name: "a lost reply before a saved one followed by a publish",
-        history: { quick: 2, slow: 1, unsaved: 1, later: ["publish"] },
+        history: { throws: false, quick: 2, slow: 1, unsaved: 1, later: ["publish"] },
         enters: ["unsaved before saved", "starts a third time"],
       },
     ],
     states: [
+      "stored failure",
       "finished calls before",
       "several lost",
       "unsaved before saved",
@@ -135,9 +143,15 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     ],
     constructed: [
       {
+        name: "a failed program keeps its error and logs when resumed again",
+        enters: ["stored failure"],
+        build: () => ({ throws: true, quick: 1, slow: 1, unsaved: 0, later: [] }),
+      },
+      {
         name: "the server stops before either reply",
         enters: ["no saved answer", "several lost"],
         build: () => ({
+          throws: false,
           quick: 0,
           slow: 2,
           unsaved: 0,
@@ -147,7 +161,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       {
         name: "the server stops during the second call",
         enters: ["finished calls before"],
-        build: () => ({ quick: 1, slow: 1, unsaved: 0, later: ["note"] }),
+        build: () => ({ throws: false, quick: 1, slow: 1, unsaved: 0, later: ["note"] }),
       },
       {
         name: "two answers were not saved, and the program waits for two approvals later",
@@ -158,6 +172,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           "starts a third time",
         ],
         build: () => ({
+          throws: false,
           quick: 3,
           slow: 1,
           unsaved: 2,
@@ -170,6 +185,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     const { quick, slow, unsaved, later } = stopped;
     const saved = quick + slow - lostOf(stopped);
     return [
+      ...(stopped.throws ? ["stored failure"] : []),
       ...(saved > 0 ? ["finished calls before"] : ["no saved answer"]),
       ...(lostOf(stopped) > 1 ? ["several lost"] : []),
       ...(saved > 0 && unsaved > 0 ? ["unsaved before saved"] : []),
@@ -181,7 +197,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     lost: lostOf(stopped),
     waits: stopped.later.filter((each) => each === "publish").length,
   }),
-  driver: ({ quick, slow, unsaved, later }, observe) =>
+  driver: ({ quick, slow, unsaved, later, throws }, observe) =>
     attemptAsync(observe, async () => {
       const {
         run,
@@ -208,7 +224,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         };
         await Promise.all(${JSON.stringify(together)}.map((ms, index) => call("note", "first " + index, ms)));
         for (const tool of ${JSON.stringify(later)}) await call(tool, JSON.stringify(seen), 0);
-        return seen;`;
+        ${throws ? 'console.log(JSON.stringify(seen)); throw new Error("Stopped");' : "return seen;"}`;
       const answered = (after: string) =>
         query(
           `select c.call_ref from al_execution_call c join al_execution e on e.id = c.execution_id
@@ -310,9 +326,17 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
             });
           }
           observe("waits", waits);
-          const answers: ReadonlyArray<unknown> =
-            result.status === "completed" && Array.isArray(result.result) ? result.result : [];
-          observe("status", result.status);
+          // A failed program exposes the answers in its log instead of a return value.
+          const value: unknown =
+            result.status === "failed"
+              ? JSON.parse(result.logs[0] ?? "null")
+              : result.status === "completed"
+                ? result.result
+                : null;
+          const answers: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
+          observe("status", result.status === "failed" ? result.error : result.status);
+          const again = yield* executions.resume({ agent, executionId, waitMs: 0 });
+          observe("same result", JSON.stringify(result) === JSON.stringify(again));
           observe("answers", answers.length);
           observe("lost", answers.filter((answer) => answer === LOST).length);
           observe("different answers", new Set(answers.filter((answer) => answer !== LOST)).size);
@@ -352,7 +376,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           ),
       );
     }),
-  check: ({ quick, slow, later }, observations, { calls, lost, waits }) => {
+  check: ({ quick, slow, later, throws }, observations, { calls, lost, waits }) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "interrupted", seen.get("error"), undefined) ??
@@ -360,7 +384,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       differs("seeds", "interrupted", seen.get("seeds"), true) ??
       differs("saved before resume", "interrupted", seen.get("saved before resume"), quick) ??
       differs("early", "interrupted", seen.get("early"), "Conflict") ??
-      differs("status", "interrupted", seen.get("status"), "completed") ??
+      differs(
+        "status",
+        "interrupted",
+        seen.get("status"),
+        throws ? "Error: Stopped" : "completed",
+      ) ??
+      differs("same result", "interrupted", seen.get("same result"), true) ??
       differs("path", "interrupted", seen.get("path"), []) ??
       differs("waits", "interrupted", seen.get("waits"), waits) ??
       differs(
