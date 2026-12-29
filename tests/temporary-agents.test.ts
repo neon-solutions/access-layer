@@ -71,6 +71,27 @@ describe("a temporary agent", () => {
     expect(log).toMatchObject([{ target: "For an hour", detail: { agentId: id } }]);
   });
 
+  it("does not keep the maintenance from the other agents when its removal fails", async () => {
+    const stuck = await temporaryAgent("Stuck");
+    const next = await temporaryAgent("Next");
+    await endIn(stuck.id, -2);
+    await endIn(next.id, -1);
+    await database.query("update al_claim set claimed_at = now() - interval '1 hour'");
+    await database.query(`create function refuse() returns trigger language plpgsql as
+      $$ begin raise exception 'refused'; end $$`);
+    await database.query(`create trigger refuse before update on agent for each row
+      when (new.name = 'Stuck' and new.status = 'revoked') execute function refuse()`);
+    expect((await app.maintain()).ran).toBe(true);
+    const statuses = await database.query("select name, status from agent where id = any($1)", [
+      [stuck.id, next.id],
+    ]);
+    expect(Object.fromEntries(statuses.map(({ name, status }) => [name, status]))).toEqual({
+      Stuck: "active",
+      Next: "revoked",
+    });
+    await database.query("drop trigger refuse on agent");
+  });
+
   it("stays out with its own key too, however often it signs a request", async () => {
     const { key, url } = await Effect.runPromise(
       registerAgent({ baseUrl: server.url, name: "Codex", hostName: "laptop", capabilities: [] }),

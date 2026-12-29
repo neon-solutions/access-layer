@@ -264,13 +264,14 @@ export class Agents extends Context.Service<
     }: {
       readonly agentId: string;
     }) {
-      yield* sql`update agent set status = 'revoked', "publicKey" = '', "updatedAt" = now()
-        where id = ${agentId}`;
+      const revoked = yield* sql`update agent set status = 'revoked', "publicKey" = '',
+        "updatedAt" = now() where id = ${agentId} and status = 'active' returning id`;
       yield* sql`update "agentCapabilityGrant" set status = 'revoked', "updatedAt" = now()
         where "agentId" = ${agentId} and status in ('active', 'pending')`;
       yield* sql`delete from al_agent_token where agent_id = ${agentId}`;
       yield* sql`update al_approval set status = 'expired'
         where agent_id = ${agentId} and status in ('pending', 'approved')`;
+      return revoked.length > 0;
     });
 
     return Agents.of({
@@ -349,16 +350,20 @@ export class Agents extends Context.Service<
           ({ id, name, organizationId }) =>
             revoke({ agentId: id }).pipe(
               orUnavailable("Removing the expired agent"),
-              Effect.andThen(
-                audit.record({
-                  organizationId,
-                  actor: systemActor,
-                  action: "agent.expire",
-                  target: name,
-                  detail: { agentId: id },
-                }),
+              Effect.andThen((revoked) =>
+                revoked
+                  ? audit.record({
+                      organizationId,
+                      actor: systemActor,
+                      action: "agent.expire",
+                      target: name,
+                      detail: { agentId: id },
+                    })
+                  : Effect.void,
               ),
               audit.together,
+              // The log has the cause. The next run tries it again, and the other agents go on.
+              Effect.ignore,
             ),
           { discard: true },
         );

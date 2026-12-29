@@ -14,14 +14,17 @@ let innerServer: Awaited<ReturnType<typeof listen>>;
 let tracker: Awaited<ReturnType<typeof startTracker>>;
 let outer: TestApp;
 let outerDatabase: TestDatabase;
+let innerDatabase: TestDatabase;
 let agentId: string;
 
 beforeAll(async () => {
   let handle: (request: Request) => Promise<Response> = async () => new Response(null);
   innerServer = await listen((request) => handle(request));
   outerDatabase = await emptyDatabase();
+  innerDatabase = await emptyDatabase();
   inner = await startApp({
     baseUrl: innerServer.url,
+    storage: innerDatabase.storage,
   });
   handle = inner.fetch;
   outer = await startApp({ storage: outerDatabase.storage });
@@ -276,5 +279,43 @@ describe("OAuth clients", () => {
   it("cannot sign in as an agent of somebody else", async () => {
     const chosen = await inner.owner("POST", "/api/v1/oauth/agent", { agentId: "nothing" });
     expect(chosen.status).toBe(404);
+  });
+
+  it("cannot finish a sign-in as an agent that ended in the meantime", async () => {
+    const created = await inner.owner("POST", "/api/v1/agents", {
+      name: "Short",
+      expiresInMinutes: 5,
+    });
+    const id: string = created.body.id;
+    const redirect = "http://localhost:4567/callback";
+    const client = await browser(inner.fetch, innerServer.url)(
+      "POST",
+      "/api/auth/oauth2/register",
+      {
+        redirect_uris: [redirect],
+        token_endpoint_auth_method: "none",
+      },
+    );
+    const query = new URLSearchParams({
+      client_id: client.body.client_id,
+      redirect_uri: redirect,
+      response_type: "code",
+      scope: "mcp",
+      state: "state",
+      code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      code_challenge_method: "S256",
+    });
+    const started = await inner.owner("GET", `/api/auth/oauth2/authorize?${query}`);
+    const page = new URL(started.headers.get("location") ?? started.body.url);
+    expect((await inner.owner("POST", "/api/v1/oauth/agent", { agentId: id })).status).toBe(204);
+    await innerDatabase.query(`update agent set "endsAt" = now() where id = $1`, [id]);
+    const continued = await inner.owner("POST", "/api/auth/oauth2/continue", {
+      postLogin: true,
+      oauth_query: page.search.slice(1),
+    });
+    expect(continued).toMatchObject({
+      status: 400,
+      body: { message: "Choose an agent for this client first" },
+    });
   });
 });
