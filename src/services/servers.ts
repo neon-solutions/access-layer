@@ -292,8 +292,11 @@ export class Servers extends Context.Service<
           });
         }).pipe(audit.together);
         const target = { organizationId: input.organizationId, id };
-        if (input.auth === "oauth") return toServer(yield* Effect.orDie(find(target)));
-        return yield* Effect.catchTag(check(target), "NotFound", Effect.die);
+        const status =
+          input.auth === "oauth" ? Effect.map(find(target), (row) => toServer(row)) : check(target);
+        return yield* Effect.catchTag(status, "NotFound", () =>
+          Effect.fail(new Conflict({ message: "The server was removed during setup" })),
+        );
       }),
       update: Effect.fn("servers.update")(function* ({ changes, actor, ...target }) {
         const current = yield* find(target);

@@ -1,6 +1,6 @@
 import { hostname } from "node:os";
 
-import { Clock, Console, Effect, Option } from "effect";
+import { Clock, Console, Effect, Option, Schedule } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import { agentStatus, registerAgent } from "./agent-key.ts";
@@ -47,16 +47,19 @@ export const login = Command.make(
       `Open this link and confirm that it shows the same code:\n${registered.url}\nCode: ${registered.code}`,
     );
     const deadline = (yield* Clock.currentTimeMillis) + expiresInSeconds * 1000;
-    while (true) {
-      const status = yield* agentStatus({ baseUrl, key }).pipe(asCliFailure);
-      if (status === "active") break;
-      if (status !== "pending") {
-        return yield* new CliFailure({ message: "The sign-in was denied" });
-      }
-      if ((yield* Clock.currentTimeMillis) > deadline) {
-        return yield* new CliFailure({ message: "The link expired. Run the command again." });
-      }
-      yield* Effect.sleep(pollSeconds * 1000);
+    const status = yield* agentStatus({ baseUrl, key }).pipe(
+      asCliFailure,
+      Effect.repeat({
+        schedule: Schedule.spaced(pollSeconds * 1000),
+        while: (current) =>
+          current === "pending" && Effect.map(Clock.currentTimeMillis, (now) => now <= deadline),
+      }),
+    );
+    if (status === "pending") {
+      return yield* new CliFailure({ message: "The link expired. Run the command again." });
+    }
+    if (status !== "active") {
+      return yield* new CliFailure({ message: "The sign-in was denied" });
     }
     yield* credentials.save({ baseUrl, key });
     yield* Console.log(`Signed in to ${baseUrl} as ${name}`);

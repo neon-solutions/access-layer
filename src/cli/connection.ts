@@ -1,8 +1,8 @@
-import { Console, Context, Effect, Layer, Redacted } from "effect";
+import { Console, Context, Effect, Layer, Predicate, Redacted } from "effect";
 import { FetchHttpClient, HttpClientError } from "effect/http";
 
 import { agentApi, waitForApproval } from "../api/agent-api.ts";
-import type { ApprovalPending } from "../api/errors.ts";
+import { type ApprovalPending, Unauthorized } from "../api/errors.ts";
 import { signRequest } from "./agent-key.ts";
 import { Credentials } from "./credentials.ts";
 import { CliFailure } from "./failure.ts";
@@ -39,13 +39,13 @@ export class Connection extends Context.Service<
           ? Effect.succeed(credential.token)
           : signRequest({ baseUrl, key: credential.key }).pipe(
               Effect.map((token) => Redacted.make(token)),
-              // Our own key signs, so this only fails when the stored key was edited.
-              Effect.orDie,
+              Effect.mapError(
+                () => new Unauthorized({ message: "The saved key cannot sign requests" }),
+              ),
             ),
     });
 
     const explain = (error: unknown) => {
-      const tag = hasTag(error) ? error._tag : undefined;
       if (HttpClientError.isHttpClientError(error)) {
         return new CliFailure({
           message: error.response
@@ -53,12 +53,12 @@ export class Connection extends Context.Service<
             : `${baseUrl} does not answer`,
         });
       }
-      if (tag === "Unauthorized" && credential.type === "key") {
+      if (Predicate.isTagged(error, "Unauthorized") && credential.type === "key") {
         return new CliFailure({
           message: `${baseUrl} does not accept this sign-in any more. Run: access-layer login ${baseUrl}`,
         });
       }
-      if (tag === "ApprovalPending") {
+      if (Predicate.isTagged(error, "ApprovalPending")) {
         return new CliFailure({ message: "Nobody approved this in time. Run the command again." });
       }
       return new CliFailure({
@@ -82,6 +82,3 @@ export class Connection extends Context.Service<
     Layer.provide([Credentials.layer, FetchHttpClient.layer]),
   );
 }
-
-const hasTag = (error: unknown): error is { readonly _tag: string } =>
-  typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string";

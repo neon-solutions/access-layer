@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -172,6 +172,21 @@ describe("messages", () => {
 });
 
 describe("an agent at the command line", () => {
+  it("shows how to sign in again when the stored key cannot sign a request", async () => {
+    const directory = join(home, "incomplete-key");
+    await mkdir(join(directory, "access-layer"), { recursive: true });
+    await writeFile(
+      join(directory, "access-layer/config.json"),
+      JSON.stringify({
+        current: url,
+        servers: { [url]: { agentId: "agent", hostId: "host", hostKey: {}, agentKey: {} } },
+      }),
+    );
+    const result = await cli(["whoami"], { env: { XDG_CONFIG_HOME: directory } });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`access-layer login ${url}`);
+  });
+
   it("signs in, asks for access and works with secrets", async () => {
     const before = await cli(["whoami"]);
     expect(before.code).toBe(1);

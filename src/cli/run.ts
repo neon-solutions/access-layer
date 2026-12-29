@@ -1,6 +1,6 @@
 import { constants } from "node:os";
 
-import { Effect, Stdio, Stream } from "effect";
+import { Effect, Match, Stdio, Stream } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
@@ -106,8 +106,12 @@ export const run = Command.make(
     }
     const status = yield* child.exitStatus;
     // Shells report a program that a signal ended in the same way.
-    const code =
-      status._tag === "Signaled" ? 128 + signalNumber(status.signal) : Number(status.code);
+    const code = Match.value(status).pipe(
+      Match.tagsExhaustive({
+        Signaled: ({ signal }) => 128 + signalNumber(signal),
+        Exited: (exit) => Number(exit.code),
+      }),
+    );
     if (code !== 0) return yield* new ExitWith({ code });
   }, Effect.scoped),
 ).pipe(

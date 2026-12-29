@@ -31,8 +31,8 @@ const userSession = Layer.effect(
   Effect.gen(function* () {
     const auth = yield* Auth;
     const settings = yield* Settings;
-    return UserSession.of((httpEffect) =>
-      Effect.gen(function* () {
+    return UserSession.of(
+      Effect.fn("http.user_session")(function* (httpEffect) {
         const { method, headers } = yield* HttpServerRequest.HttpServerRequest;
         if (isForeignOrigin({ method, origin: headers["origin"], baseUrl: settings.baseUrl })) {
           return yield* new Forbidden({
