@@ -35,6 +35,8 @@ Without email, share the invitation link from **Team** privately. An operator ca
 
 ## Rotate the encryption key
 
+Finish any paused programs first. Rotation deletes stored executions, so those programs can no longer resume.
+
 For local PGlite, stop the process first. Only one process can open the data directory at a time. With a locally generated key, run `npx access-layer rotate-key`, then restart the server.
 
 With an explicit key, schedule a sign-in interruption.

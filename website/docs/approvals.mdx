@@ -1,6 +1,6 @@
 ---
 title: Review a call
-description: Review the exact arguments of an agent's tool call, approve it once or deny it with a reason, then resume the waiting MCP program.
+description: Review the exact arguments of an agent's tool call, approve it once or deny it, then resume the waiting MCP program.
 sidebar:
   order: 6
 ---
@@ -12,8 +12,8 @@ An **access request** asks for a grant. A **call approval** asks to use a grant 
 Open the link the agent provides or find the call under **Approvals**. Check the agent, tool and exact arguments. Some characters appear as Unicode escapes to make invisible or similar-looking text easier to spot.
 
 - **Approve once** lets one matching call proceed. Two identical calls need two approvals.
-- **Approve for a while** allows repeat calls for the selected duration. Check the scope before extending access.
-- **Deny** returns your reason to the agent. The refusal applies to the same call for an hour.
+- **Approve for a while** creates a temporary automatic grant for this tool with the original argument limits. Arguments can change. If the grant limits calls to a repository, approving an edit to issue 7 also allows edits to issue 8 in that repository. The remaining lifetime of the original grant limits the duration.
+- **Deny** blocks the same call for an hour. The REST API also accepts a denial reason.
 
 An open call request expires after an hour. Approving one call doesn't override a revoked grant or extend the lifetime of the agent.
 

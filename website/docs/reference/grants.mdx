@@ -3,7 +3,7 @@ title: Grant request body
 description: Create a temporary access-layer grant in the web app or an administrator session. Check the JSON fields and argument operators.
 ---
 
-The [grant builder](/) generates the body for `POST /api/v1/agents/{id}/grants`. Replace `{id}` with the agent ID. This operation requires an administrator or owner session. A passkey may require an additional confirmation.
+The [grant builder](/) generates the body for `POST /api/v1/agents/{id}/grants`. Replace `{id}` with the agent ID. This operation requires an administrator or owner session. For POST and DELETE, send an `Origin` header matching the public origin of the server, including the scheme and any non-default port. A passkey may require an additional confirmation.
 
 To apply the example in the web app, open **Agents**, select your agent and click **Grant access**. Select `issue_write` on the `github` server. Paste only the `constraints` object into the argument limits field and set the approval and duration separately.
 

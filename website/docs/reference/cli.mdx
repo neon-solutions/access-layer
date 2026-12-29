@@ -11,7 +11,7 @@ access-layer login http://localhost:3000 --name "Invoice sync"
 access-layer whoami
 ```
 
-Open the link printed by `login` and verify the code before connecting. The CLI stores a signing key for the server. Set `ACCESS_LAYER_URL` to select a different server you already connected. `access-layer logout` removes the current server's key from this machine.
+Open the link printed by `login` and verify the code before connecting. The CLI stores a signing key for the server. Set `ACCESS_LAYER_URL` to use another connected server for agent commands. `access-layer logout` removes the key for the current server saved by `login`, even when `ACCESS_LAYER_URL` points elsewhere.
 
 ## Request a grant
 
