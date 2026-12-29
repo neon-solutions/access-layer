@@ -250,6 +250,9 @@ describe("a downstream server with OAuth", () => {
       const { body: server } = await outer.owner("GET", path);
       expect(JSON.stringify([call.body, log.body, server])).not.toContain("password-of");
     }
+    const { status, statusMessage } = (await outer.owner("GET", path)).body;
+    expect(status).toBe("needs_auth");
+    expect(statusMessage).toContain("ended the sign-in: invalid_grant");
     await outer.owner("DELETE", path);
     await service.close();
   });
