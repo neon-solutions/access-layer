@@ -58,7 +58,10 @@ const CALLS = [
   "tools.a.x.y",
   "secrets.read.billing.KEY",
   "secrets.read.web.KEY",
+  "tools.a.".padEnd(300, "x"),
 ] as const;
+// Outside the storage format, the gateway needs the full list for its in-memory decision.
+const UNFILTERED = ["tools.a.".padEnd(301, "x"), "tools.a.x\0y"];
 type Capability = (typeof CAPABILITIES)[number];
 type Mode = "auto" | "required";
 /** The repository in the limits. `{}` is a set of limits without any. */
@@ -458,7 +461,7 @@ const show = ([{ now, entries }, answer, logged]: Step): Shown => {
   return {
     answer,
     active: active(),
-    matching: CALLS.map(active),
+    matching: [...CALLS.map(active), ...UNFILTERED.map(() => active())],
     requests: entries.flatMap((entry, index) =>
       isRequest(entry) ? [[index, describeRequest(entry)] as const] : [],
     ),
@@ -985,7 +988,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
               Effect.catchTag("NotFound", () => Effect.succeed("refused")),
             );
             const active = yield* grants.active({ agentId });
-            const matching = yield* Effect.forEach(CALLS, (of) =>
+            const matching = yield* Effect.forEach([...CALLS, ...UNFILTERED], (of) =>
               grants.active({ agentId, capability: of }),
             );
             const requests = yield* grants.requests({ organizationId });
