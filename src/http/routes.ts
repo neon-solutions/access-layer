@@ -105,14 +105,6 @@ export const routes = HttpRouter.use(
     });
     yield* router.add("GET", "/.well-known/oauth-protected-resource", protectedResource);
     yield* router.add("GET", `/.well-known/oauth-protected-resource${MCP_PATH}`, protectedResource);
-    yield* router.add(
-      "GET",
-      "/.well-known/agent-configuration",
-      auth.agentConfiguration.pipe(
-        Effect.map((configuration) => json(configuration)),
-        unavailable,
-      ),
-    );
 
     yield* router.add(
       "GET",

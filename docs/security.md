@@ -10,15 +10,15 @@ Names, notes and tags of secrets are not encrypted. Don't write a password into 
 
 ## How agents sign in
 
-| Way                                         | For                                 | Credential                                    |
-| ------------------------------------------- | ----------------------------------- | --------------------------------------------- |
-| OAuth 2.1                                   | MCP clients with a browser          | Access tokens that expire, and refresh tokens |
-| [Agent Auth](https://agentauthprotocol.com) | The CLI, and agents that support it | A key on the machine that signs every request |
-| Token `alt_…`                               | CI and programs                     | A bearer token with an optional expiry        |
+| Way             | For                        | Credential                                    |
+| --------------- | -------------------------- | --------------------------------------------- |
+| OAuth 2.1       | MCP clients with a browser | Access tokens that expire, and refresh tokens |
+| Signed requests | The CLI                    | A key on the machine that signs every request |
+| Token `alt_…`   | CI and programs            | A bearer token with an optional expiry        |
 
 All three end at an agent, and its grants decide what it may do. access-layer reads the grants for every call, so a revoked grant ends access immediately.
 
-Agent Auth and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
+The protocols behind signed requests ([Agent Auth](https://agentauthprotocol.com)) and OAuth also allow registrations with a URL for keys or for logout messages. access-layer refuses them, because its server would send requests to an address that a stranger chose.
 
 ## Sign-ins to MCP servers
 
