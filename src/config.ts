@@ -1,4 +1,12 @@
-import { Context } from "effect";
+import { Context, Effect, Layer } from "effect";
+
+import type { ResolvedOptions } from "./app.ts";
+import { setupTokenFor } from "./core/keyring.ts";
+
+type SettingsOptions = Pick<
+  ResolvedOptions,
+  "baseUrl" | "signups" | "logArguments" | "exposed" | "secret"
+>;
 
 /** The options of `createAccessLayer` with their defaults filled in. */
 export class Settings extends Context.Service<
@@ -11,7 +19,15 @@ export class Settings extends Context.Service<
     readonly setupToken: string | undefined;
     readonly logArguments: boolean;
   }
->()("access-layer/Settings") {}
+>()("access-layer/Settings") {
+  static readonly make = ({ baseUrl, signups, logArguments, exposed, secret }: SettingsOptions) =>
+    Effect.gen(function* () {
+      const setupToken = exposed ? yield* Effect.promise(() => setupTokenFor(secret)) : undefined;
+      return Settings.of({ baseUrl, signups, logArguments, setupToken });
+    });
+
+  static readonly layer = (options: SettingsOptions) => Layer.effect(this, this.make(options));
+}
 
 /** What the sign-in pages offer. */
 export class Features extends Context.Service<

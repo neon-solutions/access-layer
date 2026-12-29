@@ -1,4 +1,5 @@
 import { Effect, Option, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import {
   calculateJwkThumbprint,
   exportJWK,
@@ -73,27 +74,26 @@ const failed = (cause: unknown) =>
 
 const request = Effect.fn("agent_key.request")(function* <
   S extends Schema.ConstraintDecoder<unknown>,
->(url: string, init: RequestInit, schema: S) {
-  const response = yield* Effect.tryPromise({
-    try: async () => {
-      const answer = await fetch(url, init);
-      return { ok: answer.ok, status: answer.status, body: await answer.text() };
-    },
-    catch: () => new LoginFailed({ message: `${new URL(url).origin} does not answer` }),
-  });
-  if (!response.ok) {
-    const reason = Option.match(decodeRefusal(response.body), {
+>(input: HttpClientRequest.HttpClientRequest, schema: S) {
+  const origin = new URL(input.url).origin;
+  const unavailable = () => new LoginFailed({ message: `${origin} does not answer` });
+  const response = yield* HttpClient.execute(input).pipe(
+    Effect.mapError(unavailable),
+    Effect.provide(FetchHttpClient.layer),
+  );
+  const { status } = response;
+  const body = yield* response.text.pipe(Effect.mapError(unavailable));
+  if (status < 200 || status >= 300) {
+    const reason = Option.match(decodeRefusal(body), {
       onNone: () => "Check that access-layer runs there.",
       onSome: ({ message }) => message,
     });
     return yield* new LoginFailed({
-      message: `${new URL(url).origin} answered with the status ${response.status}. ${reason}`,
+      message: `${origin} answered with the status ${status}. ${reason}`,
     });
   }
-  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(response.body).pipe(
-    Effect.mapError(
-      () => new LoginFailed({ message: `${new URL(url).origin} is no access-layer` }),
-    ),
+  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(body).pipe(
+    Effect.mapError(() => new LoginFailed({ message: `${origin} is no access-layer` })),
   );
 });
 
@@ -124,17 +124,15 @@ export const registerAgent = Effect.fn("agent_key.register")(function* (input: {
     host_id: hostId,
     approval,
   } = yield* request(
-    `${input.baseUrl}/api/auth/agent/register`,
-    {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
+    HttpClientRequest.post(`${input.baseUrl}/api/auth/agent/register`).pipe(
+      HttpClientRequest.bearerToken(token),
+      HttpClientRequest.bodyJsonUnsafe({
         name: input.name,
         host_name: input.hostName,
         mode: "delegated",
         capabilities: input.capabilities,
       }),
-    },
+    ),
     Registration,
   );
   return {
@@ -157,8 +155,10 @@ export const agentStatus = Effect.fn("agent_key.status")(function* (input: {
     catch: failed,
   });
   const { status } = yield* request(
-    `${baseUrl}/api/auth/agent/status?agent_id=${encodeURIComponent(key.agentId)}`,
-    { headers: { authorization: `Bearer ${token}` } },
+    HttpClientRequest.get(`${baseUrl}/api/auth/agent/status`).pipe(
+      HttpClientRequest.bearerToken(token),
+      HttpClientRequest.setUrlParam("agent_id", key.agentId),
+    ),
     Status,
   );
   return status;

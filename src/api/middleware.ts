@@ -30,7 +30,7 @@ export class UserSession extends HttpApiMiddleware.Service<
 /** An agent, by token, OAuth access token or signed Agent Auth token. */
 export class AgentCredential extends HttpApiMiddleware.Service<
   AgentCredential,
-  { provides: CurrentAgent }
+  { provides: CurrentAgent; clientError: Unauthorized }
 >()("access-layer/AgentCredential", {
   requiredForClient: true,
   security: { bearer: HttpApiSecurity.bearer },

@@ -10,7 +10,9 @@ import {
   Layer,
   Option,
   Path,
+  Redacted,
   Schedule,
+  Schema,
 } from "effect";
 import { Headers, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -43,9 +45,29 @@ const fail = (cause: unknown) =>
     ? cause
     : new CliFailure({ message: cause instanceof Error ? cause.message : String(cause) });
 
+const variable = Schema.optionalKey(Schema.String);
+const OperatorEnvironment = Schema.Struct({
+  DATABASE_URL: variable,
+  ACCESS_LAYER_URL: variable,
+  ACCESS_LAYER_SECRET: variable,
+  ACCESS_LAYER_PREVIOUS_SECRETS: variable,
+  ACCESS_LAYER_SIGNUPS: variable,
+  ACCESS_LAYER_ALLOW_PRIVATE_NETWORK: variable,
+  ACCESS_LAYER_REDACT_ARGUMENTS: variable,
+  ACCESS_LAYER_EMAIL_FROM: variable,
+  RESEND_API_KEY: variable,
+  GITHUB_CLIENT_ID: variable,
+  GITHUB_CLIENT_SECRET: variable,
+  GOOGLE_CLIENT_ID: variable,
+  GOOGLE_CLIENT_SECRET: variable,
+});
+const operatorEnvironment = Config.schema(Schema.Redacted(OperatorEnvironment)).pipe(
+  Config.withDefault(Redacted.make(OperatorEnvironment.make({}))),
+);
+
 /** The options that every operator command shares, and the folder of a local database. */
 const loadOptions = Effect.fn("cli.load_options")(function* (port: number) {
-  const env = process.env;
+  const env = Redacted.value(yield* operatorEnvironment);
   const databaseUrl = env["DATABASE_URL"];
   const baseUrl = env["ACCESS_LAYER_URL"] || `http://localhost:${port}`;
   const read = (keys: Record<string, string>, storage: Storage) =>
@@ -203,7 +225,7 @@ export const generateKey = Effect.fn("cli.generate_key")(function* () {
 });
 
 export const rotateKey = Effect.fn("cli.rotate_key")(function* () {
-  const env = process.env;
+  const env = Redacted.value(yield* operatorEnvironment);
   const rotate = withServices(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
