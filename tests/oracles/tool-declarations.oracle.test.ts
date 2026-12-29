@@ -1955,6 +1955,18 @@ oracleProperty<Rules, boolean>({
             as: "anyOf",
           }),
       },
+      ...(["first", "last"] as const).map((place) => ({
+        name: `exactly one of the whole schema and an optional argument, ${place} of two parts, next to a loop that needs a text`,
+        enters: ["contains itself", "loop", "needed"],
+        build: (): Rules => {
+          const twoFit: Rule = { any: ["the whole schema", "an optional argument"], as: "oneOf" };
+          const loop: Rule = { loop: { all: ["a text", "an optional argument"] }, itself: "first" };
+          return {
+            ...single({ any: place === "first" ? [twoFit, loop] : [loop, twoFit], as: "anyOf" }),
+            shared: true,
+          };
+        },
+      })),
       {
         name: "an argument is needed 5,000 levels down",
         enters: ["deep", "needed"],

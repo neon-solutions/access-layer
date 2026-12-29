@@ -243,6 +243,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
       "stream",
     );
   },
+  work: { ratio: 2 },
   calibrations: [
     {
       name: "the end of the second value",

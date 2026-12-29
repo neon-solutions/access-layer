@@ -241,14 +241,15 @@ const print = (schema: unknown, outer: Place): Printed => {
 
 const isEmptyObject = (value: unknown) => isObject(value) && Object.keys(value).length === 0;
 
+type Schema = Readonly<Record<string, unknown>>;
+
 /** The schemas that say something about the same value as this one. */
-const partsOf = (schema: unknown, root: unknown): ReadonlyArray<unknown> => {
-  if (!isObject(schema)) return [];
+const partsOf = (schema: Schema, root: unknown): ReadonlyArray<Schema> => {
   const reference = schema["$ref"];
   return [
     ...(typeof reference === "string" ? [targetOf(reference, root)] : []),
     ...["allOf", "anyOf", "oneOf"].flatMap((key) => listOf(schema[key])),
-  ];
+  ].filter(isObject);
 };
 
 /**
@@ -258,10 +259,10 @@ const partsOf = (schema: unknown, root: unknown): ReadonlyArray<unknown> => {
  */
 const acceptsNothing = (root: unknown) => {
   const answers = new Map<unknown, boolean>();
-  // A schema that contains itself asks for nothing more the second time.
-  const fitsNothing = (part: unknown) => answers.get(part) ?? true;
-  const judge = (schema: unknown) => {
-    if (!isObject(schema)) return schema !== false;
+  /** Only a schema that contains this one has no answer yet. It asks for nothing more here. */
+  const fitsNothing = (part: unknown) =>
+    isObject(part) ? (answers.get(part) ?? true) : part !== false;
+  const judge = (schema: Schema) => {
     const { type } = schema;
     const reference = schema["$ref"];
     const [anyOf, oneOf] = [listOf(schema["anyOf"]), listOf(schema["oneOf"])];
@@ -277,42 +278,32 @@ const acceptsNothing = (root: unknown) => {
       (oneOf.length === 0 || oneOf.filter(fitsNothing).length === 1)
     );
   };
-  interface Node {
-    readonly schema: unknown;
-    /** The parts without an answer. */
-    readonly waitsFor: Set<unknown>;
-    readonly users: Array<Node>;
-  }
-  const nodes = new Map<unknown, Node>();
-  const nodeOf = (schema: unknown) => {
-    const known = nodes.get(schema);
-    if (known) return known;
-    const node: Node = { schema, waitsFor: new Set(), users: [] };
-    nodes.set(schema, node);
-    return node;
+  const entered = new Set<Schema>();
+  const enter = (schema: Schema) => {
+    entered.add(schema);
+    return { schema, parts: partsOf(schema, root).values() };
   };
-  nodeOf(root);
-  // These loops also visit what they add.
-  for (const node of nodes.values()) {
-    for (const part of partsOf(node.schema, root)) {
-      node.waitsFor.add(part);
-      nodeOf(part).users.push(node);
-    }
-  }
-  const answer = (ready: Set<Node>) => {
-    for (const { schema, users } of ready) {
-      answers.set(schema, judge(schema));
-      // Each user hears about it once.
-      for (const user of users.splice(0)) {
-        user.waitsFor.delete(schema);
-        if (user.waitsFor.size === 0) ready.add(user);
+  /** Goes on after the part that it found the last time. */
+  const nextOf = (parts: Iterable<Schema>) => {
+    for (const part of parts) if (!entered.has(part)) return part;
+    return undefined;
+  };
+  const path = [root].filter(isObject).map(enter);
+  const all = new Set(entered);
+  // This loop also visits what it adds.
+  for (const schema of all) for (const part of partsOf(schema, root)) all.add(part);
+  // Each step enters a schema or leaves one.
+  for (const _ of [...all, ...all]) {
+    for (const { schema, parts } of path.slice(-1)) {
+      const next = nextOf(parts);
+      if (next) {
+        path.push(enter(next));
+      } else {
+        path.pop();
+        answers.set(schema, judge(schema));
       }
     }
-  };
-  const fromTheLast = [...nodes.values()].toReversed();
-  answer(new Set(fromTheLast.filter(({ waitsFor }) => waitsFor.size === 0)));
-  // Others wait for themselves. The last one of them is where a schema comes up again.
-  for (const node of fromTheLast) answer(new Set([node]));
+  }
   return fitsNothing(root);
 };
 

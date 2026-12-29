@@ -45,19 +45,7 @@ export const SHORTEST_SECRET = 6;
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const byStart = Map.groupBy(
-    new Set(values.filter((value) => value.length >= SHORTEST_SECRET)),
-    (value) => value.slice(0, SHORTEST_SECRET),
-  );
-  /** An agent can read many secrets and send many small values, so most searches have to be short. */
-  const find = (text: string) => {
-    const possible = new Set<string>();
-    for (let at = 0; at <= text.length - SHORTEST_SECRET; at += 1) {
-      const start = text.slice(at, at + SHORTEST_SECRET);
-      for (const value of byStart.get(start) ?? []) possible.add(value);
-    }
-    return finderOf([...possible])(text);
-  };
+  const find = finderOf(values.filter((value) => value.length >= SHORTEST_SECRET));
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
       { text, startOf: (index) => index },

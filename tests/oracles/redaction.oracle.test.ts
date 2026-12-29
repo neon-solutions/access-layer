@@ -203,6 +203,7 @@ oracleProperty<Text, string>({
       pass
     );
   },
+  work: { ratio: 2 },
   calibrations: [
     {
       name: "the end of the second secret stays",
