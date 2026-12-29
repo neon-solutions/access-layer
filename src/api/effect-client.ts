@@ -91,9 +91,9 @@ const toJson = (args: Readonly<Record<string, unknown>>) =>
       }),
   });
 
-/** The HTTP client throws for names that a URL cannot contain. */
+/** The HTTP client throws for a name that a URL cannot contain, or asks for another address. */
 const checkNames = (...names: ReadonlyArray<string>) => {
-  const wrong = names.find((name) => name === "." || name === ".." || !name.isWellFormed());
+  const wrong = names.find((name) => ["", ".", ".."].includes(name) || !name.isWellFormed());
   return wrong === undefined
     ? Effect.void
     : Effect.fail(new InvalidRequest({ message: `${JSON.stringify(wrong)} is not a name` }));
