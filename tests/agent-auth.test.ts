@@ -122,6 +122,11 @@ describe("an agent with its own key", () => {
     ]) {
       expect([path, (await post(path, {})).status]).toEqual([path, 404]);
     }
+    // The API of access-layer decides about agents, so the server offers no Agent Auth to others.
+    for (const path of ["/.well-known/agent-configuration", "/api/auth/agent-configuration"]) {
+      const answer = await app.fetch(new Request(`${server.url}${path}`));
+      expect([path, answer.status]).toEqual([path, 404]);
+    }
   });
 
   it("can ask for limits when it registers, and the person sees which argument they are for", async () => {

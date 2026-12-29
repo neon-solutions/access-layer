@@ -79,12 +79,12 @@ npx access-layer export-ui public
 
 The host forwards these paths, and answers every other path with `index.html`:
 
-| Path             | For                                  |
-| ---------------- | ------------------------------------ |
-| `/api/*`         | REST API and sign-in                 |
-| `/mcp`           | MCP clients                          |
-| `/oauth/*`       | Sign-ins of downstream MCP servers   |
-| `/.well-known/*` | Discovery for MCP clients and agents |
+| Path             | For                                |
+| ---------------- | ---------------------------------- |
+| `/api/*`         | REST API and sign-in               |
+| `/mcp`           | MCP clients                        |
+| `/oauth/*`       | Sign-ins of downstream MCP servers |
+| `/.well-known/*` | Discovery for MCP clients          |
 
 Send the header `X-Frame-Options: DENY` with the pages. The rest of the content security policy is part of `index.html`.
 

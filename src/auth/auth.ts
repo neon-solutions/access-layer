@@ -51,6 +51,7 @@ export interface AuthDependencies {
  * because an ID is enough to join.
  */
 const disabledPaths = [
+  "/agent-configuration",
   "/agent/approve-capability",
   "/agent/ciba/authorize",
   "/agent/ciba/pending",
@@ -104,7 +105,6 @@ const setupNonce = crypto.randomUUID();
 export interface AccessLayerAuth {
   readonly handler: (request: Request) => Promise<Response>;
   readonly metadata: (request: Request) => Promise<Response>;
-  readonly agentConfiguration: () => Promise<unknown>;
   readonly signingKeys: () => Promise<JSONWebKeySet>;
   readonly session: (headers: Headers) => Promise<{
     readonly user: { readonly id: string; readonly name: string; readonly email: string };
@@ -316,7 +316,6 @@ export const createAuth = (dependencies: AuthDependencies): AccessLayerAuth => {
   return {
     handler: (request) => auth.handler(request),
     metadata: oauthProviderAuthServerMetadata(auth),
-    agentConfiguration: () => auth.api.getAgentConfiguration(),
     signingKeys: () => auth.api.getJwks(),
     session: (headers) => auth.api.getSession({ headers }),
     agentSession: (headers) => auth.api.getAgentSession({ headers }),

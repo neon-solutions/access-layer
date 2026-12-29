@@ -67,8 +67,6 @@ export class Auth extends Context.Service<
     readonly authorizationServerMetadata: (
       request: Request,
     ) => Effect.Effect<Response, Unavailable>;
-    /** Tells agents how to register themselves with their own key (Agent Auth). */
-    readonly agentConfiguration: Effect.Effect<unknown, Unavailable>;
     readonly viewer: (input: {
       readonly headers: Headers;
     }) => Effect.Effect<Viewer, Unauthorized | Unavailable>;
@@ -226,10 +224,6 @@ export class Auth extends Context.Service<
         authorizationServerMetadata: Effect.fn("auth.metadata")(
           (request: Request) => call(() => auth.metadata(request)),
           orUnavailable("Reading the OAuth settings"),
-        ),
-        agentConfiguration: call(() => auth.agentConfiguration()).pipe(
-          Effect.withSpan("auth.agent_configuration"),
-          orUnavailable("Reading the Agent Auth settings"),
         ),
         viewer: Effect.fn("auth.viewer")(function* ({ headers }) {
           const found = yield* call(() => auth.session(headers)).pipe(
