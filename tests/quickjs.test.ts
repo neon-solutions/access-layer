@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import type { CodeRun, ToolOutcome } from "../src/adapters/contracts.ts";
+import { runProgram } from "../src/adapters/quickjs-program.ts";
 import { quickJsRuntime } from "../src/adapters/quickjs.ts";
 
 const runtime = quickJsRuntime();
@@ -27,6 +28,37 @@ const add: CodeRun["callTool"] = async ({ arguments: args }) => {
   const { a, b } = Object(args);
   return { type: "result", json: JSON.stringify({ sum: Number(a) + Number(b) }) };
 };
+
+test("the QuickJS module can run another program after WebAssembly memory grows", async () => {
+  let sent = 0;
+  const program = (code: string) =>
+    runProgram({
+      code,
+      tools: [{ server: "math", name: "add" }],
+      callTool: ({ server, name, json }) => {
+        sent += 1;
+        return add({ server, name, arguments: JSON.parse(json) });
+      },
+      seed: { now: 1_800_000_000_000, random: 7 },
+      limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 },
+      onCompute: () => {},
+    });
+
+  // A call can grow memory when creating its promise. An awaited job can grow it again.
+  expect(await program("for (let a = 0; a < 12000; a++) tools.math.add({ a, b: 1 });")).toEqual({
+    result: { type: "completed", value: null, logs: [] },
+    intact: true,
+  });
+  expect(sent).toBe(12_000);
+  expect(await program('await null; return "x".repeat(24_000_000).length;')).toEqual({
+    result: { type: "completed", value: 24_000_000, logs: [] },
+    intact: true,
+  });
+  expect(await program("return await tools.math.add({ a: 1, b: 2 });")).toEqual({
+    result: { type: "completed", value: { sum: 3 }, logs: [] },
+    intact: true,
+  });
+});
 
 test("a program calls tools, in parallel too, and returns a value", async () => {
   const result = await run(
