@@ -2,7 +2,14 @@ import { Clock, Context, Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { InvalidRequest, NotFound, type Unavailable } from "../api/errors.ts";
-import type { AccessRequest, ApprovalMode, Constraints, Grant, NewGrant } from "../api/schema.ts";
+import {
+  MAX_CAPABILITY,
+  type AccessRequest,
+  type ApprovalMode,
+  type Constraints,
+  type Grant,
+  type NewGrant,
+} from "../api/schema.ts";
 import { covers, type GrantRule } from "../core/capability.ts";
 import { firstOr, isoDate, isoDateOrNull, lockAgent, newId, orUnavailable } from "../db/helpers.ts";
 import { type Actor, Audit } from "./audit.ts";
@@ -139,12 +146,18 @@ export class Grants extends Context.Service<
       capability,
     }) {
       const now = new Date(yield* Clock.currentTimeMillis);
-      // PostgreSQL cannot bind NUL in text. Leave those names to the in-memory matcher.
+      // Use the capability index for the exact name and every literal wildcard prefix.
+      // Leave long names and NUL (invalid in PostgreSQL text) to the in-memory matcher.
       const matching =
-        capability === undefined || capability.includes("\0")
+        capability === undefined || capability.includes("\0") || capability.length > MAX_CAPABILITY
           ? sql``
-          : sql`and (capability = ${capability}
-        or (right(capability, 2) = '.*' and starts_with(${capability}, left(capability, -1))))`;
+          : sql`and capability in ${sql.in([
+              capability,
+              ...Array.from(
+                capability.matchAll(/\./gu),
+                ({ index }) => capability.slice(0, index) + ".*",
+              ),
+            ])}`;
       const rows =
         yield* sql<RuleRow>`select id, capability, approval, constraints, "createdAt" from "agentCapabilityGrant"
         where "agentId" = ${agentId} and ${counts(now)} ${matching}`;
