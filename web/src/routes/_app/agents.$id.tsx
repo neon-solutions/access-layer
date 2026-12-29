@@ -241,38 +241,43 @@ const Agent = () => {
             <Empty>There are no tokens.</Empty>
           ) : (
             <Rows>
-              {agent.tokens.map((item) => (
-                <Row key={item.id}>
-                  <span className="min-w-0 flex-1 basis-56">
-                    <span className="font-medium">{item.name}</span>{" "}
-                    <span className="font-mono text-xs text-muted-foreground">{item.prefix}…</span>
-                    <span className="block text-muted-foreground">
-                      {item.expiresAt ? (
-                        <>
-                          Expires <Time value={item.expiresAt} />
-                        </>
-                      ) : (
-                        "Does not expire"
-                      )}
-                      {" · "}
-                      {item.lastUsedAt ? (
-                        <>
-                          Used <Time value={item.lastUsedAt} />
-                        </>
-                      ) : (
-                        "Never used"
-                      )}
+              {agent.tokens.map((item) => {
+                const [end] = [item.expiresAt, agent.expiresAt].filter((at) => at !== null).sort();
+                return (
+                  <Row key={item.id}>
+                    <span className="min-w-0 flex-1 basis-56">
+                      <span className="font-medium">{item.name}</span>{" "}
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {item.prefix}…
+                      </span>
+                      <span className="block text-muted-foreground">
+                        {end ? (
+                          <>
+                            Expires <Time value={end} />
+                          </>
+                        ) : (
+                          "Does not expire"
+                        )}
+                        {" · "}
+                        {item.lastUsedAt ? (
+                          <>
+                            Used <Time value={item.lastUsedAt} />
+                          </>
+                        ) : (
+                          "Never used"
+                        )}
+                      </span>
                     </span>
-                  </span>
-                  <ConfirmButton
-                    label="Revoke"
-                    title={`Revoke ${item.name}?`}
-                    description="Whatever uses this token loses access right away."
-                    pending={revokeToken.isPending}
-                    onConfirm={() => revokeToken.mutate(item.id)}
-                  />
-                </Row>
-              ))}
+                    <ConfirmButton
+                      label="Revoke"
+                      title={`Revoke ${item.name}?`}
+                      description="Whatever uses this token loses access right away."
+                      pending={revokeToken.isPending}
+                      onConfirm={() => revokeToken.mutate(item.id)}
+                    />
+                  </Row>
+                );
+              })}
             </Rows>
           )}
         </Section>

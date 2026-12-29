@@ -58,6 +58,8 @@ describe("a temporary agent", () => {
     expect((await app.owner("POST", `${path}/tokens`, { name: "again" })).status).toBe(404);
     const { body: agents } = await app.owner("GET", "/api/v1/agents");
     expect(agents.map((agent: { id: string }) => agent.id)).not.toContain(id);
+    const { body: overview } = await app.owner("GET", "/api/v1/overview");
+    expect(overview).toMatchObject({ agents: 0, agentHasConnected: false });
 
     expect((await app.maintain()).ran).toBe(true);
     expect(await database.query("select status from agent where id = $1", [id])).toEqual([
@@ -128,6 +130,15 @@ describe("a temporary agent", () => {
     expect(await waiting).toMatchObject({ status: 403, body: { message: "This agent expired" } });
     const { body: log } = await app.owner("GET", "/api/v1/audit?outcome=denied");
     expect(log).toMatchObject([{ action: "secret.access", detail: { expired: true } }]);
+  });
+
+  it("hears that it expired when nobody answers in its time", async () => {
+    const { id, call } = await temporaryAgent("Unanswered", { approval: "required" });
+    await endIn(id, 1);
+    expect(await call("GET", "/secrets/default/KEY?waitSeconds=2")).toMatchObject({
+      status: 403,
+      body: { message: "This agent expired" },
+    });
   });
 
   it("needs a time in the future, and an agent without one stays", async () => {

@@ -33,7 +33,12 @@ const Agents = () => {
     onDone: ({ id }) => navigate({ to: "/agents/$id", params: { id } }),
   });
   const add = (
-    <Button onClick={() => setAdding(true)}>
+    <Button
+      onClick={() => {
+        setMinutes(null);
+        setAdding(true);
+      }}
+    >
       <PlusIcon /> Add agent
     </Button>
   );

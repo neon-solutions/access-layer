@@ -44,7 +44,7 @@ claude mcp add --transport http access-layer https://access.example.com/mcp
 
 For agents without a browser, create a token on the page of the agent and send it as `Authorization: Bearer alt_…`.
 
-An agent for one task can have an end, from one hour to 30 days, which you choose when you create or accept it. It loses all of its access then.
+An agent for one task can have an end, which you choose when you create or accept it. It loses all of its access then. The web app offers one hour to 30 days, and the API takes any number of minutes up to a year in `expiresInMinutes`. For an MCP client, create the agent first and choose it when you sign in.
 
 | Tool             | What it does                                                                 |
 | ---------------- | ---------------------------------------------------------------------------- |

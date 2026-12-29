@@ -114,6 +114,8 @@ export class Team extends Context.Service<
         const now = yield* Clock.currentTimeMillis;
         const soon = new Date(now + EXPIRING_DAYS * 24 * 60 * 60_000);
         const own = userId === undefined ? sql`` : sql` and a."userId" = ${userId}`;
+        const usable = sql`a.status = 'active'
+          and (a."endsAt" is null or a."endsAt" > ${new Date(now)})`;
         const [row] = yield* sql<Record<string, unknown>>`select
           (select count(*) from al_secret where org_id = ${organizationId}) as secrets,
           (select count(*) from al_secret where org_id = ${organizationId}
@@ -122,9 +124,9 @@ export class Team extends Context.Service<
           (select count(*) from al_server where org_id = ${organizationId} and enabled
             and status in ('needs_auth', 'error')) as servers_attention,
           (select count(*) from agent a where a."organizationId" = ${organizationId}
-            and a.status = 'active'${own}) as agents,
+            and ${usable}${own}) as agents,
           (select count(*) from agent a where a."organizationId" = ${organizationId}
-            and a.status = 'active' and a."lastUsedAt" is not null${own}) as agents_used,
+            and ${usable} and a."lastUsedAt" is not null${own}) as agents_used,
           (select count(*) from member where "organizationId" = ${organizationId}) as members,
           (select count(*) from al_approval where org_id = ${organizationId}
             and status = 'pending' and expires_at > ${new Date(now)}) as approvals,

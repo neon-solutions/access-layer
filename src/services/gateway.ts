@@ -212,11 +212,11 @@ export class Gateway extends Context.Service<
       };
       const first = yield* approvals.check(call);
       if (first.approved) return grant;
-      const status = input.waitMs
-        ? yield* approvals.wait({ approvalId: first.approvalId, milliseconds: input.waitMs })
-        : "pending";
-      // The grant can be gone after the wait, and a used approval needs a new one.
-      if (status !== "pending") return yield* authorize({ ...input, waitMs: undefined });
+      if (input.waitMs) {
+        yield* approvals.wait({ approvalId: first.approvalId, milliseconds: input.waitMs });
+        // The agent and the grant can be gone after the wait, and a used approval needs a new one.
+        return yield* authorize({ ...input, waitMs: undefined });
+      }
       return yield* new ApprovalPending({
         message: `${capability} needs approval. Somebody can answer at ${settings.baseUrl}/approvals/${first.approvalId}`,
         approvalId: first.approvalId,
