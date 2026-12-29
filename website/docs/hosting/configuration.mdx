@@ -1,0 +1,49 @@
+---
+title: Configuration
+description: Configure access-layer storage, email, sign-in providers and proxy settings. Recover accounts and rotate the encryption key.
+---
+
+`access-layer serve` reads these variables at startup. When embedding the server, supply the origin and storage explicitly and pass [`optionsFromEnv`](/sdk/embed) the other settings.
+
+## Server and storage
+
+| Variable                             | Behavior                                                    |
+| ------------------------------------ | ----------------------------------------------------------- |
+| `ACCESS_LAYER_URL`                   | Public origin, normally `http://localhost:3000` locally     |
+| `HOST` and `PORT`                    | Listen on `127.0.0.1` and `3000` by default                 |
+| `DATABASE_URL`                       | Use Postgres instead of embedded PGlite                     |
+| `ACCESS_LAYER_DATA_DIR`              | Local database and key directory, default `~/.access-layer` |
+| `ACCESS_LAYER_SECRET`                | Encryption and session key, at least 32 characters          |
+| `ACCESS_LAYER_PREVIOUS_SECRETS`      | Comma-separated earlier keys during rotation                |
+| `ACCESS_LAYER_TRUST_PROXY`           | Read client addresses from a trusted proxy, default `false` |
+| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK` | Allow HTTP and private MCP destinations, default `false`    |
+| `ACCESS_LAYER_REDACT_ARGUMENTS`      | Omit tool arguments from the audit log when `true`          |
+
+## Sign-in and email
+
+`ACCESS_LAYER_SIGNUPS` defaults to `invited`. Setting it to `open` lets anyone who can reach the server register and create an organization.
+
+Configure both variables in each provider pair you enable. Social sign-in follows the same invitation rules as passwords.
+
+| Provider | Variables                                      | Callback path                         |
+| -------- | ---------------------------------------------- | ------------------------------------- |
+| GitHub   | `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`  | `/api/auth/callback/github`           |
+| Google   | `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`  | `/api/auth/callback/google`           |
+| Resend   | `RESEND_API_KEY` and `ACCESS_LAYER_EMAIL_FROM` | Sends invitations and password resets |
+
+Without email, share the invitation link from **Team** privately. An operator can generate a password reset link with `npx access-layer reset-password ada@example.com`.
+
+## Rotate the encryption key
+
+Finish any paused programs first. Rotation deletes stored executions, so those programs can no longer resume.
+
+For local PGlite, stop the process first. Only one process can open the data directory at a time. With a locally generated key, run `npx access-layer rotate-key`, then restart the server.
+
+With an explicit key, schedule a sign-in interruption.
+
+1. Generate a new key with `npx access-layer generate-key`.
+2. Set `ACCESS_LAYER_SECRET` to the new value and `ACCESS_LAYER_PREVIOUS_SECRETS` to the previous value. Restart or deploy.
+3. Immediately run `npx access-layer rotate-key` with the same environment.
+4. Remove `ACCESS_LAYER_PREVIOUS_SECRETS` and restart or deploy again.
+
+People must sign in again. Agent tokens and connected MCP servers keep working.

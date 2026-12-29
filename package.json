@@ -1,6 +1,6 @@
 {
   "name": "access-layer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted secret vault and MCP gateway that gives each agent scoped, temporary, audited access",
   "license": "MIT",
   "type": "module",
@@ -27,6 +27,10 @@
     "./client": {
       "types": "./dist/api/client.d.ts",
       "import": "./dist/api/client.js"
+    },
+    "./client/effect": {
+      "types": "./dist/api/effect-client.d.ts",
+      "import": "./dist/api/effect-client.js"
     },
     "./storage/pglite": {
       "types": "./dist/adapters/pglite.d.ts",
@@ -72,7 +76,7 @@
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
     "@simplewebauthn/server": "14.2.1",
     "better-auth": "1.7.32",
-    "effect": "4.2.2",
+    "effect": "^4.2.2",
     "jose": "6.3.1",
     "kysely": "0.29.10",
     "quickjs-emscripten-core": "0.32.0",

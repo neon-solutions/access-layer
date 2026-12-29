@@ -1,0 +1,39 @@
+---
+title: Use secrets
+description: Organize secrets by project in access-layer, use them in MCP headers or a child process and rotate credentials without editing clients.
+sidebar:
+  order: 4
+---
+
+Open **Secrets** and choose a project. Each secret has a name, a value, a note, tags and an optional expiry. Agents with access can see the metadata. Keep credentials out of notes and tags.
+
+## Use a secret in a server
+
+The same name can exist in multiple projects. References in an MCP server's URL or headers select the value by project and name.
+
+| Stored path       | Reference                    |
+| ----------------- | ---------------------------- |
+| `default/API_KEY` | `${secrets.API_KEY}`         |
+| `billing/API_KEY` | `${secrets.billing.API_KEY}` |
+
+A [tool grant](/grants) lets an agent use a configured server. The server receives the referenced values, so only connect trusted servers. Replace a value in the vault to update subsequent requests.
+
+## Use a secret in a process
+
+With a read grant for `billing/API_KEY`, pass it to a process under a different variable name.
+
+```bash
+npx access-layer run --secret billing/API_KEY=BILLING_KEY -- node -e 'if (!process.env.BILLING_KEY) process.exit(1)'
+```
+
+The CLI masks matching values in output. It can't stop a program from sending a value elsewhere or printing it in pieces. See the [CLI reference](/reference/cli) for masking limits.
+
+## Rotate a credential
+
+Create the replacement at the provider, then update the vault with a write grant. This command prompts for the value.
+
+```bash
+npx access-layer secrets set billing/API_KEY --expires 90d --note "Used by invoice sync"
+```
+
+Verify that the service can use the new credential, then revoke the previous one at the provider. Expiry in the vault stops future reads. A copy already given to a process remains usable until the provider invalidates it.

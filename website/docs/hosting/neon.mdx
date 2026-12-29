@@ -1,0 +1,30 @@
+---
+title: Deploy on Neon
+description: Deploy access-layer with Postgres, a Function and a maintenance schedule on one Neon branch, then test updates on a separate branch.
+---
+
+Use Node.js 24 for the deployment scripts. Start with a Neon project and the [example directory](https://github.com/neon-solutions/access-layer/tree/main/examples/neon).
+
+```bash
+npx degit neon-solutions/access-layer/examples/neon access-layer-on-neon
+cd access-layer-on-neon
+npm install
+npx neon link
+npm run deploy
+```
+
+Select the project when linking. The deployment creates the tables, deploys the server and schedules maintenance. The last line gives you the setup link. Open it privately and create the owner account.
+
+## Keep the key
+
+The first deployment creates `ACCESS_LAYER_SECRET` in `.env.prod`. Back it up outside the repository. Deploy with the same key for subsequent updates. Without the key, you cannot decrypt the stored values.
+
+## Check a deployment
+
+Request `/healthz` at the deployed origin, then open **MCP servers** to verify the connection checks. Add `/mcp` to the deployed origin to [connect a client](/gateway).
+
+## Test an update on a branch
+
+Create a Neon branch and select it with `npx neon checkout <branch>`. Deploy with the same `.env.prod` to read the copied data. Each deployment runs its own maintenance schedule.
+
+A copied OAuth session can rotate a refresh token that the original branch still needs. Disconnect affected servers on the copy or use a separate test account before running both deployments.

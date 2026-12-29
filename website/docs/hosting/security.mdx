@@ -1,0 +1,32 @@
+---
+title: Security
+description: Check which credentials agents receive, how access-layer encrypts stored values and when a passkey protects an administrator's decisions.
+---
+
+Report a vulnerability through a [private GitHub advisory](https://github.com/neon-solutions/access-layer/security/advisories/new).
+
+## Separate access to tools and values
+
+Prefer a [tool grant](/grants) when the agent only needs to act through a service. A secret read gives the client the raw value through HTTP. A program launched by the CLI receives the value in its environment.
+
+The gateway masks matching secret values of at least six characters in downstream answers and errors. A server could return the value encoded another way. Only connect servers you trust with the credentials in their URLs and headers. Before authorizing OAuth, verify the sign-in domain belongs to the expected provider.
+
+## Keep keys separate
+
+The default store encrypts secret values, downstream OAuth tokens and pending approval arguments using AES-256-GCM. Keep `ACCESS_LAYER_SECRET` separate from the database. Secret names, notes and tags remain readable. See [Configuration](/hosting/configuration) for key rotation.
+
+The CLI signs requests with a local key. Browser-based MCP clients use OAuth. Programs and CI can use a bearer token. All three resolve to an agent whose current grants apply on each call.
+
+## Confirm approvals on a device
+
+Add a passkey under **Your account**, especially for administrators. The first enrollment requires a sign-in within the last ten minutes. Each confirmation covers one decision and expires after five minutes.
+
+Passkeys protect grants, approvals, token creation, secret reveals and other sensitive operations. A browser session alone is enough for a person who has no passkey. The device prompt identifies the site, so check the action carefully. Use [`confirmDecision`](/sdk/adapters) for an independent display of the decision.
+
+Passkeys are tied to the configured host name. An operator can run `npx access-layer remove-passkeys ada@example.com` to recover a locked-out account after verifying ownership.
+
+## Network and runtime limits
+
+Private destinations and plain HTTP are blocked for downstream servers by default. Set `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK=true` only if you trust the people adding servers with access to your network.
+
+The default sandbox limits computation, memory and output. See the [security reference](https://github.com/neon-solutions/access-layer/blob/main/docs/security.md) for the full limits and [audit logging](/hosting/audit) for the data retained about calls.

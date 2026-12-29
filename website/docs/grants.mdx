@@ -1,0 +1,45 @@
+---
+title: Grants and limits
+description: Grant an agent specific tools or secrets, restrict arguments, set a time limit and check which grant applies when permissions overlap.
+sidebar:
+  order: 5
+---
+
+A new agent starts with no grants. Open **Agents**, select an agent and click **Grant access**. Choose the tool or secret, a duration and whether each use needs [approval](/approvals).
+
+| Capability                     | Access                                  |
+| ------------------------------ | --------------------------------------- |
+| `tools.github.issue_read`      | One tool on the GitHub server           |
+| `tools.github.*`               | Every tool on that server               |
+| `secrets.read.billing.API_KEY` | Read one value                          |
+| `secrets.write.billing.*`      | Create or change secrets in one project |
+
+## Limit arguments
+
+Select a single tool and supply JSON limits. This example restricts `issue_write` to updates in two repositories.
+
+```json
+{
+  "owner": "acme",
+  "repo": { "in": ["api", "web"] },
+  "method": "update"
+}
+```
+
+Each listed argument must be present and satisfy every rule on it. Other arguments are unrestricted. To restrict the issue number as well, add a rule for `issue_number`. See the [grant request format](/reference/grants) for all operators.
+
+## Resolve overlapping grants
+
+The most specific matching capability wins. Suppose `tools.github.*` allows automatic calls and `tools.github.issue_write` requires approval in `acme/api`.
+
+- `issue_read` uses the wildcard.
+- `issue_write` in `acme/api` waits for approval.
+- `issue_write` in another repository fails the narrower grant's argument check. The wildcard cannot authorize that call.
+
+Among equally specific grants, the newest one whose limits match decides. A permanent grant replaces earlier grants for the same capability. A temporary grant applies alongside them until it expires. Check for other grants when you revoke one.
+
+## End access
+
+A grant can expire while the agent keeps its other access. For a short task, also set an end time when you create or accept the agent. At that time, access-layer refuses its credentials and further tool calls. Create a new agent if the work needs more time.
+
+Agents can ask for a capability with a reason and duration. The duration starts when an administrator approves the request. Changing the request replaces the earlier one.

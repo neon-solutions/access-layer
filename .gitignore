@@ -12,3 +12,6 @@ coverage/
 .nitro/
 *.tsbuildinfo
 .oracle-gaps-*/
+
+website/.blume/
+website/.vercel/

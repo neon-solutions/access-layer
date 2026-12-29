@@ -1,0 +1,39 @@
+---
+title: Introduction
+description: Choose how to connect agents to access-layer, compare MCP tools with direct secret reads and set up roles for your team.
+sidebar:
+  order: 1
+---
+
+An agent that files issues in a repository needs a way to call GitHub. Give it a GitHub token and it can make any request the token allows. With access-layer, you can give it one tool in one repository for an hour.
+
+You run a single server for your team. It hosts a web app for people, an MCP endpoint and a REST API. Each agent has an identity, a set of grants and a history in the audit log.
+
+## Choose how the agent connects
+
+| Job                                         | Interface                                | What the agent receives                          |
+| ------------------------------------------- | ---------------------------------------- | ------------------------------------------------ |
+| Call a service on behalf of the team        | [MCP gateway](/gateway)                  | The result of an allowed tool call               |
+| Start a process that needs a credential     | [CLI](/reference/cli)                    | The value in the child process environment       |
+| Read a secret or call a tool from a program | [TypeScript](/sdk) or [HTTP](/reference) | A value or a tool result, depending on the grant |
+
+A program with permission to read a secret can keep it. If the agent only needs to perform an operation, grant the tool and let the gateway supply its credentials.
+
+## Set up the team
+
+The first person to finish setup owns the organization. Members connect their own agents and request access. Administrators manage secrets, MCP servers, grants, approvals and membership. Owners can also appoint other owners.
+
+<CardGroup cols={2}>
+  <Card title="Try it locally" href="/quickstart" icon="terminal">
+    Pass a secret to a process, revoke the grant and verify the audit log.
+  </Card>
+  <Card title="Connect GitHub" href="/gateway" icon="code">
+    Call one tool through the gateway with a repository limit.
+  </Card>
+  <Card title="Review a call" href="/approvals" icon="layers">
+    Inspect the arguments and resume a waiting program.
+  </Card>
+  <Card title="Host a server" href="/hosting" icon="rocket">
+    Choose a Node.js process, a container or a Neon Function.
+  </Card>
+</CardGroup>
