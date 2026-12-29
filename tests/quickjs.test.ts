@@ -175,10 +175,15 @@ test("code in a thrown value ends too", async () => {
 test("calls wait when a program starts too many at once", async () => {
   let open = 0;
   let most = 0;
+  const full = Promise.withResolvers<void>();
+  // With a lower limit, 50 calls never come together.
+  setTimeout(full.resolve, 2_000).unref();
   const slow: CodeRun["callTool"] = async (call) => {
     open += 1;
     most = Math.max(most, open);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // The pause gives a call above the limit time to arrive.
+    if (open === 50) setTimeout(full.resolve, 50);
+    await full.promise;
     open -= 1;
     return add(call);
   };
