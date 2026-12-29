@@ -19,7 +19,8 @@ The laws:
 - "answers": The program waits until a person answered each call that needs approval, names those
   calls, and gets the refusals as errors. The same section.
 - "interrupted": A call that was on its way when the server stopped is not repeated, and the program
-  hears about it. The same section.
+  hears about it. Each call has its own audit entry, even when two notes have identical arguments.
+  docs/security.md, "Code mode" and "Audit log".
 - "resumed by": Only the agent that started a program resumes it, for 24 hours. The same section.
 - "time": A program has five minutes, and the agent hears when the runtime fails. The same section.
 - "places": An agent, an organization and a server run only so many programs at the same time.
@@ -87,9 +88,12 @@ interface Stopped {
   readonly slow: number;
   /** How many of the quick answers it could not save. */
   readonly unsaved: number;
-  /** What comes after them, one after the other. Each call sends what the program has seen. */
-  readonly later: ReadonlyArray<Tool>;
+  /** A pair sends the same snapshot of the replies twice after the restart. */
+  readonly later: ReadonlyArray<Tool | "pair">;
 }
+
+const continuation = ({ later }: Stopped) =>
+  later.flatMap((step) => (step === "pair" ? ["note", "note"] : [step]));
 
 const LOST =
   "An earlier run stopped during this call to notebook.note, so nobody knows if it took effect. It was not repeated.";
@@ -112,11 +116,16 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       throws: fc.boolean(),
       slow: fc.integer({ min: 1, max: 2 }),
       unsaved: fc.nat({ max: 2 }),
-      later: fc.array(tool, { maxLength: 4 }),
+      later: fc.array(fc.oneof(tool, fc.constant("pair" as const)), { maxLength: 4 }),
     }),
     runs: 8,
     fixedSeeds: [1],
     fixed: [
+      {
+        name: "a failed continuation sends identical notes with separate audit entries",
+        history: { throws: true, quick: 1, slow: 1, unsaved: 0, later: ["pair"] },
+        enters: ["repeated notes", "stored failure"],
+      },
       {
         name: "a resumed program logs both replies before throwing",
         history: { throws: true, quick: 1, slow: 1, unsaved: 0, later: [] },
@@ -134,6 +143,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       },
     ],
     states: [
+      "repeated notes",
       "stored failure",
       "finished calls before",
       "several lost",
@@ -142,6 +152,11 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       "no saved answer",
     ],
     constructed: [
+      {
+        name: "two identical notes precede a publish that needs approval",
+        enters: ["repeated notes", "starts a third time"],
+        build: () => ({ throws: false, quick: 1, slow: 1, unsaved: 0, later: ["pair", "publish"] }),
+      },
       {
         name: "a failed program keeps its error and logs when resumed again",
         enters: ["stored failure"],
@@ -185,6 +200,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     const { quick, slow, unsaved, later } = stopped;
     const saved = quick + slow - lostOf(stopped);
     return [
+      ...(later.includes("pair") ? ["repeated notes"] : []),
       ...(stopped.throws ? ["stored failure"] : []),
       ...(saved > 0 ? ["finished calls before"] : ["no saved answer"]),
       ...(lostOf(stopped) > 1 ? ["several lost"] : []),
@@ -193,7 +209,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     ];
   },
   model: (stopped) => ({
-    calls: stopped.quick + stopped.slow + stopped.later.length,
+    calls: stopped.quick + stopped.slow + continuation(stopped).length,
     lost: lostOf(stopped),
     waits: stopped.later.filter((each) => each === "publish").length,
   }),
@@ -206,6 +222,7 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         organizationId,
         userId,
         notebook,
+        Audit,
         Approvals,
         Executions,
         quickJs,
@@ -233,7 +250,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           seen.push(await tools.notebook[tool](args).catch((error) => error.message));
         };
         await Promise.all(${JSON.stringify(together)}.map((ms, index) => call("note", "first " + index, ms)));
-        for (const tool of ${JSON.stringify(later)}) await call(tool, JSON.stringify(seen), 0);
+        for (const step of ${JSON.stringify(later)}) {
+          const text = JSON.stringify(seen);
+          if (step === "pair") {
+            await call("note", text, 0);
+            await call("note", text, 0);
+          } else await call(step, text, 0);
+        }
         ${throws ? 'console.log(JSON.stringify(seen)); throw new Error("Stopped");' : "return seen;"}`;
       const answered = (after: string) =>
         query(
@@ -363,6 +386,30 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           observe("lost", answers.filter((answer) => answer === LOST).length);
           observe("different answers", new Set(answers.filter((answer) => answer !== LOST)).size);
           observe("arrivals", arrivals().length);
+          const audit = yield* Audit;
+          const entries = yield* audit.list({
+            organizationId,
+            actorId: agent.agentId,
+            action: "tool.call",
+            limit: arrivals().length + 1,
+          });
+          // Reconstruct each call from the arguments received by the notebook.
+          const bases = arrivals().map(({ tool: name, ms, run: agentId, text }) => {
+            const args = JSON.stringify({ ms, run: agentId, text });
+            const digest = createHash("sha256").update(args).digest("base64url").slice(0, 16);
+            return `${executionId}/notebook.${name}:${digest}`;
+          });
+          const refs = bases.map((base, index) => {
+            const previous = bases.slice(0, index).filter((other) => other === base);
+            return `${base}:${previous.length}`;
+          });
+          const logged = entries.map(({ detail }) =>
+            Predicate.isReadonlyObject(detail) && typeof detail["call"] === "string"
+              ? detail["call"]
+              : "",
+          );
+          observe("audit", JSON.stringify(logged.toSorted()) === JSON.stringify(refs.toSorted()));
+          observe("repeated", bases.length - new Set(bases).size);
           observe(
             "first calls",
             arrivals()
@@ -398,7 +445,8 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
           ),
       );
     }),
-  check: ({ quick, slow, later, throws }, observations, { calls, lost, waits }) => {
+  check: (stopped, observations, { calls, lost, waits }) => {
+    const { quick, slow, later, throws } = stopped;
     const seen = byCheckpoint(observations);
     return (
       differs("error", "interrupted", seen.get("error"), undefined) ??
@@ -428,7 +476,14 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
         seen.get("first calls"),
         Array.from({ length: quick + slow }, (_, index) => `note first ${index}`),
       ) ??
-      differs("continuation", "interrupted", seen.get("continuation"), later) ??
+      differs("continuation", "interrupted", seen.get("continuation"), continuation(stopped)) ??
+      differs("audit", "interrupted", seen.get("audit"), true) ??
+      differs(
+        "repeated",
+        "interrupted",
+        seen.get("repeated"),
+        later.filter((step) => step === "pair").length,
+      ) ??
       differs("answers", "interrupted", seen.get("answers"), calls) ??
       differs("lost", "interrupted", seen.get("lost"), lost) ??
       differs("different answers", "interrupted", seen.get("different answers"), calls - lost) ??
@@ -437,6 +492,13 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
     );
   },
   calibrations: [
+    {
+      name: "the audit log identifies both notes as the same call",
+      law: "interrupted",
+      history: { constructed: "two identical notes precede a publish that needs approval" },
+      corrupt: (trace) =>
+        trace.map((entry) => (entry.checkpoint === "audit" ? { ...entry, value: false } : entry)),
+    },
     {
       name: "the call goes out again",
       law: "interrupted",
