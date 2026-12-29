@@ -143,6 +143,7 @@ describe("the client for Effect programs", () => {
           dots: yield* tagOf(agent.readSecret("..")),
           dotsInWrite: yield* tagOf(agent.writeSecret("../KEY", { note: "No" })),
           dotsInTool: yield* tagOf(agent.callTool("tracker", "..")),
+          unicode: yield* tagOf(agent.readSecret("\uD83D")),
           stranger: yield* tagOf(stranger.access()),
           nobody: yield* tagOf(nobody.access()),
         };
@@ -157,6 +158,7 @@ describe("the client for Effect programs", () => {
       dots: "InvalidRequest",
       dotsInWrite: "InvalidRequest",
       dotsInTool: "InvalidRequest",
+      unicode: "InvalidRequest",
       stranger: "Unauthorized",
       nobody: "HttpClientError",
     });

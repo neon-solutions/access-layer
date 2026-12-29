@@ -91,15 +91,17 @@ const toJson = (args: Readonly<Record<string, unknown>>) =>
       }),
   });
 
-/** The HTTP client throws for these, because a URL cannot contain them. */
-const refuseDots = (...names: ReadonlyArray<string>) =>
-  names.some((name) => name === "." || name === "..")
-    ? Effect.fail(new InvalidRequest({ message: "A name cannot be . or .." }))
-    : Effect.void;
+/** The HTTP client throws for names that a URL cannot contain. */
+const checkNames = (...names: ReadonlyArray<string>) => {
+  const wrong = names.find((name) => name === "." || name === ".." || !name.isWellFormed());
+  return wrong === undefined
+    ? Effect.void
+    : Effect.fail(new InvalidRequest({ message: `${JSON.stringify(wrong)} is not a name` }));
+};
 
 const checkPath = (path: string) => {
   const { name, project } = parseSecretPath(path);
-  return refuseDots(project, name);
+  return checkNames(project, name);
 };
 
 const makeClient = Effect.fn("agent_client.make")(function* (options: AgentClientOptions) {
@@ -118,7 +120,7 @@ const makeClient = Effect.fn("agent_client.make")(function* (options: AgentClien
       );
     }),
     callTool: Effect.fn("agent_client.call_tool")(function* (server, tool, args = {}) {
-      yield* refuseDots(server, tool);
+      yield* checkNames(server, tool);
       return yield* calls.callTool(server, tool, yield* toJson(args));
     }),
     requestAccess: Effect.fn("agent_client.request_access")((input) => calls.requestAccess(input)),
