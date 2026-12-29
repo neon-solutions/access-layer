@@ -848,10 +848,7 @@ oracleProperty<Waiting, { readonly status: string; readonly after: number }>({
           // The call reads the database in real time. The clock may go on when it sleeps again.
           const untilItSleeps = Effect.gen(function* () {
             const sleeps = TestClock.testClockWith((clock) =>
-              Effect.sync(() => {
-                const { timestamp, sleeps: entries } = clock.stateUnsafe();
-                return entries.some(([end]) => end <= timestamp + 1000);
-              }),
+              Effect.sync(() => clock.stateUnsafe().sleeps.length > 0),
             );
             while (fiber.pollUnsafe() === undefined && !(yield* sleeps)) {
               yield* TestClock.withLive(Effect.sleep("1 millis"));

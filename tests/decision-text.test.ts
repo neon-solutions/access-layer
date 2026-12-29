@@ -17,7 +17,7 @@ describe("the text that a person reads before a decision", () => {
       "dry_run\u200b": true,
       "r\u0435po": "acme/web",
       title: 'Größe ändern 😀: "日本語"',
-      nested: [{ body: "one\u202etwo\n\\", "k\u00fc": 1 }],
+      nested: [{ body: "one\u202etwo\u034f\n\\", "k\u00fc": 1 }],
     };
     const text = argumentsText(args);
     expect(text).toBe(String.raw`{
@@ -26,7 +26,7 @@ describe("the text that a person reads before a decision", () => {
   "title": "Größe ändern 😀: \"日本語\"",
   "nested": [
     {
-      "body": "one\u202etwo\n\\",
+      "body": "one\u202etwo\u034f\n\\",
       "k\u00fc": 1
     }
   ]
