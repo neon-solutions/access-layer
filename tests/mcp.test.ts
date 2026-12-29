@@ -188,24 +188,16 @@ describe("credentials", () => {
 
     // The same in an error of the protocol, which does not come from a tool.
     const refusing = await listen(async (request) => {
-      const body = await request.text();
+      const body = await request.clone().text();
       const { id, method } = body === "" ? {} : JSON.parse(body);
-      if (method === "tools/call") {
-        const error = { code: -32_000, message: `No call for ${login}` };
-        return Response.json({ jsonrpc: "2.0", id, error });
-      }
-      const headers = new Headers(request.headers);
-      headers.delete("host");
-      return fetch(tracker.url, {
-        method: request.method,
-        headers,
-        ...(body === "" ? {} : { body }),
-      });
+      if (method !== "tools/call") return tracker.handle(request);
+      const error = { code: -32_000, message: `No call for ${login}` };
+      return Response.json({ jsonrpc: "2.0", id, error });
     });
     const server = await app.owner("POST", "/api/v1/servers", {
       slug: "refusing",
       name: "Refusing",
-      url: refusing.url,
+      url: `${refusing.url}/mcp`,
       auth: "headers",
       headers: { "x-api-key": "${secrets.TRACKER_KEY}" },
     });

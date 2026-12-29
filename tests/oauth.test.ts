@@ -205,9 +205,7 @@ describe("a downstream server with OAuth", () => {
         });
       }
       if (!request.headers.has("authorization")) return new Response(null, { status: 401 });
-      const headers = new Headers(request.headers);
-      headers.delete("host");
-      return fetch(tracker.url, { method: request.method, headers, body: await request.text() });
+      return tracker.handle(request);
     });
     await outer.owner("POST", "/api/v1/secrets", { name: "CLIENT", value: "client-demo" });
     // The agent may know this login, and the secret of the client is a part of it.

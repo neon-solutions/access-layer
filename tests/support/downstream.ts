@@ -123,13 +123,16 @@ export const startTracker = async (
     }).pipe(Layer.provide(HttpServer.layerServices)),
     { disableLogger: true },
   );
-  const server = await listen(async (request) => {
+  /** Also for a test that puts something of its own in front. */
+  const handle = async (request: Request) => {
     const key = request.headers.get("x-api-key") ?? "";
     state.seenKeys.add(key);
     return key === state.apiKey ? web.handler(request) : new Response("wrong key", { status: 401 });
-  }, port);
+  };
+  const server = await listen(handle, port);
   return {
     state,
+    handle,
     url: `${server.url}/mcp`,
     close: async () => {
       await server.close();
