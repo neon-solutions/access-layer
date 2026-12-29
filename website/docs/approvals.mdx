@@ -1,0 +1,28 @@
+---
+title: Review a call
+description: Review the exact arguments of an agent's tool call, approve it once or deny it with a reason, then resume the waiting MCP program.
+sidebar:
+  order: 6
+---
+
+An **access request** asks for a grant. A **call approval** asks to use a grant whose approval setting is **For each call**. Both appear under **Approvals**.
+
+## Review the arguments
+
+Open the link the agent provides or find the call under **Approvals**. Check the agent, tool and exact arguments. Some characters appear as Unicode escapes to make invisible or similar-looking text easier to spot.
+
+- **Approve once** lets one matching call proceed. Two identical calls need two approvals.
+- **Approve for a while** allows repeat calls for the selected duration. Check the scope before extending access.
+- **Deny** returns your reason to the agent. The refusal applies to the same call for an hour.
+
+An open call request expires after an hour. Approving one call doesn't override a revoked grant or extend the lifetime of the agent.
+
+## Continue a waiting program
+
+MCP `execute` waits up to 20 seconds for a decision. If the call is still pending, the answer includes `awaiting_approval`, an execution ID and a link for the reviewer. After the decision, the same agent calls [`resume`](/reference/mcp) with that ID.
+
+The runtime replays the program with stored results for completed calls. If the server stopped during a call and its outcome is unknown, the runtime reports an error. Check the downstream service before starting the operation again.
+
+## Protect decisions
+
+If an agent can control your signed-in browser, it could accept its own request. Add a passkey under **Your account** to require a device confirmation. Read [Security](/hosting/security) before granting an agent browser access.

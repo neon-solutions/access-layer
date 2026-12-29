@@ -1,0 +1,117 @@
+---
+import CodeBlock from "blume/components/content/CodeBlock.astro";
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+import { GrantBuilder, StartCommand } from "../islands/GrantBuilder.tsx";
+
+const { config } = data;
+const title = "access-layer - Secret vault and MCP gateway for agents";
+const features = [
+  ["Vault", "/vault", "Store a key once. Reference it in an MCP server header, or pass it to a program as an environment variable."],
+  ["MCP gateway", "/gateway", "Connect your client to one endpoint. The gateway adds credentials, refreshes OAuth sessions and checks each server."],
+  ["Code mode", "/reference/mcp", "Search for tools by name or task, then combine calls in JavaScript and return only the results your agent needs."],
+  ["Temporary access", "/grants", "Grant one tool for an hour. Limit its arguments to a specific repository and let access expire when the task ends."],
+  ["Approvals", "/approvals", "Inspect the arguments before a call runs. Approve it once, allow repeats for a while or deny it with a reason."],
+  ["Audit log", "/hosting/audit", "Trace a secret read or a tool call to the agent that made it. Verify the log and send a copy to your own system."],
+];
+
+const example = `import { createAgentClient } from "access-layer/client";
+
+const token = process.env.ACCESS_LAYER_TOKEN;
+if (!token) throw new Error("Set ACCESS_LAYER_TOKEN");
+
+const agent = createAgentClient({
+  baseUrl: "http://localhost:3000",
+  token,
+  waitSeconds: 60,
+});
+
+const issue = await agent.callTool("github", "issue_read", {
+  method: "get",
+  owner: "acme",
+  repo: "api",
+  issue_number: 7,
+});`;
+
+const button = "inline-flex h-11 items-center rounded-blume bg-accent px-5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90";
+const link = "font-medium text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground";
+const heading = "text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl";
+const body = "mt-5 max-w-xl text-lg leading-relaxed text-pretty text-muted-foreground";
+---
+<PageLayout
+  site={{ title: config.title, description: config.description }}
+  logo={config.logo}
+  navigation={data.navigation}
+  favicon={config.favicon}
+  appleIcon={config.appleIcon}
+  fontCssVars={data.fontCssVars}
+  themeMode={config.theme.mode}
+  searchEnabled={config.search.enabled}
+  siteUrl={config.site}
+  ogEnabled={config.og.enabled}
+  structuredDataEnabled={config.structuredData}
+  page={{ title, description: config.description, route: "/" }}
+>
+  <div data-landing class="mx-auto max-w-6xl px-6 text-foreground">
+    <section class="grid grid-cols-1 items-center gap-12 pt-14 pb-16 sm:pt-20 lg:grid-cols-2 lg:gap-16 lg:py-24">
+      <div>
+        <h1 class="text-[2.625rem] leading-[1.04] font-semibold tracking-[-0.045em] text-balance sm:text-6xl lg:text-[4.25rem]">
+          Let your agent use GitHub without handing it your token.
+        </h1>
+        <p class={body}>
+          access-layer is a self-hosted secret vault and MCP gateway. Choose which tools each agent can call, where it can use them and when its access ends.
+        </p>
+        <div class="mt-8 flex flex-wrap items-center gap-3">
+          <a href="/quickstart" class={button}>Read the quickstart</a>
+          <StartCommand client:load />
+        </div>
+      </div>
+      <GrantBuilder client:load />
+    </section>
+
+    <section class="py-16 lg:py-24">
+      <h2 class={heading}>What can an agent do with a grant?</h2>
+      <p class={body}>
+        A release bot can read issues all day and ask before closing one. The gateway checks each call against the bot's current grants.
+      </p>
+      <ul class="mt-12 grid list-none gap-x-12 gap-y-10 p-0 sm:grid-cols-2 lg:grid-cols-3">
+        {features.map(([name, href, description]) => (
+          <li>
+            <h3 class="text-base font-semibold tracking-[-0.01em]">
+              <a href={href} class="hover:underline hover:underline-offset-4">{name}</a>
+            </h3>
+            <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">{description}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="grid grid-cols-1 items-start gap-10 py-16 lg:grid-cols-12 lg:gap-16 lg:py-24">
+      <div class="lg:col-span-5">
+        <h2 class={heading}>Read one issue from a script</h2>
+        <p class={body}>
+          Connect the <a href="/gateway" class={link}>GitHub MCP server</a> and grant your agent <code class="break-words text-[0.875em] text-foreground">tools.github.issue_read</code> for your repository.
+          Replace the example repository and issue number with yours.
+        </p>
+        <p class={body}>
+          The script uses the agent's token. The gateway adds the GitHub token when it forwards the call.
+        </p>
+        <p class="mt-6"><a class={link} href="/sdk">Use the TypeScript client</a></p>
+      </div>
+      <div class="min-w-0 lg:col-span-7">
+        <CodeBlock code={example} lang="ts" title="issue.ts" />
+      </div>
+    </section>
+
+    <section class="border-t border-border py-16 lg:py-24">
+      <h2 class={heading}>Start on your laptop</h2>
+      <p class={body}>
+        Run the server with Node.js 22.18 or newer. It stores data locally in PGlite. When you share it with your team, point it at Postgres or deploy the example on Neon.
+      </p>
+      <div class="mt-8 flex flex-wrap items-center gap-5">
+        <a class={button} href="/quickstart">Run the first example</a>
+        <a href="/hosting" class={link}>Host a team server</a>
+      </div>
+    </section>
+  </div>
+</PageLayout>

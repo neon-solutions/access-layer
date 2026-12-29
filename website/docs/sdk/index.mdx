@@ -1,0 +1,76 @@
+---
+title: TypeScript client
+description: Use the access-layer TypeScript client to list permissions, request a grant, read or update a secret and call a tool as an agent.
+---
+
+Install the package in a Node.js project.
+
+```bash
+npm install access-layer
+```
+
+Create a token on the agent's page and set `ACCESS_LAYER_TOKEN` in the process environment. Use the origin of your server for `ACCESS_LAYER_URL`. Save this example as `agent.mjs` and run `node agent.mjs`.
+
+```js
+import { createAgentClient } from "access-layer/client";
+
+const { ACCESS_LAYER_URL, ACCESS_LAYER_TOKEN } = process.env;
+if (!ACCESS_LAYER_URL || !ACCESS_LAYER_TOKEN) {
+  throw new Error("Set ACCESS_LAYER_URL and ACCESS_LAYER_TOKEN");
+}
+
+const agent = createAgentClient({
+  baseUrl: ACCESS_LAYER_URL,
+  token: ACCESS_LAYER_TOKEN,
+  waitSeconds: 60,
+});
+
+const { secrets, tools } = await agent.access();
+console.log(secrets.map(({ project, name }) => [project, name]));
+console.log(tools.map(({ server, name }) => [server, name]));
+```
+
+`access()` returns metadata. With `waitSeconds` set, the client repeats a pending operation while the reviewer decides, up to the specified budget. The default is zero.
+
+## Request access
+
+Append this call to the example to ask for an hour. An administrator answers under **Approvals**. The returned array describes the requests.
+
+```js
+await agent.requestAccess({
+  capabilities: ["tools.github.issue_read"],
+  reason: "Check the issue linked from the release notes",
+  expiresInMinutes: 60,
+});
+```
+
+## Call a tool
+
+After you [connect the GitHub server](/gateway) and receive the grant, replace the repository and issue with yours.
+
+```js
+const result = await agent.callTool("github", "issue_read", {
+  method: "get",
+  owner: "acme",
+  repo: "api",
+  issue_number: 7,
+});
+```
+
+The return type is `unknown` because the downstream server defines the result. Validate it before reading its fields.
+
+## Work with secrets
+
+Use `project/NAME` or just `NAME` for the default project. Reading a value and changing its metadata require separate grants.
+
+```js
+const key = await agent.readSecret("billing/API_KEY");
+if (!key) throw new Error("Missing billing key");
+
+await agent.writeSecret("billing/API_KEY", {
+  note: "Used by invoice sync",
+  tags: ["billing"],
+});
+```
+
+`readSecret` returns a string. `writeSecret` returns metadata. To replace a value, include `value` in the update. See the [HTTP API](/reference) for the underlying request shapes.

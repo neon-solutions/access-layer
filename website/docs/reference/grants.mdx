@@ -1,0 +1,42 @@
+---
+title: Grant request body
+description: Create a temporary access-layer grant in the web app or an administrator session. Check the JSON fields and argument operators.
+---
+
+The [grant builder](/) generates the body for `POST /api/v1/agents/{id}/grants`. Replace `{id}` with the agent ID. This operation requires an administrator or owner session. A passkey may require an additional confirmation.
+
+To apply the example in the web app, open **Agents**, select your agent and click **Grant access**. Select `issue_write` on the `github` server. Paste only the `constraints` object into the argument limits field and set the approval and duration separately.
+
+```json
+{
+  "capability": "tools.github.issue_write",
+  "constraints": { "owner": "acme", "repo": "api" },
+  "approval": "required",
+  "expiresInMinutes": 60
+}
+```
+
+## Fields
+
+| Field              | Meaning                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `capability`       | Required. Use `tools.server.tool`, `secrets.read.project.NAME` or `secrets.write.project.NAME`. A trailing `.*` covers the group. |
+| `approval`         | `auto` allows matching calls immediately. `required` asks a person for each call.                                                 |
+| `constraints`      | A map of top-level tool arguments to rules.                                                                                       |
+| `expiresInMinutes` | An integer from 1 to 525600. Omit for a grant that lasts until revoked or replaced.                                               |
+| `reason`           | An optional explanation for the grant.                                                                                            |
+
+## Argument operators
+
+| Rule                        | Allows                                |
+| --------------------------- | ------------------------------------- |
+| `"acme"` or `{"eq":"acme"}` | Exactly the string `acme`             |
+| `{"in":["api","web"]}`      | One of the listed values              |
+| `{"not_in":["production"]}` | A supplied value outside the list     |
+| `{"min":1,"max":10}`        | A number from 1 through 10, inclusive |
+
+A missing argument fails its rule. If several grants overlap, [specificity and creation time](/grants) determine which applies.
+
+## Revoke a grant
+
+Send `DELETE /api/v1/agents/{id}/grants/{grantId}` in the administrator session or revoke the grant from the agent's page. Check `stillAllowedBy` in the response for remaining access.

@@ -1,0 +1,57 @@
+---
+title: Connect an MCP server
+description: Connect GitHub to the access-layer MCP gateway, reference a stored token and limit an agent to one tool in a single repository.
+sidebar:
+  order: 3
+---
+
+Start with the server and owner account from the [quickstart](/quickstart). This example uses GitHub's hosted MCP server. Choose a repository you can read, and substitute its owner, repository name and an existing issue number below.
+
+## Add the server
+
+1. Under **Secrets**, create a project named `github`. Store a token with permission to read issues in that repository as `GITHUB_TOKEN`.
+2. Under **MCP servers**, click **Add server**. Set **Name in code** to `github` and **Address** to `https://api.githubcopilot.com/mcp/`.
+3. Choose header authentication. Add a header named `Authorization` with this literal value.
+
+```text
+Bearer ${secrets.github.GITHUB_TOKEN}
+```
+
+The gateway resolves the reference on every request. Open the server to check its status and confirm that it lists `issue_read`. A failed check can mean the URL, token or permissions need attention.
+
+For a server that supports OAuth, choose OAuth and click **Connect**. Check the sign-in domain before you continue. The gateway stores and refreshes the downstream sign-in.
+
+## Grant one tool
+
+In **Agents**, add an agent and open **Grant access**. Choose **Call tools**, select the `github` server and check only `issue_read`. Enter the following argument limits with your own repository details.
+
+```json
+{ "owner": "acme", "repo": "api", "method": "get" }
+```
+
+Choose a duration and save. The tool grant lets the gateway supply the header. Reading the token itself would require a separate secret grant.
+
+## Connect your client
+
+Add `/mcp` on your access-layer server as an HTTP MCP endpoint. For example, run this with Claude Code for the local server.
+
+```bash
+claude mcp add --transport http access-layer http://localhost:3000/mcp
+```
+
+Sign in through the client and choose the agent you just created. For a client without a browser, create a token on the agent's page and configure its authorization header as `Bearer` followed by the token.
+
+## Read an issue
+
+Ask your client to run `search` with `{"server":"github","query":"issue_read"}`. Check the returned declaration, then pass this JavaScript as the `code` argument to `execute`.
+
+```js
+return await tools.github.issue_read({
+  method: "get",
+  owner: "acme",
+  repo: "api",
+  issue_number: 7,
+});
+```
+
+Try another repository to check the limit. The gateway refuses the call before sending it to GitHub. See [MCP tools](/reference/mcp) for the complete input formats.
