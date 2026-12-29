@@ -63,7 +63,7 @@ type Capability = (typeof CAPABILITIES)[number];
 type Mode = "auto" | "required";
 /** The repository in the limits. `{}` is a set of limits without any. */
 type Limits = "api" | "web" | "{}" | null;
-type Duration = number | null | { readonly requested: number; readonly remaining: number };
+type Duration = number | null | { readonly requested: number | null; readonly remaining: number };
 type Command =
   | {
       readonly do: "add";
@@ -128,7 +128,7 @@ const anyCommand: fc.Arbitrary<Command> = fc.oneof(
         {
           weight: 1,
           arbitrary: fc.record({
-            requested: fc.constantFrom(5, 30),
+            requested: fc.constantFrom(null, 5, 30),
             remaining: fc.constantFrom(0.5, 10),
           }),
         },
@@ -304,7 +304,7 @@ const step = ({ now, entries }: World, command: Command): Step => {
       const { capability: of, approval: mode, repo: limit, minutes: lasts, reason } = command;
       const duration =
         lasts !== null && typeof lasts === "object"
-          ? Math.min(lasts.requested, lasts.remaining)
+          ? Math.min(lasts.requested ?? Infinity, lasts.remaining)
           : lasts;
       const given = {
         approval: mode,
@@ -661,6 +661,14 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
         ],
       },
       {
+        name: "only an absolute deadline limits the grant",
+        enters: ["approval capped", "expired"],
+        build: () => [
+          add("tools.a.x", { requested: null, remaining: 0.5 }),
+          { do: "wait", minutes: 1 },
+        ],
+      },
+      {
         name: "an approval shorter than the remaining grant",
         enters: ["shorter approval"],
         build: () => [
@@ -750,8 +758,8 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
         ["lasting grant replaces a wider one", each.do === "add" && lost],
         ["approval replaces a wider one", each.do === "approve" && lost],
         ["temporary on top", new Set(names).size < names.length],
-        ["approval capped", timed !== null && timed.requested > timed.remaining],
-        ["shorter approval", timed !== null && timed.requested < timed.remaining],
+        ["approval capped", timed !== null && (timed.requested ?? Infinity) > timed.remaining],
+        ["shorter approval", timed !== null && (timed.requested ?? Infinity) < timed.remaining],
         [
           "three levels of access",
           new Set(names.filter((name) => includes(name, "secrets.read.billing.KEY"))).size === 3,

@@ -130,8 +130,10 @@ export class Grants extends Context.Service<
     const sql = yield* SqlClient.SqlClient;
     const audit = yield* Audit;
 
-    const expiry = (now: number, minutes: number | undefined, expiresBy = Infinity) =>
-      minutes === undefined ? null : new Date(Math.min(now + minutes * 60_000, expiresBy));
+    const expiry = (now: number, minutes: number | undefined, expiresBy = Infinity) => {
+      const deadline = Math.min(now + (minutes ?? Infinity) * 60_000, expiresBy);
+      return deadline === Infinity ? null : new Date(deadline);
+    };
 
     const counts = (now: Date) =>
       sql`(status = 'active' and ("expiresAt" is null or "expiresAt" > ${now}))`;

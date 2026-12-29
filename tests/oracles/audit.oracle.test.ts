@@ -989,8 +989,19 @@ oracleProperty<Copies, ReadonlyArray<string>>({
               canonicalJson(entry) === canonicalJson(saved[index])
             );
           };
-          observe("received", received.length === saved.length && received.every(isSaved));
-          observe("received by the first", first.length === saved.length && first.every(isSaved));
+          const matchesLog = (events: ReadonlyArray<AuditEvent>) => {
+            if (events.length !== saved.length) return false;
+            // Entries in the same transaction can arrive in either order.
+            let offset = 0;
+            const ordered = made.flatMap((kind, index) => {
+              const start = offset;
+              offset += namesOf(kind, index).length;
+              return events.slice(start, offset).toSorted((a, b) => a.seq - b.seq);
+            });
+            return ordered.length === saved.length && ordered.every(isSaved);
+          };
+          observe("received", matchesLog(received));
+          observe("received by the first", matchesLog(first));
         }),
       );
     }),
