@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startApp, type TestApp } from "./support/app.ts";
-import { startTracker, TRACKER_KEY } from "./support/downstream.ts";
+import { listen, startTracker, TRACKER_KEY } from "./support/downstream.ts";
 import { mcpClient } from "./support/mcp.ts";
 
 let app: TestApp;
@@ -185,6 +185,39 @@ describe("credentials", () => {
     const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
     const entry = log.body.find(({ action }: { action: string }) => action === "tool.result");
     expect(entry.detail.error).toBe("Invalid title: [redacted]");
+
+    // The same in an error of the protocol, which does not come from a tool.
+    const refusing = await listen(async (request) => {
+      const body = await request.text();
+      const { id, method } = body === "" ? {} : JSON.parse(body);
+      if (method === "tools/call") {
+        const error = { code: -32_000, message: `No call for ${login}` };
+        return Response.json({ jsonrpc: "2.0", id, error });
+      }
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      return fetch(tracker.url, {
+        method: request.method,
+        headers,
+        ...(body === "" ? {} : { body }),
+      });
+    });
+    const server = await app.owner("POST", "/api/v1/servers", {
+      slug: "refusing",
+      name: "Refusing",
+      url: refusing.url,
+      auth: "headers",
+      headers: { "x-api-key": "${secrets.TRACKER_KEY}" },
+    });
+    expect(server.body.status).toBe("connected");
+    const other = await app.createAgent([
+      { capability: "secrets.read.default.LOGIN" },
+      { capability: "tools.refusing.add" },
+    ]);
+    await other.call("GET", "/secrets/default/LOGIN");
+    const refused = await other.call("POST", "/tools/refusing/add", { arguments: { a: 1, b: 2 } });
+    expect(refused.body.message).toBe("Refusing: No call for [redacted] (code -32000)");
+    await refusing.close();
   });
 });
 
