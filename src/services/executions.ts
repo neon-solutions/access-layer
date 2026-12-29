@@ -88,10 +88,6 @@ interface ExecutionRow {
   readonly outcome: string | null;
 }
 
-class RuntimeFailed extends Schema.TaggedError<RuntimeFailed>()("RuntimeFailed", {
-  cause: Schema.Defect(),
-}) {}
-
 /**
  * Runs the programs of agents. The answer of every tool call is stored, so a program that waited
  * for an approval starts again from the top, gets the stored answers in the same order, and goes on
@@ -122,10 +118,14 @@ export class Executions extends Context.Service<
 
       interface Slot {
         readonly agent: AgentIdentity;
-        /** The calls that run. A program that does not wait for them ends before they do. */
-        readonly calls: Set<Promise<unknown>>;
+        /** One for the program and one for each tool call that has not settled. */
+        users: number;
       }
       const running = new Set<Slot>();
+      const release = (slot: Slot) => {
+        slot.users -= 1;
+        if (slot.users === 0) running.delete(slot);
+      };
       /** Keeps one agent or organization from taking every thread and all of the memory. */
       const withSlot = <A, E, R>(
         agent: AgentIdentity,
@@ -145,16 +145,13 @@ export class Executions extends Context.Service<
               const message = "Too many programs run at the moment. Try again in a few seconds.";
               return Effect.fail(new Unavailable({ message }));
             }
-            const slot: Slot = { agent, calls: new Set() };
+            const slot: Slot = { agent, users: 1 };
             running.add(slot);
             return Effect.succeed(slot);
           }),
           program,
           // The agent gets its answer now, and the slot is free when the calls gave up their memory.
-          (slot) =>
-            Effect.sync(() => {
-              void Promise.allSettled(slot.calls).then(() => running.delete(slot));
-            }),
+          (slot) => Effect.sync(() => release(slot)),
         );
 
       const perform = Effect.fn("executions.perform")(function* (input: {
@@ -253,49 +250,43 @@ export class Executions extends Context.Service<
                 type: "result",
                 json: JSON.stringify(value ?? null),
               })),
-              Effect.catchTags({
-                ApprovalPending: (error) =>
-                  Effect.sync((): ToolOutcome => {
-                    pending.push({
-                      capability: `tools.${call.server}.${call.name}`,
-                      url: error.approvalUrl,
-                    });
-                    return { type: "suspend" };
-                  }),
-                Forbidden: failed,
-                ToolFailed: failed,
-                UpstreamError: failed,
-                Unavailable: failed,
-              }),
+              Effect.catchTag("ApprovalPending", (error) =>
+                Effect.sync((): ToolOutcome => {
+                  pending.push({
+                    capability: `tools.${call.server}.${call.name}`,
+                    url: error.approvalUrl,
+                  });
+                  return { type: "suspend" };
+                }),
+              ),
+              Effect.catch(failed),
             );
           return outcome.type === "suspend" ? outcome : yield* save(callRef, outcome);
         });
 
         const services = yield* Effect.context();
         const runCall = Effect.runPromiseWith(services);
-        const result = yield* Effect.tryPromise({
-          try: (signal) =>
-            runtime.run({
-              code: input.code,
-              tools: input.seed.tools,
-              callTool: (call) => {
-                const outcome = runCall(
-                  callTool(call).pipe(Effect.tapError((error) => Deferred.fail(broken, error))),
-                  { signal },
-                );
-                slot.calls.add(outcome);
-                return outcome.finally(() => slot.calls.delete(outcome));
-              },
-              seed: input.seed,
-              limits: {
-                timeoutMs: COMPUTE_MS,
-                memoryBytes: MEMORY_BYTES,
-                outputBytes: OUTPUT_BYTES,
-              },
-              signal,
-            }),
-          catch: (cause) => new RuntimeFailed({ cause }),
-        }).pipe(
+        const result = yield* Effect.tryPromise((signal) =>
+          runtime.run({
+            code: input.code,
+            tools: input.seed.tools,
+            callTool: (call) => {
+              const outcome = runCall(
+                callTool(call).pipe(Effect.tapError((error) => Deferred.fail(broken, error))),
+                { signal },
+              );
+              slot.users += 1;
+              return outcome.finally(() => release(slot));
+            },
+            seed: input.seed,
+            limits: {
+              timeoutMs: COMPUTE_MS,
+              memoryBytes: MEMORY_BYTES,
+              outputBytes: OUTPUT_BYTES,
+            },
+            signal,
+          }),
+        ).pipe(
           Effect.timeoutOrElse({
             duration: WALL_CLOCK_MS,
             orElse: () =>

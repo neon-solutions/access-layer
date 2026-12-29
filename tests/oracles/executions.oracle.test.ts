@@ -36,7 +36,7 @@ import { TestClock } from "effect/testing";
 import * as fc from "fast-check";
 import { afterAll } from "vitest";
 
-import type { CodeRuntime } from "../../src/adapters/contracts.ts";
+import type { CodeRuntime, ToolOutcome } from "../../src/adapters/contracts.ts";
 import type { Unavailable } from "../../src/api/errors.ts";
 import type { ExecutionResult } from "../../src/services/executions.ts";
 import type { TestPrograms } from "./programs.ts";
@@ -54,6 +54,315 @@ const getPrograms = async () => {
 };
 afterAll(async () => {
   await startedPrograms?.close();
+});
+
+/** Some calls settle after their program has already ended. */
+const trackCalls = (quickJs: CodeRuntime) => {
+  const calls: Array<Promise<ToolOutcome>> = [];
+  const recorded: CodeRuntime = {
+    run: (input) =>
+      quickJs.run({
+        ...input,
+        callTool: (call) => {
+          const answer = input.callTool(call);
+          calls.push(answer);
+          return answer;
+        },
+      }),
+  };
+  return { calls, recorded };
+};
+
+interface Resumed {
+  readonly by: "its agent" | "another agent";
+  /** The hours since the first run. */
+  readonly hours: 0 | 23 | 25;
+  /** Whether the database still has a readable answer of the first call. */
+  readonly damaged: boolean;
+  /** What the program does after the approval. */
+  readonly ends: "returns" | "throws";
+  /** The first reply, which the program has to get back on resume. */
+  readonly note: "ok" | "bad delay" | "too many bytes";
+}
+
+oracleProperty<Resumed, string>({
+  id: "executions/resumed-by",
+  owns: ["src/services/executions.ts"],
+  law: {
+    statement:
+      "Only the agent that started a program can resume it, for 24 hours. When its stored answers cannot be read, the program stops, and nothing goes out again.",
+    authority: 'docs/security.md, "Code mode": who can resume a program and for how long.',
+    limits: "One finished call and one that waits.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      by: fc.constantFrom("its agent" as const, "its agent" as const, "another agent" as const),
+      hours: fc.constantFrom<0 | 23 | 25>(0, 23, 25),
+      damaged: fc.constantFrom(false, false, true),
+      ends: fc.constantFrom("returns" as const, "throws" as const),
+      note: fc.constantFrom<Resumed["note"]>("ok", "ok", "ok", "bad delay", "too many bytes"),
+    }),
+    runs: 10,
+    fixedSeeds: [1],
+    fixed: [
+      {
+        name: "a stored failure on a second resume",
+        history: { by: "its agent", hours: 23, damaged: false, ends: "throws", note: "ok" },
+        enters: ["in time", "throws"],
+      },
+    ],
+    states: [
+      "another agent",
+      "in time",
+      "too late",
+      "damaged",
+      "throws",
+      "bad delay",
+      "too many bytes",
+    ],
+    constructed: [
+      {
+        name: "the program throws after the approval",
+        enters: ["throws"],
+        build: () => ({
+          note: "ok",
+          by: "its agent",
+          hours: 0,
+          damaged: false,
+          ends: "throws",
+        }),
+      },
+      {
+        name: "the tool refuses a string as its delay",
+        enters: ["bad delay"],
+        build: () => ({
+          note: "bad delay",
+          by: "its agent",
+          hours: 0,
+          damaged: false,
+          ends: "returns",
+        }),
+      },
+      {
+        name: "a note with a million characters exceeds two million bytes",
+        enters: ["too many bytes"],
+        build: () => ({
+          note: "too many bytes",
+          by: "its agent",
+          hours: 0,
+          damaged: false,
+          ends: "returns",
+        }),
+      },
+      {
+        name: "another agent resumes it",
+        enters: ["another agent"],
+        build: () => ({
+          note: "ok",
+          by: "another agent",
+          hours: 0,
+          damaged: false,
+          ends: "returns",
+        }),
+      },
+      {
+        name: "its agent resumes it after 23 hours",
+        enters: ["in time"],
+        build: () => ({
+          note: "ok",
+          by: "its agent",
+          hours: 23,
+          damaged: false,
+          ends: "returns",
+        }),
+      },
+      {
+        name: "its agent resumes it after 25 hours",
+        enters: ["too late"],
+        build: () => ({
+          note: "ok",
+          by: "its agent",
+          hours: 25,
+          damaged: false,
+          ends: "returns",
+        }),
+      },
+      {
+        name: "the answer of the first call is damaged",
+        enters: ["damaged"],
+        build: () => ({
+          note: "ok",
+          by: "its agent",
+          hours: 0,
+          damaged: true,
+          ends: "returns",
+        }),
+      },
+    ],
+  },
+  reached: ({ by, hours, damaged, ends, note }) => {
+    if (by === "another agent") return ["another agent"];
+    if (hours === 25) return ["too late"];
+    if (damaged) return ["damaged"];
+    return [
+      ...(note === "ok" ? [] : [note]),
+      ...(hours === 23 ? ["in time"] : []),
+      ...(ends === "throws" ? ["throws"] : []),
+    ];
+  },
+  model: ({ by, hours, damaged, ends, note }) => {
+    if (by === "another agent" || hours === 25) return "NotFound";
+    if (damaged) return "Unavailable";
+    if (ends === "returns" && note === "bad delay")
+      return 'completed: ["invalid parameters","#1"] ["first"]';
+    if (ends === "returns" && note === "too many bytes")
+      return 'completed: ["Notebook: The arguments are larger than 2 MB, so the tool was not called.","#1"] ["first"]';
+    return ends === "throws"
+      ? 'failed: "Error: Not good" ["first"]'
+      : 'completed: ["#1","#2"] ["first"]';
+  },
+  driver: ({ by, hours, damaged, ends, note }, observe) =>
+    attemptAsync(observe, async () => {
+      const {
+        run,
+        query,
+        createAgent,
+        organizationId,
+        userId,
+        notebook,
+        Approvals,
+        Executions,
+        quickJs,
+      } = await getPrograms();
+      const grants = [
+        { capability: "tools.notebook.note" },
+        { capability: "tools.notebook.publish", approval: "required" },
+      ];
+      const [agent, another] = [await createAgent(grants), await createAgent(grants)];
+      const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId).length;
+      const input = `{ run: ${JSON.stringify(agent.agentId)}, text: "a", ms: 0 }`;
+      const args =
+        note === "ok"
+          ? input
+          : note === "bad delay"
+            ? `{...${input}, ms:"one"}`
+            : `{...${input},text:"é".repeat(1_000_000)}`;
+      const { calls, recorded } = trackCalls(quickJs);
+      const code = `const first = await tools.notebook.note(${args}).catch(error =>
+        error.message.startsWith("Invalid parameters for tool 'note'") ? "invalid parameters" : error.message);
+        console.log("first");
+        const second = await tools.notebook.publish(${input});
+        ${ends === "throws" ? 'throw new Error("Not good");' : ""}
+        return [first, second];`;
+      await run(
+        Effect.gen(function* () {
+          const executions = yield* Executions;
+          const approvals = yield* Approvals;
+          const first = yield* executions.run({ agent, code, waitMs: 0 });
+          if (first.status !== "awaiting_approval") return observe("first", first);
+          const [asked] = first.approvals;
+          yield* approvals.decide({
+            organizationId,
+            approvalId: String(asked?.url.split("/").at(-1)),
+            decision: "approve",
+            reason: undefined,
+            userId,
+            actor: { type: "user", id: userId, name: "Ada" },
+          });
+          observe("capability", asked?.capability);
+          const { executionId } = first;
+          // A later release has to find calls recorded by the previous one.
+          if (note === "ok") {
+            const [row] = yield* Effect.promise(() =>
+              query(
+                "select call_ref from al_execution_call where execution_id = $1 and position = 0",
+                [executionId],
+              ),
+            );
+            const canonical = JSON.stringify({ ms: 0, run: agent.agentId, text: "a" });
+            const digest = createHash("sha256").update(canonical).digest("base64url").slice(0, 16);
+            observe("stored call", row?.call_ref === `notebook.note:${digest}:0`);
+          }
+          yield* Effect.promise(async () => {
+            await query(
+              `update al_execution set expires_at = expires_at - $2::int * interval '1 hour'
+               where id = $1`,
+              [executionId, hours],
+            );
+            if (damaged) {
+              await query(
+                `update al_execution_call set outcome = 'damaged' where execution_id = $1`,
+                [executionId],
+              );
+            }
+          });
+          const resume = Effect.result(
+            executions.resume({
+              agent: by === "its agent" ? agent : another,
+              executionId,
+              waitMs: 0,
+            }),
+          );
+          const result = yield* resume;
+          const textOf = (answer: typeof result) => {
+            if (Result.isFailure(answer)) return answer.failure._tag;
+            const { success } = answer;
+            if (success.status === "awaiting_approval") return success.status;
+            const value = success.status === "failed" ? success.error : success.result;
+            return `${success.status}: ${JSON.stringify(value)} ${JSON.stringify(success.logs)}`;
+          };
+          observe("result", textOf(result));
+          observe("arrivals", arrivals());
+          if (Result.isSuccess(result)) observe("again", textOf(yield* resume));
+          const replies = yield* Effect.promise(() => Promise.allSettled(calls));
+          observe(
+            "replies",
+            replies.flatMap((reply) => (reply.status === "fulfilled" ? [reply.value.type] : [])),
+          );
+        }),
+        recorded,
+      );
+    }),
+  check: ({ note }, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    const ended = expected.includes(":");
+    const first = note === "ok" ? "result" : "error";
+    return (
+      differs("error", "resumed by", seen.get("error"), undefined) ??
+      differs(
+        "stored call",
+        "resumed by",
+        seen.get("stored call"),
+        note === "ok" ? true : undefined,
+      ) ??
+      differs("capability", "resumed by", seen.get("capability"), "tools.notebook.publish") ??
+      differs("result", "resumed by", seen.get("result"), expected) ??
+      differs("replies", "resumed by", seen.get("replies"), [
+        first,
+        "suspend",
+        ...(ended ? [first, "result"] : []),
+      ]) ??
+      differs(
+        "arrivals",
+        "resumed by",
+        seen.get("arrivals"),
+        Number(ended) + Number(note === "ok"),
+      ) ??
+      differs("again", "resumed by", seen.get("again"), ended ? expected : undefined) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "another agent gets the result",
+      law: "resumed by",
+      history: { constructed: "another agent resumes it" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "result" ? { ...entry, value: 'completed: ["#1","#2"]' } : entry,
+        ),
+    },
+  ],
 });
 
 /** `publish` needs approval. */
@@ -562,6 +871,26 @@ oracleProperty<Plan, Expected>({
             }),
           );
           if (executionId !== "") {
+            const refs = yield* Effect.promise(() =>
+              all.query("select call_ref from al_execution_call where execution_id = $1", [
+                executionId,
+              ]),
+            );
+            // Equal calls keep consecutive occurrence numbers across releases.
+            const next = new Map<string, number>();
+            for (const row of refs) {
+              const base = String(row.call_ref).split(":").slice(0, -1).join(":");
+              next.set(base, (next.get(base) ?? 0) + 1);
+            }
+            const recordedRefs = new Set(refs.map((row) => row.call_ref));
+            observe(
+              "numbered",
+              [...next].every(([base, count]) =>
+                Array.from({ length: count }, (_, i) => recordedRefs.has(`${base}:${i}`)).every(
+                  Boolean,
+                ),
+              ),
+            );
             const again = yield* executions.resume({
               agent,
               executionId,
@@ -627,6 +956,7 @@ oracleProperty<Plan, Expected>({
       ) ??
       differs("approvals", "answers", seen.get("approvals"), true) ??
       differs("requests", "same path", seen.get("requests"), requests) ??
+      differs("numbered", "once", seen.get("numbered"), requests > 0 ? true : undefined) ??
       differs("again", "answers", seen.get("again"), requests > 0 ? true : undefined) ??
       pass
     );
@@ -758,13 +1088,23 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
   }),
   driver: ({ quick, slow, unsaved, later }, observe) =>
     attemptAsync(observe, async () => {
-      const { run, query, createAgent, organizationId, userId, notebook, Approvals, Executions } =
-        await getPrograms();
+      const {
+        run,
+        query,
+        createAgent,
+        organizationId,
+        userId,
+        notebook,
+        Approvals,
+        Executions,
+        quickJs,
+      } = await getPrograms();
       const agent = await createAgent([
         { capability: "tools.notebook.note" },
         { capability: "tools.notebook.publish", approval: "required" },
       ]);
       const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId);
+      const tracked = trackCalls(quickJs);
       const together = Array.from({ length: quick + slow }, (_, index) => (index < quick ? 0 : 1));
       const code = `const seen = [];
         const call = async (tool, text, ms) => {
@@ -802,6 +1142,8 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
             (release) => Effect.sync(release),
           );
           if (finished !== undefined) return observe("early", finished);
+          yield* Effect.promise(() => Promise.allSettled(tracked.calls));
+          observe("saved before resume", (yield* Effect.promise(() => answered(""))).length);
           const [stopped] = yield* Effect.promise(() =>
             query(`select id from al_execution where agent_id = $1`, [agent.agentId]),
           );
@@ -894,12 +1236,14 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
             ),
           );
         }),
+        tracked.recorded,
       );
     }),
   check: ({ quick, slow, later }, observations, { calls, lost, waits }) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "interrupted", seen.get("error"), undefined) ??
+      differs("saved before resume", "interrupted", seen.get("saved before resume"), quick) ??
       differs("early", "interrupted", seen.get("early"), "Conflict") ??
       differs("status", "interrupted", seen.get("status"), "completed") ??
       differs("path", "interrupted", seen.get("path"), []) ??
@@ -925,200 +1269,6 @@ oracleProperty<Stopped, { readonly calls: number; readonly lost: number; readonl
       history: { constructed: "the server stops during the second call" },
       corrupt: (trace) =>
         trace.map((entry) => (entry.checkpoint === "arrivals" ? { ...entry, value: 4 } : entry)),
-    },
-  ],
-});
-
-interface Resumed {
-  readonly by: "its agent" | "another agent";
-  /** The hours since the first run. */
-  readonly hours: 0 | 23 | 25;
-  /** Whether the database still has a readable answer of the first call. */
-  readonly damaged: boolean;
-  /** What the program does after the approval. */
-  readonly ends: "returns" | "throws";
-}
-
-oracleProperty<Resumed, string>({
-  id: "executions/resumed-by",
-  owns: ["src/services/executions.ts"],
-  law: {
-    statement:
-      "Only the agent that started a program can resume it, for 24 hours. When its stored answers cannot be read, the program stops, and nothing goes out again.",
-    authority: 'docs/security.md, "Code mode": who can resume a program and for how long.',
-    limits: "One finished call and one that waits.",
-  },
-  histories: {
-    arbitrary: fc.record({
-      by: fc.constantFrom("its agent" as const, "its agent" as const, "another agent" as const),
-      hours: fc.constantFrom<0 | 23 | 25>(0, 23, 25),
-      damaged: fc.constantFrom(false, false, true),
-      ends: fc.constantFrom("returns" as const, "throws" as const),
-    }),
-    runs: 6,
-    fixedSeeds: [1],
-    fixed: [
-      {
-        name: "a stored failure on a second resume",
-        history: { by: "its agent", hours: 23, damaged: false, ends: "throws" },
-        enters: ["in time", "throws"],
-      },
-    ],
-    states: ["another agent", "in time", "too late", "damaged", "throws"],
-    constructed: [
-      {
-        name: "another agent resumes it",
-        enters: ["another agent"],
-        build: () => ({
-          by: "another agent",
-          hours: 0,
-          damaged: false,
-          ends: "returns",
-        }),
-      },
-      {
-        name: "its agent resumes it after 23 hours",
-        enters: ["in time"],
-        build: () => ({
-          by: "its agent",
-          hours: 23,
-          damaged: false,
-          ends: "returns",
-        }),
-      },
-      {
-        name: "the program throws after the approval",
-        enters: ["throws"],
-        build: () => ({
-          by: "its agent",
-          hours: 0,
-          damaged: false,
-          ends: "throws",
-        }),
-      },
-      {
-        name: "its agent resumes it after 25 hours",
-        enters: ["too late"],
-        build: () => ({
-          by: "its agent",
-          hours: 25,
-          damaged: false,
-          ends: "returns",
-        }),
-      },
-      {
-        name: "the answer of the first call is damaged",
-        enters: ["damaged"],
-        build: () => ({
-          by: "its agent",
-          hours: 0,
-          damaged: true,
-          ends: "returns",
-        }),
-      },
-    ],
-  },
-  reached: ({ by, hours, damaged, ends }) => {
-    if (by === "another agent") return ["another agent"];
-    if (hours === 25) return ["too late"];
-    if (damaged) return ["damaged"];
-    return [...(hours === 23 ? ["in time"] : []), ...(ends === "throws" ? ["throws"] : [])];
-  },
-  model: ({ by, hours, damaged, ends }) => {
-    if (by === "another agent" || hours === 25) return "NotFound";
-    if (damaged) return "Unavailable";
-    return ends === "throws"
-      ? 'failed: "Error: Not good" ["first"]'
-      : 'completed: ["#1","#2"] ["first"]';
-  },
-  driver: ({ by, hours, damaged, ends }, observe) =>
-    attemptAsync(observe, async () => {
-      const { run, query, createAgent, organizationId, userId, notebook, Approvals, Executions } =
-        await getPrograms();
-      const grants = [
-        { capability: "tools.notebook.note" },
-        { capability: "tools.notebook.publish", approval: "required" },
-      ];
-      const [agent, another] = [await createAgent(grants), await createAgent(grants)];
-      const arrivals = () => notebook.arrivals.filter((each) => each.run === agent.agentId).length;
-      const input = `{ run: ${JSON.stringify(agent.agentId)}, text: "a", ms: 0 }`;
-      const code = `const first = await tools.notebook.note(${input});
-        console.log("first");
-        const second = await tools.notebook.publish(${input});
-        ${ends === "throws" ? 'throw new Error("Not good");' : ""}
-        return [first, second];`;
-      await run(
-        Effect.gen(function* () {
-          const executions = yield* Executions;
-          const approvals = yield* Approvals;
-          const first = yield* executions.run({ agent, code, waitMs: 0 });
-          if (first.status !== "awaiting_approval") return observe("first", first);
-          const [asked] = first.approvals;
-          yield* approvals.decide({
-            organizationId,
-            approvalId: String(asked?.url.split("/").at(-1)),
-            decision: "approve",
-            reason: undefined,
-            userId,
-            actor: { type: "user", id: userId, name: "Ada" },
-          });
-          observe("capability", asked?.capability);
-          const { executionId } = first;
-          yield* Effect.promise(async () => {
-            await query(
-              `update al_execution set expires_at = expires_at - $2::int * interval '1 hour'
-               where id = $1`,
-              [executionId, hours],
-            );
-            if (damaged) {
-              await query(
-                `update al_execution_call set outcome = 'damaged' where execution_id = $1`,
-                [executionId],
-              );
-            }
-          });
-          const resume = Effect.result(
-            executions.resume({
-              agent: by === "its agent" ? agent : another,
-              executionId,
-              waitMs: 0,
-            }),
-          );
-          const result = yield* resume;
-          const textOf = (answer: typeof result) => {
-            if (Result.isFailure(answer)) return answer.failure._tag;
-            const { success } = answer;
-            if (success.status === "awaiting_approval") return success.status;
-            const value = success.status === "failed" ? success.error : success.result;
-            return `${success.status}: ${JSON.stringify(value)} ${JSON.stringify(success.logs)}`;
-          };
-          observe("result", textOf(result));
-          observe("arrivals", arrivals());
-          if (Result.isSuccess(result)) observe("again", textOf(yield* resume));
-        }),
-      );
-    }),
-  check: (_, observations, expected) => {
-    const seen = byCheckpoint(observations);
-    const ended = expected.includes(":");
-    return (
-      differs("error", "resumed by", seen.get("error"), undefined) ??
-      differs("capability", "resumed by", seen.get("capability"), "tools.notebook.publish") ??
-      differs("result", "resumed by", seen.get("result"), expected) ??
-      differs("arrivals", "resumed by", seen.get("arrivals"), ended ? 2 : 1) ??
-      differs("again", "resumed by", seen.get("again"), ended ? expected : undefined) ??
-      pass
-    );
-  },
-  calibrations: [
-    {
-      name: "another agent gets the result",
-      law: "resumed by",
-      history: { constructed: "another agent resumes it" },
-      corrupt: (trace) =>
-        trace.map((entry) =>
-          entry.checkpoint === "result" ? { ...entry, value: 'completed: ["#1","#2"]' } : entry,
-        ),
     },
   ],
 });
@@ -1160,40 +1310,64 @@ const placesOf = (moves: ReadonlyArray<Move>) => {
   });
 };
 
-oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
+/** A program that returns with a call still in flight keeps its place until that call settles. */
+type Schedule = ReadonlyArray<Move> | { readonly pending: number };
+const movesOf = (schedule: Schedule): ReadonlyArray<Move> =>
+  "pending" in schedule
+    ? [
+        start(0, 0, schedule.pending),
+        start(0, 0, 1),
+        { do: "end", programs: schedule.pending + 1 },
+        start(0, 0, 1),
+      ]
+    : schedule;
+
+oracleProperty<Schedule, ReadonlyArray<number>>({
   id: "executions/places",
   owns: ["src/services/executions.ts"],
   law: {
     statement:
       "For every order of programs that start and end, at most 8 programs of an agent, 16 of an organization and 32 in total run at the same time. Another one gets an error, and a program that ends makes room.",
     authority: 'docs/security.md, "Limits": programs at the same time on one server.',
-    limits: "The programs run on an adapter that only waits, because 32 threads take 640 MB.",
+    limits:
+      "QuickJS runs the programs that leave calls open. The larger schedules use an adapter that only waits, because 32 threads take 640 MB.",
   },
   histories: {
-    arbitrary: fc.array(
-      fc.oneof(
-        {
-          weight: 4,
-          arbitrary: fc.record({
-            do: fc.constant("start" as const),
-            organization: fc.constantFrom<0 | 1 | 2>(0, 0, 1, 2),
-            agent: fc.constantFrom<0 | 1 | 2>(0, 1, 2),
-            programs: fc.integer({ min: 1, max: 9 }),
-          }),
-        },
-        {
-          weight: 1,
-          arbitrary: fc.record({
-            do: fc.constant("end" as const),
-            programs: fc.integer({ min: 1, max: 9 }),
-          }),
-        },
-      ),
-      { minLength: 1, maxLength: 8 },
+    arbitrary: fc.oneof(
+      { weight: 1, arbitrary: fc.record({ pending: fc.integer({ min: 1, max: 8 }) }) },
+      {
+        weight: 4,
+        arbitrary: fc.array(
+          fc.oneof(
+            {
+              weight: 4,
+              arbitrary: fc.record({
+                do: fc.constant("start" as const),
+                organization: fc.constantFrom<0 | 1 | 2>(0, 0, 1, 2),
+                agent: fc.constantFrom<0 | 1 | 2>(0, 1, 2),
+                programs: fc.integer({ min: 1, max: 9 }),
+              }),
+            },
+            {
+              weight: 1,
+              arbitrary: fc.record({
+                do: fc.constant("end" as const),
+                programs: fc.integer({ min: 1, max: 9 }),
+              }),
+            },
+          ),
+          { minLength: 1, maxLength: 8 },
+        ),
+      },
     ),
-    runs: 15,
+    runs: 20,
     fixedSeeds: [1],
     fixed: [
+      {
+        name: "eight programs return before their calls do",
+        history: { pending: 8 },
+        enters: ["agent is full", "room again", "a call still runs"],
+      },
       {
         name: "a released slot followed by the organization and server limits",
         history: [
@@ -1209,8 +1383,19 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
         enters: ["agent is full", "organization is full", "server is full", "room again"],
       },
     ],
-    states: ["agent is full", "organization is full", "server is full", "room again"],
+    states: [
+      "a call still runs",
+      "agent is full",
+      "organization is full",
+      "server is full",
+      "room again",
+    ],
     constructed: [
+      {
+        name: "one place remains while seven calls are open",
+        enters: ["a call still runs"],
+        build: () => ({ pending: 7 }),
+      },
       {
         name: "the same agent reuses a released slot",
         enters: ["agent is full", "room again"],
@@ -1241,10 +1426,12 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
       },
     ],
   },
-  reached: (moves) => {
+  reached: (schedule) => {
+    const moves = movesOf(schedule);
     const places = placesOf(moves);
     let running: ReadonlyArray<Extract<Move, { do: "start" }>> = [];
     const states: Array<string> = [];
+    const pending = "pending" in schedule;
     for (const [index, move] of moves.entries()) {
       if (move.do === "end") {
         if (states.length > 0) states.push("room again");
@@ -1260,12 +1447,52 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
       if (own.length === 16) states.push("organization is full");
       if (running.length === 32) states.push("server is full");
     }
+    if (pending) states.push("a call still runs");
     return states;
   },
-  model: placesOf,
+  model: (schedule) => placesOf(movesOf(schedule)),
   driver: (moves, observe) =>
     attemptAsync(observe, async () => {
-      const { run, Executions } = await getPrograms();
+      const { run, Executions, quickJs, createAgent, notebook } = await getPrograms();
+      if ("pending" in moves) {
+        const agent = await createAgent([{ capability: "tools.notebook.note" }]);
+        const { calls, recorded } = trackCalls(quickJs);
+        await run(
+          Effect.gen(function* () {
+            const executions = yield* Executions;
+            const startProgram = (code: string) =>
+              Effect.gen(function* () {
+                const result = yield* Effect.result(executions.run({ agent, code, waitMs: 0 }));
+                if (Result.isSuccess(result) && result.success.status === "completed") return 1;
+                if (
+                  Result.isSuccess(result) ||
+                  !result.failure.message.includes("Too many programs run")
+                ) {
+                  observe("another answer", result);
+                }
+                return 0;
+              });
+            const before = yield* Effect.acquireUseRelease(
+              Effect.sync(() => notebook.holdDelayed(agent.agentId)),
+              () =>
+                Effect.gen(function* () {
+                  let count = 0;
+                  for (let index = 0; index < moves.pending; index += 1) {
+                    const args = JSON.stringify({ run: agent.agentId, text: String(index), ms: 1 });
+                    count += yield* startProgram(`void tools.notebook.note(${args}); return 1`);
+                  }
+                  return [count, yield* startProgram("return 1")];
+                }),
+              (release) => Effect.sync(release),
+            );
+            const replies = yield* Effect.promise(() => Promise.all(calls));
+            observe("finished calls", replies.filter((reply) => reply.type === "result").length);
+            observe("accepted", [...before, 0, yield* startProgram("return 1")]);
+          }),
+          recorded,
+        );
+        return;
+      }
       const started: Array<string> = [];
       const ends: Array<() => void> = [];
       const waiting: CodeRuntime = {
@@ -1318,9 +1545,15 @@ oracleProperty<ReadonlyArray<Move>, ReadonlyArray<number>>({
       );
       observe("accepted", accepted);
     }),
-  check: (_, observations, expected) => {
+  check: (schedule, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
+      differs(
+        "finished calls",
+        "places",
+        seen.get("finished calls"),
+        "pending" in schedule ? schedule.pending : undefined,
+      ) ??
       differs("error", "places", seen.get("error"), undefined) ??
       differs("another answer", "places", seen.get("another answer"), undefined) ??
       differs("accepted", "places", seen.get("accepted"), expected) ??
