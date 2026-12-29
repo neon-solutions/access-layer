@@ -44,12 +44,13 @@ export const formatMinutes = (minutes: number) => {
 };
 
 const withEscapes = (json: string, characters: RegExp) =>
-  json.replace(characters, (character) =>
-    Array.from(
-      { length: character.length },
-      (_, index) => `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`,
-    ).join(""),
-  );
+  json.replace(characters, (character) => {
+    let escapes = "";
+    for (let index = 0; index < character.length; index += 1) {
+      escapes += `\\u${character.charCodeAt(index).toString(16).padStart(4, "0")}`;
+    }
+    return escapes;
+  });
 
 const NOT_ASCII = /[^ -~]/gu;
 const INVISIBLE = /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800]/gu;
