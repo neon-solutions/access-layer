@@ -2,7 +2,7 @@ import { Console, Context, Effect, Layer, Predicate, Redacted } from "effect";
 import { FetchHttpClient, HttpClientError } from "effect/http";
 
 import { agentApi, waitForApproval } from "../api/client.ts";
-import type { ApprovalPending } from "../api/errors.ts";
+import { type ApprovalPending, Unauthorized } from "../api/errors.ts";
 import { signRequest } from "./agent-key.ts";
 import { Credentials } from "./credentials.ts";
 import { CliFailure } from "./failure.ts";
@@ -39,8 +39,9 @@ export class Connection extends Context.Service<
           ? Effect.succeed(credential.token)
           : signRequest({ baseUrl, key: credential.key }).pipe(
               Effect.map((token) => Redacted.make(token)),
-              // Our own key signs, so this only fails when the stored key was edited.
-              Effect.orDie,
+              Effect.mapError(
+                () => new Unauthorized({ message: "The saved key cannot sign requests" }),
+              ),
             ),
     });
 

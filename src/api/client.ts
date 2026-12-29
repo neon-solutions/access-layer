@@ -4,7 +4,7 @@ import { HttpApiClient, HttpApiMiddleware } from "effect/http-api";
 
 import { parseSecretPath } from "../core/references.ts";
 import { AccessLayerApi } from "./api.ts";
-import type { ApprovalPending } from "./errors.ts";
+import type { ApprovalPending, Unauthorized } from "./errors.ts";
 import { AgentCredential } from "./middleware.ts";
 import type { AccessRequest, AgentAccess, Secret, UpdateSecret } from "./schema.ts";
 
@@ -14,7 +14,7 @@ const WAIT_SECONDS = 25;
 /** The agent endpoints as Effects. `bearer` runs for every request, so it can sign each one. */
 export const agentApi = Effect.fn("client.make_agent_api")(function* (options: {
   readonly baseUrl: string;
-  readonly bearer: Effect.Effect<Redacted.Redacted>;
+  readonly bearer: Effect.Effect<Redacted.Redacted, Unauthorized>;
 }) {
   const client = yield* HttpClient.HttpClient;
   const credential = HttpApiMiddleware.layerClientSecurity(
