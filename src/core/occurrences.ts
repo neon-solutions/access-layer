@@ -115,18 +115,21 @@ export const finderOf = (values: ReadonlyArray<string>) => {
   };
 };
 
+/** What has a meaning in a regular expression. */
+const SYNTAX = /[$()*+.?[\\\]^{|}]/gu;
+
 /**
  * Like `finderOf`, for texts that usually have none of the values. It reads the values only when a
  * text has the first characters of one. No value has fewer than `shortest`.
  */
 export const lazyFinderOf = (values: ReadonlyArray<string>, shortest: number) => {
+  if (values.length === 0) return () => [];
   const starts = new Set(values.map((value) => value.slice(0, shortest)));
+  // It has no `u`, because a start can end in the middle of a character of two units.
+  const hasStart = new RegExp(
+    [...starts].map((start) => start.replaceAll(SYNTAX, "\\$&")).join("|"),
+  );
   let find: ReturnType<typeof finderOf> | undefined;
-  return (text: string): ReadonlyArray<Stretch> => {
-    for (let at = 0; at + shortest <= text.length; at += 1) {
-      if (starts.has(text.slice(at, at + shortest)))
-        return (find ??= finderOf(values))(text).stretches;
-    }
-    return [];
-  };
+  return (text: string): ReadonlyArray<Stretch> =>
+    hasStart.test(text) ? (find ??= finderOf(values))(text).stretches : [];
 };

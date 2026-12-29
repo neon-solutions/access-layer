@@ -70,11 +70,15 @@ const withoutSecrets = (text: string, values: ReadonlyArray<string>) => {
     .join("");
 };
 
-// `a` and `b` overlap. The others have a meaning in JSON or in a regular expression.
+// `a` and `b` overlap. The others have a meaning in JSON or in a regular expression. There is no
+// `\`, because `\/` can be how JSON writes `/`, and then it belongs to a secret that starts with `/`.
 const letters = fc.constantFrom("a", "a", "b", "b", "$", '"', "\n", ".", "🔑");
+/** All characters with a meaning in a regular expression. */
+const MEANINGFUL = ["$()*+.", "?[\\]^{", "|}-/ab"] as const;
 const secret = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
   { weight: 1, arbitrary: fc.string({ unit: letters, minLength: 16, maxLength: 20 }) },
+  { weight: 1, arbitrary: fc.constantFrom(...MEANINGFUL) },
 );
 const LONG_TEXT = " and more".repeat(170);
 /** The end of every secret, also of one with 20 characters that have two units. */
@@ -146,6 +150,8 @@ oracleProperty<Text, string>({
       "too short",
       "long text",
       "longest secret",
+      "starts with a meaning",
+      "six characters end in a pair",
       "clean",
     ],
     constructed: [
@@ -267,6 +273,16 @@ oracleProperty<Text, string>({
           pieces: [whole(0, "x")],
         }),
       },
+      ...MEANINGFUL.map((start) => ({
+        name: `a secret that starts with ${start}`,
+        enters: ["starts with a meaning"],
+        build: (): Text => ({ start: "", secrets: [start], pieces: [whole(0, "x")] }),
+      })),
+      {
+        name: "a secret whose sixth character is the first half of an emoji",
+        enters: ["six characters end in a pair"],
+        build: (): Text => ({ start: "", secrets: ["aabba🔑"], pieces: [whole(0, "x")] }),
+      },
       {
         name: "a text without a secret",
         enters: ["clean"],
@@ -320,6 +336,12 @@ oracleProperty<Text, string>({
         : []),
       ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
       ...(starts.some(({ value }) => value.length === LONGEST) ? ["longest secret"] : []),
+      ...(starts.some(({ value }) => MEANINGFUL.some((start) => value.startsWith(start)))
+        ? ["starts with a meaning"]
+        : []),
+      ...(starts.some(({ value }) => /[\uD800-\uDBFF]$/.test(value.slice(0, SHORTEST)))
+        ? ["six characters end in a pair"]
+        : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))
         ? ["too short"]
         : []),
