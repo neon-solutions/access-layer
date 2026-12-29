@@ -360,7 +360,10 @@ export class Grants extends Context.Service<
         ).pipe(orUnavailable("Saving the decision"));
         const row = yield* firstOr(
           decided,
-          new NotFound({ message: "Somebody answered this request, or the agent changed it. Load the list again." }),
+          new NotFound({
+            message:
+              "Somebody answered this request, or the agent changed it. Load the list again.",
+          }),
         );
         if (approve) {
           yield* replaceOthers(
