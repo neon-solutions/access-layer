@@ -284,7 +284,8 @@ export class Gateway extends Context.Service<
           return yield* new UpstreamError({ message: `There is no tool ${capability} right now` });
         }
         const { server, tool } = found;
-        const redact = redactor(yield* secrets.seenBy({ organizationId, agentId: agent.agentId }));
+        const seen = yield* secrets.seenBy({ organizationId, agentId: agent.agentId });
+        const redact = redactor(seen);
         // The entry comes first, so that a crash can't hide a call that happened.
         const entry = {
           organizationId: agent.organizationId,
@@ -308,7 +309,8 @@ export class Gateway extends Context.Service<
           },
         });
         if (input.onStart) yield* input.onStart;
-        return yield* connections.callTool({ server, tool, arguments: input.arguments }).pipe(
+        const call = { server, tool, arguments: input.arguments, hiddenInErrors: seen };
+        return yield* connections.callTool(call).pipe(
           Effect.tapError((error) =>
             audit.record({
               ...entry,

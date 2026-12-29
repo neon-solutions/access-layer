@@ -100,7 +100,9 @@ export const startTracker = async (
   const handlers = toolkit.toLayer({
     add: ({ a, b }) => Effect.succeed({ sum: a + b }),
     create_issue: ({ title }) => {
-      if (title === "invalid") return Effect.fail(new IssueError({ message: "Invalid title" }));
+      const [, rest] = /^invalid(.*)$/u.exec(title) ?? [];
+      if (rest !== undefined)
+        return Effect.fail(new IssueError({ message: `Invalid title${rest}` }));
       return Effect.sync(() => ({ number: state.issues.push(title) }));
     },
     delete_repo: ({ repo }) =>

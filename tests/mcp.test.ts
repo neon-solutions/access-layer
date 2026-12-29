@@ -169,6 +169,23 @@ describe("credentials", () => {
     await app.owner("PATCH", "/api/v1/secrets/default/SEEN", { value: "sk-second-value" });
     expect(await leak()).toEqual(redacted);
   });
+
+  it("do not reach the audit log in an error, when one is a part of another one", async () => {
+    const login = `${TRACKER_KEY}:password-of-the-login`;
+    await app.owner("POST", "/api/v1/secrets", { name: "LOGIN", value: login });
+    const agent = await app.createAgent([
+      { capability: "secrets.read.default.LOGIN" },
+      { capability: "tools.tracker.create_issue" },
+    ]);
+    await agent.call("GET", "/secrets/default/LOGIN");
+    const call = await agent.call("POST", "/tools/tracker/create_issue", {
+      arguments: { repo: "a/b", title: `invalid: ${login}` },
+    });
+    expect(call.body.message).toBe("Invalid title: [redacted]");
+    const log = await app.owner("GET", `/api/v1/audit?actorId=${agent.id}`);
+    const entry = log.body.find(({ action }: { action: string }) => action === "tool.result");
+    expect(entry.detail.error).toBe("Invalid title: [redacted]");
+  });
 });
 
 describe("the health of a server", () => {

@@ -92,6 +92,8 @@ export class Connections extends Context.Service<
       readonly server: ServerTarget;
       readonly tool: StoredTool;
       readonly arguments: Readonly<Record<string, unknown>>;
+      /** Other secrets that an error must not contain, because errors are logged. */
+      readonly hiddenInErrors: ReadonlyArray<string>;
     }) => Effect.Effect<unknown, ToolFailed | SignInRequired | UpstreamError | Unavailable>;
   }
 >()("access-layer/Connections") {
@@ -236,12 +238,14 @@ export class Connections extends Context.Service<
 
     /**
      * Runs one operation. A 401 means that nothing ran, so a refreshed token gets a second try. The
-     * same goes for a session that the server dropped. `redact` removes the credentials that were
-     * sent, because servers repeat them in answers.
+     * same goes for a session that the server dropped. `sent` has the credentials that were sent,
+     * because servers repeat them in answers. One secret can be a part of another one, so all that
+     * have to be hidden in a text go to the same `redactor`.
      */
     const using = <A>(
       server: ServerTarget,
       use: (client: McpClient.McpClient) => Effect.Effect<A, McpClientError.McpClientError>,
+      hiddenInErrors: ReadonlyArray<string> = [],
     ) => {
       const sent: Array<string> = [];
       const attempt = (fresh: Credentials) =>
@@ -275,15 +279,17 @@ export class Connections extends Context.Service<
                 ).pipe(Effect.flatMap(attempt))
               : Effect.fail(error),
           ),
-          Effect.catchTag("McpClientError", (error) => Effect.fail(explain(server, error, sent))),
+          Effect.catchTag("McpClientError", (error) =>
+            Effect.fail(explain(server, error, [...sent, ...hiddenInErrors])),
+          ),
         );
-        return { result, redact: redactor(sent) };
+        return { result, sent };
       });
     };
 
     return Connections.of({
       listTools: Effect.fn("connections.list_tools")(function* (server) {
-        const { result: found, redact } = yield* using(server, (client) =>
+        const { result: found, sent } = yield* using(server, (client) =>
           Effect.map(client.listTools({ limits: { maxPages: MAX_TOOL_PAGES } }), (tools) => ({
             protocol: client.protocolVersion,
             tools,
@@ -298,6 +304,7 @@ export class Connections extends Context.Service<
             () => new UpstreamError({ message: `${server.name} describes its tools incorrectly` }),
           ),
         );
+        const redact = redactor(sent);
         return {
           protocol: found.protocol,
           tools: tools.map((tool) => ({
@@ -318,12 +325,17 @@ export class Connections extends Context.Service<
             message: `${server.name}: The arguments are larger than 2 MB, so the tool was not called.`,
           });
         }
-        const { result, redact } = yield* using(server, (client) =>
-          client.callTool({ tool, arguments: input.arguments }, { timeout: CALL_TIMEOUT }),
+        const { result, sent } = yield* using(
+          server,
+          (client) =>
+            client.callTool({ tool, arguments: input.arguments }, { timeout: CALL_TIMEOUT }),
+          input.hiddenInErrors,
         );
-        if (result.isError)
+        if (result.isError) {
+          const redact = redactor([...sent, ...input.hiddenInErrors]);
           return yield* new ToolFailed({ message: redact(toolErrorText(result)) });
-        return mapStrings(toolValue(result), redact);
+        }
+        return mapStrings(toolValue(result), redactor(sent));
       }),
     });
   });
