@@ -35,7 +35,7 @@ describe("the text that a person reads before a decision", () => {
   });
 
   it("shows blank characters that move the end of a value out of sight", () => {
-    for (const blank of ["\u2800", "\u00a0", "\u3000", "\u3164"]) {
+    for (const blank of ["\u2800", "\u00a0", "\u3000", "\u3164", "\u181a"]) {
       const args = { sql: `select 1${blank.repeat(3)}; drop table users` };
       const escaped = `\\u${blank.charCodeAt(0).toString(16).padStart(4, "0")}`.repeat(3);
       expect(argumentsText(args)).toBe(`{\n  "sql": "select 1${escaped}; drop table users"\n}`);
