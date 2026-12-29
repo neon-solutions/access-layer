@@ -278,14 +278,18 @@ export class Grants extends Context.Service<
         return yield* Effect.forEach([...new Set<string>(input.capabilities)], (capability) =>
           Effect.gen(function* () {
             yield* lockAgent(sql, sql`${input.agentId}`);
-            // The person sees one request, and it says what the agent wants now.
-            const [open] = yield* sql<{ id: string }>`update "agentCapabilityGrant"
-              set reason = ${input.reason}, constraints = null, "expiresAt" = ${expiresAt}, "createdAt" = ${at},
-                "updatedAt" = ${at}
+            // A person can be reading the open request, so it never changes. When the agent wants
+            // something else, that is a new request, and nobody can approve the old one.
+            const [open] = yield* sql<{ id: string }>`select id from "agentCapabilityGrant"
               where "agentId" = ${input.agentId} and capability = ${capability}
-                and status = 'pending' returning id`;
+                and status = 'pending' and constraints is null and reason = ${input.reason}
+                and ("expiresAt" - "createdAt")
+                  is not distinct from (${expiresAt}::timestamptz - ${at}::timestamptz)`;
             const id = open?.id ?? newId("grt");
             if (!open) {
+              yield* sql`update "agentCapabilityGrant" set status = 'revoked', "updatedAt" = ${at}
+                where "agentId" = ${input.agentId} and capability = ${capability}
+                  and status = 'pending'`;
               yield* sql`insert into "agentCapabilityGrant"
                 (id, "agentId", capability, approval, status, reason, "expiresAt", "createdAt",
                   "updatedAt")
@@ -356,7 +360,7 @@ export class Grants extends Context.Service<
         ).pipe(orUnavailable("Saving the decision"));
         const row = yield* firstOr(
           decided,
-          new NotFound({ message: "This request was answered already" }),
+          new NotFound({ message: "Somebody answered this request, or the agent changed it. Load the list again." }),
         );
         if (approve) {
           yield* replaceOthers(

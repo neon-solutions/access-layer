@@ -801,7 +801,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       "For every order of changes, a sink gets each saved entry once, with its hash, the entries of one change after those of the change before it, and nothing about a change that was not saved. A sink that fails or hangs stops neither the change nor the other sink.",
     authority:
       'docs/security.md, "Audit log": a change and its entry are saved together, or neither, and what a sink gets.',
-    limits: "Changes one after the other.",
+    limits: "Changes one after the other, on a server that does not stop in between.",
   },
   histories: {
     arbitrary: fc.record({

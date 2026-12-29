@@ -19,7 +19,9 @@ The laws:
   after. README.md, "Access". Whether a person adds a grant or approves a request
   makes no difference.
 - "open requests": After every sequence, the open requests are the ones that nobody answered, once
-  for each capability, with the latest reason and duration. The same section.
+  for each capability, with the latest reason and duration. A request never changes, because a person
+  can be reading it. An agent that asks for something else gets a new one, and nobody can answer the
+  one before. The same section.
 - "answers": Each change succeeds exactly when its grant or request is still open, and `revoke`
   names every grant that still includes the capability. The same section.
 - "history": The list of an agent shows every grant and request that ever was, the newest first, with
@@ -243,6 +245,10 @@ const describeRequest = (entry: Entry) =>
     "Claude",
   ].join(", ");
 
+/** `request` has no limits. The driver adds them after it, like the registration of an agent. */
+const isSame = (open: Entry, asked: Pick<Entry, "asked" | "reason">) =>
+  open.askedRepo === null && open.asked === asked.asked && open.reason === asked.reason;
+
 const ask = (
   entries: ReadonlyArray<Entry>,
   of: Capability,
@@ -250,9 +256,11 @@ const ask = (
 ): ReadonlyArray<Entry> => {
   const at = entries.findIndex((entry) => entry.capability === of && isRequest(entry));
   const open = entries[at];
-  return open
-    ? entries.with(at, { ...open, ...asked })
-    : [...entries, { capability: of, ...asked, given: null, closed: null }];
+  if (open && isSame(open, asked)) return entries.with(at, { ...open, askedRepo: asked.askedRepo });
+  return [
+    ...(open ? entries.with(at, { ...open, closed: "revoked" }) : entries),
+    { capability: of, ...asked, given: null, closed: null },
+  ];
 };
 
 const repoOf = (limit: Limits) => (limit === "{}" ? null : limit);
@@ -301,7 +309,16 @@ const step = ({ now, entries }: World, command: Command): Step => {
       const after = names.reduce<ReadonlyArray<Entry>>((all, of) => ask(all, of, asked), entries);
       return [
         { now, entries: after },
-        names.map((of) => describeRequest({ capability: of, ...asked, given: null, closed: null })),
+        names.map((of) =>
+          describeRequest(
+            after.findLast((entry) => entry.capability === of && isRequest(entry)) ?? {
+              capability: of,
+              ...asked,
+              given: null,
+              closed: null,
+            },
+          ),
+        ),
         names.map((of) => ({
           by: "agent" as const,
           action: "access.request",
@@ -448,20 +465,15 @@ const WISH = {
   repo: null,
   reason: "Deploy",
 } as const;
-const approve = (lasts: number | null | "asked", limit: Limits = null): Command => ({
-  do: "approve",
-  back: 0,
-  approval: "required",
-  repo: limit,
-  minutes: lasts,
-});
+const approve = (lasts: number | null | "asked", limit: Limits = null) =>
+  ({ do: "approve", back: 0, approval: "required", repo: limit, minutes: lasts }) as const;
 
 oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
   id: "grants/over-time",
   owns: ["src/services/grants.ts"],
   law: {
     statement:
-      "After every sequence of changes, exactly the grants count that a person gave, that nobody revoked, that are not over, and that no lasting grant for the same capability came after. The open requests are the unanswered ones, once for each capability. A change succeeds exactly when its grant or request is open. The list shows the whole history, and each change writes one entry that says who changed what.",
+      "After every sequence of changes, exactly the grants count that a person gave, that nobody revoked, that are not over, and that no lasting grant for the same capability came after. The open requests are the unanswered ones, once for each capability. A request never changes, and asking for something else closes it. A change succeeds exactly when its grant or request is open. The list shows the whole history, and each change writes one entry that says who changed what.",
     authority:
       'README.md, "Access": how grants with and without an expiry replace each other, and what the list of an agent shows. docs/security.md, "Audit log": what the entry of a grant says.',
     limits: "One agent, and changes one after the other.",
@@ -482,6 +494,8 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       "replaced after its end",
       "revoked elsewhere",
       "asked again",
+      "asked for something else",
+      "answered what was replaced",
       "asked without a reason",
       "asked with limits",
       "empty limits",
@@ -544,12 +558,36 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       },
       {
         name: "an agent asks again, now without a reason",
-        enters: ["asked again", "asked without a reason"],
+        enters: ["asked for something else", "asked without a reason"],
         build: () => [
           request("tools.a.x", 5),
           { do: "wait", minutes: 1 },
           request("tools.a.x", null, NO_REASON),
         ],
+      },
+      {
+        name: "an agent asks for the same again",
+        enters: ["asked again"],
+        build: () => [
+          request("tools.a.x", 5),
+          { do: "wait", minutes: 1 },
+          request("tools.a.x", 5),
+          approve("asked"),
+        ],
+      },
+      {
+        name: "an agent asks for more time while a person reads the request",
+        enters: ["asked for something else", "answered what was replaced"],
+        build: () => [
+          request("tools.a.x", 5),
+          request("tools.a.x", null),
+          { ...approve("asked"), back: 1 },
+        ],
+      },
+      {
+        name: "an agent asks without limits while a person reads the request",
+        enters: ["asked for something else", "answered what was replaced"],
+        build: () => [{ ...WISH, repo: "api" }, WISH, { ...approve("asked"), back: 1 }],
       },
       {
         name: "an agent gets the limits that it asked for",
@@ -585,6 +623,12 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       });
       const names = open(after).map((entry) => entry.capability);
       const over = before.entries.filter((entry) => !entry.closed && isOver(entry, before.now));
+      const waiting = before.entries.flatMap((entry, at) =>
+        isRequest(entry) && each.do === "request" && each.capabilities.includes(entry.capability)
+          ? [after.entries[at]]
+          : [],
+      );
+      const closed = waiting.filter((entry) => entry?.closed === "revoked");
       const states: ReadonlyArray<readonly [string, boolean]> = [
         ["lasting grant replaces a wider one", each.do === "add" && lost],
         ["approval replaces a wider one", each.do === "approve" && lost],
@@ -606,12 +650,13 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
             over.some((entry) => entry.capability === each.capability),
         ],
         ["revoked elsewhere", each.do === "revoke" && Boolean(each.elsewhere) && names.length > 0],
+        ["asked again", each.do === "request" && waiting.length > 0 && closed.length === 0],
+        ["asked for something else", each.do === "request" && closed.length > 0],
         [
-          "asked again",
-          each.do === "request" &&
-            before.entries.some(
-              (entry) => isRequest(entry) && each.capabilities.includes(entry.capability),
-            ),
+          "answered what was replaced",
+          each.do === "approve" &&
+            before.entries.at(-1 - each.back)?.given === null &&
+            before.entries.at(-1 - each.back)?.closed === "revoked",
         ],
         ["asked with limits", each.do === "request" && each.repo !== null],
         ["empty limits", (each.do === "add" || each.do === "approve") && each.repo === "{}"],
@@ -843,7 +888,7 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
   ],
 });
 
-const CHANGES = ["give api", "give web", "approve", "ask"] as const;
+const CHANGES = ["give api", "give web", "approve", "ask", "ask for something else"] as const;
 type Overlapping = (typeof CHANGES)[number];
 interface AtOnce {
   /** The second one starts before the first one is saved. */
@@ -861,7 +906,7 @@ oracleProperty<AtOnce, Result>({
   owns: ["src/services/grants.ts"],
   law: {
     statement:
-      "Two changes for the same capability at the same time end like the same changes one after the other. One lasting grant is left, and one open request at most.",
+      "Two changes for the same capability at the same time end like the same changes one after the other. One lasting grant is left, and one open request at most. An approval counts only for the request that the person read.",
     authority:
       'README.md, "Access": a grant without an expiry replaces the earlier ones for the same capability.',
     limits: "Two changes. PGlite has one connection, so they overlap only on Postgres.",
@@ -872,7 +917,13 @@ oracleProperty<AtOnce, Result>({
     }),
     runs: 10,
     fixedSeeds: [1],
-    states: ["two grants", "a grant and an answer", "two requests", "two answers"],
+    states: [
+      "two grants",
+      "a grant and an answer",
+      "two requests",
+      "two answers",
+      "another request and an answer",
+    ],
     constructed: [
       {
         name: "two people give access",
@@ -899,24 +950,35 @@ oracleProperty<AtOnce, Result>({
         enters: ["two answers"],
         build: () => ({ changes: ["approve", "approve"] }),
       },
+      {
+        name: "the agent asks for something else while a person approves",
+        enters: ["another request and an answer"],
+        build: () => ({ changes: ["ask for something else", "approve"] }),
+      },
     ],
   },
   reached: ({ changes: [first, second] }) => {
     const gives = [first, second].filter((each) => each.startsWith("give")).length;
     if (gives === 2) return ["two grants"];
-    if (first === second) return [first === "ask" ? "two requests" : "two answers"];
+    if (first === second) return [first === "approve" ? "two answers" : "two requests"];
+    if (first === "ask for something else" && second === "approve") {
+      return ["another request and an answer"];
+    }
     return gives === 1 && [first, second].includes("approve") ? ["a grant and an answer"] : [];
   },
   // A request is open at the start, except when the agent asks twice.
   model: ({ changes }) => {
     let open = changes.every((each) => each === "ask") ? 0 : 1;
+    let isFirst = true;
     let counts: ReadonlyArray<string> = [];
     const answers = changes.map((each) => {
-      if (each === "ask") {
+      if (each === "ask" || each === "ask for something else") {
+        // The same request stays open. Everything else is a new one.
+        isFirst = isFirst && open === 1 && each === "ask";
         open = 1;
         return "saved";
       }
-      if (each === "approve" && open === 0) return "NotFound";
+      if (each === "approve" && !(open === 1 && isFirst)) return "NotFound";
       open = 0;
       counts = [each === "approve" ? "everything" : each.slice("give ".length)];
       return "saved";
@@ -929,25 +991,27 @@ oracleProperty<AtOnce, Result>({
         await services.get();
       const agentId = await createAgent();
       const actor = { type: "user", id: userId, name: userName } as const;
-      const askAgain = Effect.gen(function* () {
+      const askFor = Effect.fnUntraced(function* (reason: string) {
         const grants = yield* Grants;
         return yield* grants.request({
           organizationId,
           agentId,
           capabilities: ["tools.a.x"],
-          reason: "Deploy",
+          reason,
           actor,
         });
       });
       const requestId = changes.every((each) => each === "ask")
         ? ""
-        : String((await run(askAgain))[0]?.id);
+        : String((await run(askFor("Deploy")))[0]?.id);
       const make = (change: Overlapping) =>
         Effect.gen(function* () {
           const grants = yield* Grants;
           switch (change) {
             case "ask":
-              return yield* askAgain;
+              return yield* askFor("Deploy");
+            case "ask for something else":
+              return yield* askFor("Fix the build");
             case "approve":
               return yield* grants.decide({
                 organizationId,

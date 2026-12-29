@@ -112,7 +112,7 @@ oracleProperty<Text, string>({
     arbitrary: textArbitrary,
     runs: 300,
     fixedSeeds: [1],
-    states: ["overlap", "touch", "repeats itself", "too short", "clean"],
+    states: ["overlap", "touch", "repeats itself", "same start", "too short", "clean"],
     constructed: [
       {
         name: "the end of one secret is the start of the next one",
@@ -133,6 +133,14 @@ oracleProperty<Text, string>({
         build: (): Text => ({
           secrets: ["aaaaaa"],
           pieces: [whole(0), { secret: 0, from: 3, to: 9, other: "x" }],
+        }),
+      },
+      {
+        name: "two secrets that start with the same six characters",
+        enters: ["same start"],
+        build: (): Text => ({
+          secrets: ["aaabbba", "aaabbbb"],
+          pieces: [whole(0, " "), whole(1, " ")],
         }),
       },
       {
@@ -166,6 +174,12 @@ oracleProperty<Text, string>({
         ? ["overlap"]
         : []),
       ...(pairs.some(([a, b]) => a.end === b.at) ? ["touch"] : []),
+      ...(pairs.some(
+        ([a, b]) =>
+          a.value !== b.value && a.value.slice(0, SHORTEST) === b.value.slice(0, SHORTEST),
+      )
+        ? ["same start"]
+        : []),
       ...(pairs.some(([a, b]) => a.value === b.value && a.at < b.at && b.at < a.end)
         ? ["repeats itself"]
         : []),
