@@ -34,7 +34,10 @@ test("the QuickJS module can run another program after WebAssembly memory grows"
   const program = (code: string) =>
     runProgram({
       code,
-      tools: [{ server: "math", name: "add" }],
+      tools: [
+        { server: "math", name: "add" },
+        { server: "math", name: "slow-sum" },
+      ],
       callTool: ({ server, name, json }) => {
         sent += 1;
         return add({ server, name, arguments: JSON.parse(json) });
@@ -44,7 +47,8 @@ test("the QuickJS module can run another program after WebAssembly memory grows"
       onCompute: () => {},
     });
 
-  // A call can grow memory when creating its promise. An awaited job can grow it again.
+  // Keep this as the first direct run on a fresh module. Both the tool list and the
+  // pending promises affect which allocation first grows the WebAssembly heap.
   expect(await program("for (let a = 0; a < 12000; a++) tools.math.add({ a, b: 1 });")).toEqual({
     result: { type: "completed", value: null, logs: [] },
     intact: true,
