@@ -1063,10 +1063,8 @@ oracleProperty<AtOnce, Result>({
       const created = [...new Set(answers)].filter(
         (answer) => answer !== requestId && saved.some(({ id }) => id === answer),
       );
-      const nameOf = (id: string) => {
-        const name = id === requestId ? "first" : `new ${created.indexOf(id) + 1}`;
-        return `${name}: ${saved.find((grant) => grant.id === id)?.reason ?? "not saved"}`;
-      };
+      const nameOf = (id: string, reason = saved.find((grant) => grant.id === id)?.reason) =>
+        `${id === requestId ? "first" : `new ${created.indexOf(id) + 1}`}: ${reason ?? "not saved"}`;
       observe(
         "answers",
         answers.map((answer) =>
@@ -1084,7 +1082,10 @@ oracleProperty<AtOnce, Result>({
           const open = yield* grants.requests({ organizationId });
           observe(
             "open",
-            open.filter((each) => each.agentId === agentId).map(({ id }) => nameOf(id)),
+            open
+              .filter((each) => each.agentId === agentId)
+              // What the approver reads, and not what the history says.
+              .map(({ id, reason }) => nameOf(id, reason ?? "none")),
           );
         }),
       );

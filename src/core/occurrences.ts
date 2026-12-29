@@ -4,24 +4,14 @@ export interface Stretch {
   readonly end: number;
 }
 
-/** For each length of a start of `value`: how long the longest start is that it also ends with. */
-const overlapsOf = (value: string) => {
-  const overlaps = new Uint32Array(value.length);
-  let length = 0;
-  for (const index of overlaps.subarray(1).keys()) {
-    const at = index + 1;
-    while (length > 0 && value[at] !== value[length]) length = overlaps[length - 1] ?? 0;
-    if (value[at] === value[length]) length += 1;
-    overlaps[at] = length;
-  }
-  return overlaps;
-};
-
-/** Adds a stretch that starts after the others. One that overlaps or touches the last joins it. */
+/** Adds a stretch. One that overlaps or touches the last joins it. */
 const add = (stretches: Array<Stretch>, next: Stretch) => {
   const last = stretches.at(-1);
   if (last && next.start <= last.end) {
-    stretches[stretches.length - 1] = { start: last.start, end: Math.max(last.end, next.end) };
+    stretches[stretches.length - 1] = {
+      start: Math.min(last.start, next.start),
+      end: Math.max(last.end, next.end),
+    };
   } else {
     stretches.push(next);
   }
@@ -32,97 +22,95 @@ const add = (stretches: Array<Stretch>, next: Stretch) => {
 export const joined = (stretches: ReadonlyArray<Stretch>) =>
   stretches.toSorted((a, b) => a.start - b.start).reduce<Array<Stretch>>(add, []);
 
-const makeSearch = (value: string) => {
-  let known: Uint32Array | undefined;
-  return (text: string) => {
-    const overlaps = (known ??= overlapsOf(value));
-    const stretches: Array<Stretch> = [];
-    /** How many characters of the value the text before `at` ends with. */
-    let length = 0;
-    const read = (at: number) => {
-      while (length > 0 && text[at] !== value[length]) length = overlaps[length - 1] ?? 0;
-      if (text[at] === value[length]) length += 1;
-      if (length === value.length) {
-        add(stretches, { start: at + 1 - length, end: at + 1 });
-        length = overlaps[length - 1] ?? 0;
-      }
-    };
-    for (let at = 0; at < text.length; at += 1) {
-      if (length === 0) {
-        const next = text.indexOf(value, at);
-        // Without another one, only the end of the text can still be the start of the value.
-        at = Math.max(at, next === -1 ? text.length - value.length : next);
-      }
-      read(at);
-    }
-    return { stretches, unfinished: length };
-  };
-};
+const NO_CODE = -1;
 
 /**
- * Finds every occurrence of the values, also when one starts inside another one. The time grows
- * with the length of the text and not with the number of occurrences.
+ * Finds every occurrence of the values, also when one starts inside another one. This is the
+ * algorithm of Aho and Corasick: it reads a text once for all values, so the time grows neither
+ * with their number nor with the number of occurrences.
+ *
+ * Each start of a value has a number, and 0 is the empty one. A value shares the numbers of the
+ * starts that an earlier value has, and the rest get the next ones. So most of the search fits into
+ * arrays, which need 16 bytes for a character.
  */
 export const finderOf = (values: ReadonlyArray<string>) => {
-  const searches = [...new Set(values)].filter((value) => value !== "").map(makeSearch);
-  return (text: string) => {
-    const found = searches.map((search) => search(text));
-    return {
-      stretches: joined(found.flatMap(({ stretches }) => stretches)),
-      /** How many characters at the end of the text can be the start of a value. */
-      unfinished: Math.max(0, ...found.map(({ unfinished }) => unfinished)),
-    };
+  const size = values.reduce((sum, value) => sum + value.length, 1);
+  /** The last character of a start, unless it is in `branches`. Without it, it is the one before. */
+  const codes = new Int32Array(size + 1).fill(NO_CODE);
+  /** Where a value goes on in another way than the earlier ones, by the next character. */
+  const branches = new Map<number, Map<number, number>>();
+  const lengths = new Uint32Array(size);
+  /** The longest end of a start that is a start, too. */
+  const shorter = new Uint32Array(size);
+  /** The length of the longest value that a start ends with. */
+  const found = new Uint32Array(size);
+
+  const longerWith = (start: number, code: number) =>
+    codes[start + 1] === code ? start + 1 : branches.get(start)?.get(code);
+  /** The longest end of a text that is a start, after the next character. */
+  const after = (start: number, code: number) => {
+    let at = start;
+    let next = longerWith(at, code);
+    while (next === undefined && at > 0) {
+      at = shorter[at] ?? 0;
+      next = longerWith(at, code);
+    }
+    return next ?? 0;
   };
-};
 
-/** Enough to tell most values apart, also URLs of one server and tokens of one issuer. */
-const LONGEST_START = 128;
-
-/**
- * Like `finderOf`, for many values and many small texts. It looks at each place of a text for the
- * start of a value. Only values that can be longer than their start are searched, when it is there.
- * No value has fewer characters than `shortest`.
- */
-export const lookupOf = (values: ReadonlyArray<string>, shortest: number) => {
-  const byStart = Map.groupBy(values, (value) => value.slice(0, LONGEST_START));
-  const starts = [...byStart.keys()].toSorted();
-  /** The longest other start that this one starts with, or an empty text. */
-  const shorterOf = new Map<string, string>();
-  const longerThan = new Map<string, ReturnType<typeof finderOf>>();
-  let previous = "";
-  for (const start of starts) {
-    let shorter = previous;
-    while (!start.startsWith(shorter)) shorter = shorterOf.get(shorter) ?? "";
-    shorterOf.set(start, shorter);
-    if (start.length === LONGEST_START) longerThan.set(start, finderOf(byStart.get(start) ?? []));
-    previous = start;
+  let last = 0;
+  for (const value of values) {
+    let start = 0;
+    let index = 0;
+    // After its end, a value has the code `NaN`, and nothing goes on with that.
+    for (let next; (next = longerWith(start, value.charCodeAt(index))); index += 1) start = next;
+    if (index < value.length) {
+      // The rest is new. Its first character is a branch, and the others follow it in `codes`.
+      const longer = branches.get(start) ?? new Map<number, number>();
+      branches.set(start, longer.set(value.charCodeAt(index), last + 1));
+      for (const from = index; index < value.length; index += 1) {
+        last += 1;
+        lengths[last] = index + 1;
+        if (index > from) codes[last] = value.charCodeAt(index);
+      }
+      start = last;
+    }
+    found[start] = value.length;
   }
-  const groups = Map.groupBy(starts, (start) => start.slice(0, shortest));
 
-  /** The longest start that `text` starts with. It is the last one before `text`, or in that one. */
-  const longestIn = (text: string) => {
-    const group = groups.get(text.slice(0, shortest)) ?? [];
-    let [low, high] = [0, group.length];
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if ((group[middle] ?? "") <= text) low = middle + 1;
-      else high = middle;
-    }
-    let start = group[low - 1] ?? "";
-    while (!text.startsWith(start)) start = shorterOf.get(start) ?? "";
-    return start;
+  // From short to long, because `after` needs what is known about shorter ones.
+  const queue = new Uint32Array(size);
+  let queued = 1;
+  const enqueue = (start: number, code: number, longer: number) => {
+    queue[queued] = longer;
+    queued += 1;
+    const end = start === 0 ? 0 : after(shorter[start] ?? 0, code);
+    shorter[longer] = end;
+    found[longer] ||= found[end] ?? 0;
   };
+  for (const start of queue.subarray(0, last + 1)) {
+    const code = codes[start + 1] ?? NO_CODE;
+    if (code !== NO_CODE) enqueue(start, code, start + 1);
+    for (const [other, longer] of branches.get(start) ?? []) enqueue(start, other, longer);
+  }
 
-  return (text: string): ReadonlyArray<Stretch> => {
+  const isWhole = (start: number) => codes[start + 1] === NO_CODE && !branches.has(start);
+
+  return (text: string) => {
     const stretches: Array<Stretch> = [];
-    const searches = new Set<ReturnType<typeof finderOf>>();
-    for (const from of Array(text.length).keys()) {
-      const start = longestIn(text.slice(from, from + LONGEST_START));
-      const search = longerThan.get(start);
-      if (search) searches.add(search);
-      const value = search ? (shorterOf.get(start) ?? "") : start;
-      if (value !== "") add(stretches, { start: from, end: from + value.length });
+    let start = 0;
+    for (let at = 0; at < text.length; at += 1) {
+      start = after(start, text.charCodeAt(at));
+      const length = found[start] ?? 0;
+      if (length > 0) add(stretches, { start: at + 1 - length, end: at + 1 });
     }
-    return [...stretches, ...[...searches].flatMap((search) => search(text).stretches)];
+    // Nothing can follow in a whole value, but its end can be the start of another one.
+    while (start > 0 && isWhole(start)) start = shorter[start] ?? 0;
+    return {
+      /** They can overlap. */
+      stretches,
+      /** How many characters at the end of the text can be the start of a value. */
+      unfinished: lengths[start] ?? 0,
+    };
   };
 };

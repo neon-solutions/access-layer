@@ -48,9 +48,12 @@ import { almostEscapes, attempt, byCheckpoint } from "./support.ts";
 const MARKER = "[redacted]";
 const SHORTEST = 6;
 
-/** Which characters belong to an occurrence of one of the values. */
+/** The units of UTF-16, which a string counts. `🔑` has two of them. */
+const unitsOf = (text: string) => Array.from({ length: text.length }, (_, at) => text.charAt(at));
+
+/** Which units belong to an occurrence of one of the values. */
 const covered = (text: string, values: ReadonlyArray<string>) => {
-  const hidden = Array.from(text, () => false);
+  const hidden = unitsOf(text).map(() => false);
   for (const value of values.filter(({ length }) => length >= SHORTEST)) {
     for (const start of hidden.keys()) {
       if (text.startsWith(value, start)) hidden.fill(true, start, start + value.length);
@@ -62,26 +65,23 @@ const covered = (text: string, values: ReadonlyArray<string>) => {
 /** Each stretch of characters that belong to secrets becomes one marker. */
 const withoutSecrets = (text: string, values: ReadonlyArray<string>) => {
   const hidden = covered(text, values);
-  return Array.from(text, (character, at) =>
-    hidden[at] ? (hidden[at - 1] ? "" : MARKER) : character,
-  ).join("");
+  return unitsOf(text)
+    .map((unit, at) => (hidden[at] ? (hidden[at - 1] ? "" : MARKER) : unit))
+    .join("");
 };
 
 // `a` and `b` overlap. The others have a meaning in JSON or in a regular expression.
-const letters = fc.constantFrom("a", "a", "b", "b", "$", '"', "\n", ".");
+const letters = fc.constantFrom("a", "a", "b", "b", "$", '"', "\n", ".", "🔑");
 const secret = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
   { weight: 1, arbitrary: fc.string({ unit: letters, minLength: 16, maxLength: 20 }) },
 );
 const LONG_TEXT = " and more".repeat(170);
-/** The end of every secret. */
-const END = 20;
-const LONG_START = `https://hooks.example.com/${"-".repeat(95)}/`;
+/** The end of every secret, also of one with 20 characters that have two units. */
+const END = 40;
+const LONG_START = "https://hooks.example.com/services/";
 interface Text {
-  /**
-   * What all secrets start with, like the URLs of one server. It has 122 characters, because the
-   * redactor tells secrets apart by their first 128.
-   */
+  /** What all secrets start with, like the URLs of one server. */
   readonly start: string;
   readonly secrets: ReadonlyArray<string>;
   /** A piece is a secret, a part of one, or other text. */
@@ -99,8 +99,8 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
     fc.record({
       secret: fc.nat({ max: 3 }),
       from: fc.constantFrom(0, 0, 0, 1, 3),
-      to: fc.constantFrom(END, END, END, 6, 5, 2),
-      other: fc.constantFrom("", "", "", "", " ", " ", "x", "x", "a", "a", LONG_TEXT),
+      to: fc.constantFrom(END, END, END, END, 8, 6, 5, 2),
+      other: fc.constantFrom("", "", "", "", " ", " ", "x", "x", "a", "a", "🔑", LONG_TEXT),
     }),
     { maxLength: 5 },
   ),
@@ -134,7 +134,8 @@ oracleProperty<Text, string>({
       "repeats itself",
       "same start",
       "same long start",
-      "only a long start",
+      "only a start",
+      "after a character of two units",
       "too short",
       "long text",
       "clean",
@@ -190,33 +191,6 @@ oracleProperty<Text, string>({
           pieces: [whole(1, " "), whole(0, " ")],
         }),
       },
-      ...(["aabbab", "aabbabb"] as const).map((last) => ({
-        name: `two secrets that are equal up to character 128, and the text has ${last === "aabbab" ? "the short" : "both"}`,
-        enters: ["same long start"],
-        build: (): Text => ({
-          start: LONG_START,
-          secrets: ["aabbab", "aabbabb"],
-          pieces: [whole(last === "aabbab" ? 0 : 1, "x")],
-        }),
-      })),
-      {
-        name: "the first 128 characters of a secret, and not the rest",
-        enters: ["only a long start"],
-        build: (): Text => ({
-          start: LONG_START,
-          secrets: ["aabbabb"],
-          pieces: [{ secret: 0, from: 0, to: 6, other: "x" }],
-        }),
-      },
-      {
-        name: "the first 128 characters of a secret, and another secret is in these",
-        enters: ["only a long start", "same long start"],
-        build: (): Text => ({
-          start: LONG_START,
-          secrets: ["aabbabb", "aabb"],
-          pieces: [{ secret: 0, from: 0, to: 6, other: "x" }],
-        }),
-      },
       {
         name: "a secret that two others start with, and something that comes after them",
         enters: ["same start"],
@@ -242,6 +216,24 @@ oracleProperty<Text, string>({
           start: LONG_START,
           secrets: ["aab", "abb"],
           pieces: [whole(1, " "), { secret: 0, from: 0, to: 2, other: "x" }],
+        }),
+      },
+      {
+        name: "the start of a secret with another secret in it",
+        enters: ["only a start"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["$aabbaab.", "aabbaa"],
+          pieces: [{ secret: 0, from: 0, to: 8, other: "x" }],
+        }),
+      },
+      {
+        name: "a secret after a character of two units",
+        enters: ["after a character of two units"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["aaabbb"],
+          pieces: [{ secret: 1, from: 0, to: END, other: "🔑" }, whole(0, "x")],
         }),
       },
       {
@@ -275,7 +267,8 @@ oracleProperty<Text, string>({
     const starts = secrets
       .filter((value) => value.length >= SHORTEST)
       .flatMap((value) =>
-        Array.from(text, (_, at) => at)
+        unitsOf(text)
+          .map((_, at) => at)
           .filter((at) => text.startsWith(value, at))
           .map((at) => ({ value, at, end: at + value.length })),
       );
@@ -299,9 +292,14 @@ oracleProperty<Text, string>({
         : []),
       ...(secrets.some(
         (value) =>
-          value.length > 128 && text.includes(value.slice(0, 128)) && !text.includes(value),
+          value.length > SHORTEST &&
+          text.includes(value.slice(0, SHORTEST)) &&
+          !text.includes(value),
       )
-        ? ["only a long start"]
+        ? ["only a start"]
+        : []),
+      ...(starts.some(({ at }) => text.slice(0, at).includes("🔑"))
+        ? ["after a character of two units"]
         : []),
       ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))
