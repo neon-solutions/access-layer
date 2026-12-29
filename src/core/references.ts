@@ -1,4 +1,4 @@
-import { finderOf, joined } from "./occurrences.ts";
+import { joined, lazyFinderOf } from "./occurrences.ts";
 import { JSON_STRING, readAs, readPlain, type Reading } from "./readings.ts";
 
 export const DEFAULT_PROJECT = "default";
@@ -45,7 +45,10 @@ export const SHORTEST_SECRET = 6;
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const find = finderOf(values.filter((value) => value.length >= SHORTEST_SECRET));
+  const find = lazyFinderOf(
+    values.filter((value) => value.length >= SHORTEST_SECRET),
+    SHORTEST_SECRET,
+  );
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
       readPlain(text),
@@ -53,7 +56,7 @@ export const redactor = (values: ReadonlyArray<string>) => {
     ];
     return joined(
       readings.flatMap((reading) =>
-        find(reading.text).stretches.map(({ start, end }) => ({
+        find(reading.text).map(({ start, end }) => ({
           start: reading.startOf(start),
           end: reading.endOf(end),
         })),

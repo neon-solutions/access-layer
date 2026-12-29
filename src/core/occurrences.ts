@@ -31,7 +31,7 @@ const NO_CODE = -1;
  *
  * Each start of a value has a number, and 0 is the empty one. A value shares the numbers of the
  * starts that an earlier value has, and the rest get the next ones. So most of the search fits into
- * arrays, which need 16 bytes for a character.
+ * arrays, which need 20 bytes for a character.
  */
 export const finderOf = (values: ReadonlyArray<string>) => {
   const size = values.reduce((sum, value) => sum + value.length, 1);
@@ -112,5 +112,21 @@ export const finderOf = (values: ReadonlyArray<string>) => {
       /** How many characters at the end of the text can be the start of a value. */
       unfinished: lengths[start] ?? 0,
     };
+  };
+};
+
+/**
+ * Like `finderOf`, for texts that usually have none of the values. It reads the values only when a
+ * text has the first characters of one. No value has fewer than `shortest`.
+ */
+export const lazyFinderOf = (values: ReadonlyArray<string>, shortest: number) => {
+  const starts = new Set(values.map((value) => value.slice(0, shortest)));
+  let find: ReturnType<typeof finderOf> | undefined;
+  return (text: string): ReadonlyArray<Stretch> => {
+    for (const at of Array(text.length).keys()) {
+      if (starts.has(text.slice(at, at + shortest)))
+        return (find ??= finderOf(values))(text).stretches;
+    }
+    return [];
   };
 };

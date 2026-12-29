@@ -80,6 +80,8 @@ const LONG_TEXT = " and more".repeat(170);
 /** The end of every secret, also of one with 20 characters that have two units. */
 const END = 40;
 const LONG_START = "https://hooks.example.com/services/";
+/** With six more characters, this is the longest value that the vault takes. */
+const LONGEST_START = LONG_START.padEnd(65_530, "-");
 interface Text {
   /** What all secrets start with, like the URLs of one server. */
   readonly start: string;
@@ -93,7 +95,10 @@ interface Text {
   }>;
 }
 const textArbitrary: fc.Arbitrary<Text> = fc.record({
-  start: fc.constantFrom("", "", "", "", LONG_START),
+  start: fc.oneof(
+    { weight: 30, arbitrary: fc.constantFrom("", "", "", "", LONG_START) },
+    { weight: 1, arbitrary: fc.constant(LONGEST_START) },
+  ),
   secrets: fc.array(secret, { maxLength: 4 }),
   pieces: fc.array(
     fc.record({
@@ -138,6 +143,7 @@ oracleProperty<Text, string>({
       "after a character of two units",
       "too short",
       "long text",
+      "longest secret",
       "clean",
     ],
     constructed: [
@@ -250,6 +256,11 @@ oracleProperty<Text, string>({
           pieces: [whole(0, LONG_TEXT)],
         }),
       },
+      ...(["aaabb", "aaabbb"] as const).map((end) => ({
+        name: `a secret of ${LONGEST_START.length + end.length} characters`,
+        enters: ["longest secret"],
+        build: (): Text => ({ start: LONGEST_START, secrets: [end], pieces: [whole(0, "x")] }),
+      })),
       {
         name: "a text without a secret",
         enters: ["clean"],
@@ -302,6 +313,7 @@ oracleProperty<Text, string>({
         ? ["after a character of two units"]
         : []),
       ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
+      ...(starts.some(({ value }) => value.startsWith(LONGEST_START)) ? ["longest secret"] : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))
         ? ["too short"]
         : []),
