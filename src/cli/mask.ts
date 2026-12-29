@@ -1,7 +1,7 @@
 import { Stream } from "effect";
 
 import { finderOf, joined } from "../core/occurrences.ts";
-import { JSON_STRING, readAs, type Notation, type Reading } from "../core/readings.ts";
+import { JSON_STRING, readAs, readPlain, type Notation, type Reading } from "../core/readings.ts";
 import { SHORTEST_SECRET } from "../core/references.ts";
 
 /** One byte per character, so that a value split across chunks still matches. */
@@ -50,7 +50,7 @@ const JSON_BYTES: Notation = {
  * searched in what these mean, too.
  */
 const readingsOf = (printed: string, final: boolean): ReadonlyArray<Reading> => [
-  { text: printed, startOf: (index) => index },
+  readPlain(printed),
   ...(printed.includes("%") ? [readAs(URL_TEXT, printed, !final)] : []),
   ...(printed.includes("+") ? [readAs(FORM_TEXT, printed, !final)] : []),
   ...(printed.includes("\\") ? [readAs(JSON_BYTES, printed, !final)] : []),
@@ -85,7 +85,7 @@ export const makeMasker = (values: ReadonlyArray<string>): Masker => {
       return {
         stretches: stretches.map(({ start, end }) => ({
           start: reading.startOf(start),
-          end: reading.startOf(end),
+          end: reading.endOf(end),
         })),
         held: reading.startOf(reading.text.length - unfinished),
       };

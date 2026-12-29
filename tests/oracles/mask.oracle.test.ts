@@ -22,8 +22,12 @@ The laws:
   stands for the whole value, and no chunk shows a part of it. README, the same section.
 - "spellings": For every value, `***` also stands for its usual spellings and for each of its lines.
   README, the same section.
+- "inside an escape": A value can end or start with a part of a character that JSON writes as one
+  escape, like `\u00e9`. `***`, and `[redacted]` in an answer of a server, then stand for the whole
+  escape, and the text around it is there once. README, the same section, and docs/security.md,
+  "What agents see".
 
-Values and lines with fewer than 6 characters stay in all three laws. README, the same section.
+Values and lines with fewer than 6 characters stay in the first three laws. README, the same section.
 
 The values are made of two letters, so that one starts inside another one all the time.
 */
@@ -32,6 +36,7 @@ import { Effect, Stream } from "effect";
 import * as fc from "fast-check";
 
 import { makeMasker, maskStream } from "../../src/cli/mask.ts";
+import { redactor } from "../../src/core/references.ts";
 import { inJsonWith, JSON_WRITERS } from "./json-text.ts";
 import { almostEscapes, attempt, attemptAsync, byCheckpoint } from "./support.ts";
 
@@ -692,6 +697,102 @@ oracleProperty<Numbers, string>({
       law: "numbers",
       history: { constructed: "every byte is a number, in small letters" },
       corrupt: () => [{ checkpoint: "screens", value: ["key=%70", "key=*** done\n"] }],
+    },
+  ],
+});
+
+// "inside an escape". The value has some of the bytes, or of the halves, of the character.
+
+interface Partly {
+  readonly character: "é" | "日" | "🔑";
+  /** The value ends with the first parts of the character, or starts with its last ones. */
+  readonly at: "end" | "start";
+  /** How many parts of it are missing in the value, or fewer when it has fewer. */
+  readonly missing: number;
+  readonly before: string;
+  readonly after: string;
+}
+
+const partOf = <Part>(parts: ReadonlyArray<Part>, { at, missing }: Partly) => {
+  const count = Math.max(1, parts.length - missing);
+  return at === "end" ? parts.slice(0, count) : parts.slice(-count);
+};
+const besideOf = (plan: Partly, value: string, part: string) =>
+  plan.at === "end" ? `${value}${part}` : `${part}${value}`;
+
+oracleProperty<Partly, Readonly<Record<"output" | "answer", string>>>({
+  id: "mask/inside-an-escape",
+  owns: ["src/core/readings.ts"],
+  law: {
+    statement:
+      "When a value contains only a part of a character that JSON writes as one escape, the mark stands for the value and the whole escape, and all other text is there once.",
+    authority:
+      'README.md: "also when the program prints them as Base64, hex, in a URL, in a form, in JSON, or line by line". docs/security.md, "What agents see", for answers.',
+    limits: "In an answer, only characters that JavaScript stores as two halves have parts.",
+  },
+  histories: {
+    arbitrary: fc.record({
+      character: fc.constantFrom("é" as const, "日" as const, "🔑" as const),
+      at: fc.constantFrom("end" as const, "start" as const),
+      missing: fc.integer({ min: 1, max: 3 }),
+      before: fc.constantFrom("", "key=", '{"a":"\\n'),
+      after: fc.constantFrom("", " done", '\\u00e9"}'),
+    }),
+    runs: 100,
+    fixedSeeds: [1],
+    states: ["ends inside", "starts inside"],
+    constructed: (["end", "start"] as const).flatMap((at) =>
+      (["é", "日", "🔑"] as const).map((character) => ({
+        name: `a value that ${at}s inside of ${character}`,
+        enters: [`${at}s inside`],
+        build: (): Partly => ({ character, at, missing: 1, before: "key=", after: " done" }),
+      })),
+    ),
+  },
+  reached: ({ at }) => [`${at}s inside`],
+  model: ({ before, after }) => ({
+    output: `${before}***${after}`,
+    answer: `${before}[redacted]${after}`,
+  }),
+  driver: (plan, observe) => {
+    const { character, before, after } = plan;
+    const escape = character
+      .split("")
+      .map((half) => `\\u${half.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join("");
+    const text = `${before}${besideOf(plan, "plain-token", escape)}${after}`;
+    attempt(observe, () => {
+      // A password in a URL keeps its `%`, so the value stands for these bytes, too.
+      const bytes = partOf([...new TextEncoder().encode(character)], plan);
+      const masker = makeMasker([besideOf(plan, "plain-token", percent(bytes, ""))]);
+      const output = Buffer.concat([masker.push(Buffer.from(text)), masker.end()]).toString();
+      const halves = character.length === 1 ? [character] : partOf(character.split(""), plan);
+      const redact = redactor([besideOf(plan, "plain-token", halves.join(""))]);
+      observe("both", { output, answer: redact(text) });
+    });
+  },
+  check: (_, observations, expected) => {
+    const seen = byCheckpoint(observations);
+    return (
+      differs("error", "inside an escape", seen.get("error"), undefined) ??
+      differs("both", "inside an escape", seen.get("both"), expected) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "the text before the value twice",
+      law: "inside an escape",
+      history: { constructed: "a value that ends inside of é" },
+      corrupt: () => [
+        {
+          checkpoint: "both",
+          value: {
+            output: "key=***key=plain-token\\u00e9 done",
+            answer: "key=[redacted] done",
+          },
+        },
+      ],
     },
   ],
 });

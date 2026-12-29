@@ -1,8 +1,17 @@
-/** What a text stands for, and where each character of that starts in it. */
+/** What a text stands for. A place inside of what an escape stands for belongs to the escape. */
 export interface Reading {
   readonly text: string;
+  /** Where the character at this index starts in the original text. */
   readonly startOf: (index: number) => number;
+  /** Where the character before this index ends there. */
+  readonly endOf: (index: number) => number;
 }
+
+export const readPlain = (text: string): Reading => ({
+  text,
+  startOf: (index) => index,
+  endOf: (index) => index,
+});
 
 export interface Notation {
   /**
@@ -35,11 +44,16 @@ export const readAs = (
       break;
     }
     copyTo(index);
-    text += meaningOf(escape);
+    const meaning = meaningOf(escape);
+    starts.fill(index, text.length, text.length + meaning.length);
+    text += meaning;
     at = index + escape.length;
   }
   copyTo(end);
-  return { text, startOf: (position) => starts[position] ?? end };
+  const startOf = (position: number) => starts[position] ?? end;
+  const endOf = (position: number): number =>
+    startOf(position) === startOf(position - 1) ? endOf(position + 1) : startOf(position);
+  return { text, startOf, endOf };
 };
 
 /** Libraries disagree about the characters that they escape in a JSON string. */

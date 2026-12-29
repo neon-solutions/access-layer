@@ -20,9 +20,9 @@ The laws:
 
 - "no part of a value": For every text and every set of secrets, each character of the text that
   belongs to a secret is gone, and every other character is still there. docs/security.md,
-  "Secrets".
+  "What agents see".
 - "everywhere in an answer": For every JSON answer, the first law holds for strings, for the keys
-  of objects, for numbers, and for JSON inside of a string. docs/security.md, "Secrets".
+  of objects, for numbers, and for JSON inside of a string. docs/security.md, "What agents see".
 - "references": For every URL or header, each reference becomes the value of its secret exactly
   once, a reference to an unknown secret stays, and the list of references has each secret once.
   docs/configuration.md, "MCP servers".
@@ -113,7 +113,7 @@ oracleProperty<Text, string>({
   law: {
     statement:
       "For every text and every set of secrets, each stretch of characters that belong to a secret becomes one `[redacted]`, and every other character stays.",
-    authority: 'docs/security.md, "Secrets": access-layer replaces its secrets in answers.',
+    authority: 'docs/security.md, "What agents see": access-layer replaces its secrets in answers.',
     limits: "Secrets with fewer than 6 characters stay. A secret that a server encodes stays.",
   },
   histories: {
@@ -347,7 +347,7 @@ oracleProperty<Answer, unknown>({
   law: {
     statement:
       "For every JSON answer, no secret is left in a string, in the key of an object, in a number, or in JSON inside of a string, and everything else is the same. Keys that become equal get a number, so each value is still there.",
-    authority: 'docs/security.md, "Secrets".',
+    authority: 'docs/security.md, "What agents see".',
     limits: "Numbers that JavaScript rounds are not recognized.",
   },
   histories: {

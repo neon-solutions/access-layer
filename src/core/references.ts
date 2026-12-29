@@ -1,5 +1,5 @@
 import { finderOf, joined } from "./occurrences.ts";
-import { JSON_STRING, readAs, type Reading } from "./readings.ts";
+import { JSON_STRING, readAs, readPlain, type Reading } from "./readings.ts";
 
 export const DEFAULT_PROJECT = "default";
 
@@ -75,14 +75,14 @@ export const redactor = (values: ReadonlyArray<string>) => {
   };
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
-      { text, startOf: (index) => index },
+      readPlain(text),
       ...(text.includes("\\") ? [readAs(JSON_STRING, text)] : []),
     ];
     return joined(
       readings.flatMap((reading) =>
         find(reading.text).map(({ start, end }) => ({
           start: reading.startOf(start),
-          end: reading.startOf(end),
+          end: reading.endOf(end),
         })),
       ),
     );
