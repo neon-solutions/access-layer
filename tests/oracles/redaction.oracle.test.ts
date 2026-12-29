@@ -74,6 +74,7 @@ const secret = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
   { weight: 1, arbitrary: fc.string({ unit: letters, minLength: 16, maxLength: 20 }) },
 );
+const LONG_TEXT = " and more".repeat(50);
 /** The end of every secret. */
 const END = 20;
 const LONG_START = `https://hooks.example.com/${"-".repeat(50)}/`;
@@ -97,7 +98,7 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
       secret: fc.nat({ max: 3 }),
       from: fc.constantFrom(0, 0, 0, 1, 3),
       to: fc.constantFrom(END, END, END, 5, 2),
-      other: fc.constantFrom("", "", " ", "x", "a"),
+      other: fc.constantFrom("", "", "", "", " ", " ", "x", "x", "a", "a", LONG_TEXT),
     }),
     { maxLength: 5 },
   ),
@@ -132,6 +133,7 @@ oracleProperty<Text, string>({
       "same start",
       "same long start",
       "too short",
+      "long text",
       "clean",
     ],
     constructed: [
@@ -200,6 +202,11 @@ oracleProperty<Text, string>({
         build: (): Text => ({ start: "", secrets: ["aabba"], pieces: [whole(0, " ")] }),
       },
       {
+        name: "a long text after a secret",
+        enters: ["long text"],
+        build: (): Text => ({ start: "", secrets: ["aaabbb"], pieces: [whole(0, LONG_TEXT)] }),
+      },
+      {
         name: "a text without a secret",
         enters: ["clean"],
         build: (): Text => ({
@@ -238,6 +245,7 @@ oracleProperty<Text, string>({
       ...(pairs.some(([a, b]) => a.value === b.value && a.at < b.at && b.at < a.end)
         ? ["repeats itself"]
         : []),
+      ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))
         ? ["too short"]
         : []),

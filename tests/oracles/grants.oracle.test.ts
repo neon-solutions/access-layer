@@ -902,10 +902,11 @@ interface AtOnce {
   readonly changes: readonly [Overlapping, Overlapping];
 }
 interface Result {
-  readonly answers: ReadonlyArray<"saved" | "NotFound">;
+  /** An agent that asks gets a request. The new ones have numbers. */
+  readonly answers: ReadonlyArray<string>;
   /** The limits of the grants that count. */
   readonly counts: ReadonlyArray<string>;
-  /** The requests that a person can answer: whether it is the one from the start, and its reason. */
+  /** The requests that a person can answer, with their reasons. */
   readonly open: ReadonlyArray<string>;
 }
 
@@ -986,13 +987,14 @@ oracleProperty<AtOnce, Result>({
   // A request is open at the start, except when the agent asks twice.
   model: ({ changes }) => {
     let open = changes.every((each) => each === "ask") ? [] : [FIRST_REQUEST];
+    let news = 0;
     let counts: ReadonlyArray<string> = [];
     const answers = changes.map((each) => {
       if (each === "ask" || each === "ask for something else") {
         // The same request stays open. Everything else is a new one.
         const reason = REASONS[each];
-        if (!open[0]?.endsWith(reason)) open = [`new: ${reason}`];
-        return "saved";
+        if (!open[0]?.endsWith(reason)) open = [`new ${(news += 1)}: ${reason}`];
+        return open[0]?.split(":")[0] ?? "";
       }
       if (each === "approve" && open[0] !== FIRST_REQUEST) return "NotFound";
       open = [];
@@ -1026,9 +1028,9 @@ oracleProperty<AtOnce, Result>({
           switch (change) {
             case "ask":
             case "ask for something else":
-              return yield* askFor(REASONS[change]);
+              return String((yield* askFor(REASONS[change]))[0]?.id);
             case "approve":
-              return yield* grants.decide({
+              yield* grants.decide({
                 organizationId,
                 requestId,
                 decision: "approve",
@@ -1036,9 +1038,10 @@ oracleProperty<AtOnce, Result>({
                 userId,
                 actor,
               });
+              return "saved";
             case "give api":
             case "give web":
-              return yield* grants.add({
+              yield* grants.add({
                 organizationId,
                 agentId,
                 agentName: "Claude",
@@ -1049,16 +1052,22 @@ oracleProperty<AtOnce, Result>({
                   constraints: { repo: change.slice("give ".length) },
                 },
               });
+              return "saved";
           }
-        }).pipe(
-          Effect.as("saved"),
-          Effect.catchTag("NotFound", () => Effect.succeed("NotFound")),
-        );
+        }).pipe(Effect.catchTag("NotFound", () => Effect.succeed("NotFound")));
+      const answers = await overlap(
+        organizationId,
+        changes.map((change) => () => run(make(change))),
+      );
+      const created = [...new Set(answers)].filter(
+        (answer) => !["saved", "NotFound", requestId].includes(answer),
+      );
+      const nameOf = (id: string) =>
+        id === requestId ? "first" : `new ${created.indexOf(id) + 1}`;
       observe(
         "answers",
-        await overlap(
-          organizationId,
-          changes.map((change) => () => run(make(change))),
+        answers.map((answer) =>
+          answer === requestId || created.includes(answer) ? nameOf(answer) : answer,
         ),
       );
       await run(
@@ -1074,7 +1083,7 @@ oracleProperty<AtOnce, Result>({
             "open",
             open
               .filter((each) => each.agentId === agentId)
-              .map(({ id, reason }) => `${id === requestId ? "first" : "new"}: ${reason}`),
+              .map(({ id, reason }) => `${nameOf(id)}: ${reason}`),
           );
         }),
       );

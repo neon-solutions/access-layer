@@ -33,21 +33,27 @@ export const joined = (stretches: ReadonlyArray<Stretch>) =>
   stretches.toSorted((a, b) => a.start - b.start).reduce<Array<Stretch>>(add, []);
 
 const makeSearch = (value: string) => {
-  let overlaps: Uint32Array | undefined;
+  let known: Uint32Array | undefined;
   return (text: string) => {
+    const overlaps = (known ??= overlapsOf(value));
     const stretches: Array<Stretch> = [];
-    const first = text.indexOf(value);
-    // Only the end of a text without the value can still be the start of one.
-    let at = first === -1 ? Math.max(0, text.length - value.length) : first;
-    overlaps ??= overlapsOf(value);
+    /** How many characters of the value the text before `at` ends with. */
     let length = 0;
-    for (; at < text.length; at += 1) {
+    const read = (at: number) => {
       while (length > 0 && text[at] !== value[length]) length = overlaps[length - 1] ?? 0;
       if (text[at] === value[length]) length += 1;
       if (length === value.length) {
         add(stretches, { start: at + 1 - length, end: at + 1 });
         length = overlaps[length - 1] ?? 0;
       }
+    };
+    for (let at = 0; at < text.length; at += 1) {
+      if (length === 0) {
+        const next = text.indexOf(value, at);
+        // Without another one, only the end of the text can still be the start of the value.
+        at = next === -1 ? Math.max(at, text.length - value.length) : next;
+      }
+      read(at);
     }
     return { stretches, unfinished: length };
   };

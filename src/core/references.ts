@@ -40,37 +40,51 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
 /** Shorter values appear in ordinary text, so replacing them would garble it. */
 export const SHORTEST_SECRET = 6;
 
-/** How many characters are looked up, one after the other. More would hardly tell secrets apart. */
-const LOOKUPS = [SHORTEST_SECRET, 16, 32, 48, 64];
+/** Enough to tell most secrets apart, also URLs of the same server. */
+const LONGEST_START = 64;
+
+/** A tree of the characters that the values start with. */
+interface Start {
+  readonly next: Map<number, Start>;
+  /** Finds all values with this start, when it is as long as they are or as a start gets. */
+  find?: ReturnType<typeof finderOf>;
+}
+
+/**
+ * The searches for the values that a text can contain. An agent can read many secrets and send many
+ * small values, so a text is not searched for all of them.
+ */
+const makeLookup = (values: ReadonlyArray<string>) => {
+  const root: Start = { next: new Map() };
+  for (const [start, group] of Map.groupBy(values, (value) => value.slice(0, LONGEST_START))) {
+    let last = root;
+    for (let at = 0; at < start.length; at += 1) {
+      const code = start.charCodeAt(at);
+      const next = last.next.get(code) ?? { next: new Map() };
+      last.next.set(code, next);
+      last = next;
+    }
+    last.find = finderOf(group);
+  }
+  return (text: string) => {
+    const possible = new Set<ReturnType<typeof finderOf>>();
+    for (const from of Array(text.length).keys()) {
+      let start = root.next.get(text.charCodeAt(from));
+      for (let at = from + 1; start; at += 1) {
+        if (start.find) possible.add(start.find);
+        start = start.next.get(text.charCodeAt(at));
+      }
+    }
+    return [...possible];
+  };
+};
 
 /**
  * A function that replaces every part of a text that belongs to one of the values. Many servers
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  /** For the start of each value: how to find all values with this longest start, if there are any. */
-  const finders = new Map<string, ReturnType<typeof finderOf> | undefined>();
-  const startsOf = (value: string) =>
-    LOOKUPS.filter((length) => length <= value.length).map((length) => value.slice(0, length));
-  const byStart = Map.groupBy(values, (value) => startsOf(value).at(-1));
-  for (const [longest, group] of byStart) {
-    if (longest === undefined) continue;
-    for (const start of startsOf(longest)) finders.set(start, finders.get(start));
-    finders.set(longest, finderOf(group));
-  }
-  /** An agent can read many secrets and send many small values, so most searches have to be short. */
-  const find = (text: string) => {
-    const possible = new Set<ReturnType<typeof finderOf>>();
-    for (let at = text.length - SHORTEST_SECRET; at >= 0; at -= 1) {
-      for (const length of LOOKUPS) {
-        const start = text.slice(at, at + length);
-        if (!finders.has(start)) break;
-        const finder = finders.get(start);
-        if (finder) possible.add(finder);
-      }
-    }
-    return [...possible].flatMap((finder) => finder(text).stretches);
-  };
+  const lookup = makeLookup(values.filter((value) => value.length >= SHORTEST_SECRET));
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
       readPlain(text),
@@ -78,10 +92,12 @@ export const redactor = (values: ReadonlyArray<string>) => {
     ];
     return joined(
       readings.flatMap((reading) =>
-        find(reading.text).map(({ start, end }) => ({
-          start: reading.startOf(start),
-          end: reading.endOf(end),
-        })),
+        lookup(reading.text)
+          .flatMap((find) => find(reading.text).stretches)
+          .map(({ start, end }) => ({
+            start: reading.startOf(start),
+            end: reading.endOf(end),
+          })),
       ),
     );
   };
