@@ -101,6 +101,8 @@ export class Grants extends Context.Service<
       input: OrganizationAgent & {
         readonly agentName: string;
         readonly grant: NewGrant;
+        /** An approval can only last until the original grant ends, even mid-minute. */
+        readonly expiresBy?: number;
         readonly userId: string;
         readonly actor: Actor;
       },
@@ -135,8 +137,10 @@ export class Grants extends Context.Service<
     const sql = yield* SqlClient.SqlClient;
     const audit = yield* Audit;
 
-    const expiry = (now: number, minutes: number | undefined) =>
-      minutes === undefined ? null : new Date(now + minutes * 60_000);
+    const expiry = (now: number, minutes: number | undefined, expiresBy = Infinity) => {
+      const deadline = Math.min(now + (minutes ?? Infinity) * 60_000, expiresBy);
+      return deadline === Infinity ? null : new Date(deadline);
+    };
 
     const counts = (now: Date) =>
       sql`(status = 'active' and ("expiresAt" is null or "expiresAt" > ${now}))`;
@@ -244,7 +248,7 @@ export class Grants extends Context.Service<
           reason: grant.reason ?? null,
           grantedBy: input.userId,
           granted_by_name: input.actor.name,
-          expiresAt: expiry(now, grant.expiresInMinutes),
+          expiresAt: expiry(now, grant.expiresInMinutes, input.expiresBy),
           createdAt: new Date(now),
         };
         yield* Effect.gen(function* () {

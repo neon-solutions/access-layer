@@ -45,18 +45,35 @@ import { attemptAsync, byCheckpoint } from "./support.ts";
 const services = sharedServices();
 afterAll(services.close);
 
-const CAPABILITIES = ["tools.a.x", "tools.a.*", "secrets.read.*"] as const;
+const CAPABILITIES = [
+  "tools.a.x",
+  "tools.a.*",
+  "secrets.read.*",
+  "secrets.read.billing.*",
+  "secrets.read.billing.KEY",
+] as const;
+const CALLS = [
+  "tools.a.x",
+  "tools.a.y",
+  "tools.a.x.y",
+  "secrets.read.billing.KEY",
+  "secrets.read.web.KEY",
+  "tools.a.".padEnd(300, "x"),
+] as const;
+// Outside the storage format, the gateway needs the full list for its in-memory decision.
+const UNFILTERED = ["tools.a.".padEnd(301, "x"), "tools.a.x\0y"];
 type Capability = (typeof CAPABILITIES)[number];
 type Mode = "auto" | "required";
 /** The repository in the limits. `{}` is a set of limits without any. */
 type Limits = "api" | "web" | "{}" | null;
+type Duration = number | null | { readonly requested: number | null; readonly remaining: number };
 type Command =
   | {
       readonly do: "add";
       readonly capability: Capability;
       readonly approval: Mode;
       readonly repo: Limits;
-      readonly minutes: number | null;
+      readonly minutes: Duration;
       readonly reason: string | null;
     }
   | {
@@ -92,11 +109,13 @@ const capability = fc.constantFrom<Capability>(
   "tools.a.x",
   "tools.a.*",
   "secrets.read.*",
+  "secrets.read.billing.*",
+  "secrets.read.billing.KEY",
 );
 const approval = fc.constantFrom<Mode>("auto", "required");
 const repo = fc.constantFrom<Limits>(null, "api", "web", "{}");
 const minutes = fc.constantFrom(null, 5, 30);
-const back = fc.constantFrom(0, 0, 1, 2);
+const back = fc.constantFrom(0, 0, 1, 2, 3);
 /** Better Auth stores this text for an agent that gave no reason. */
 const NO_REASON = "Capability not pre-authorized by host";
 const anyCommand: fc.Arbitrary<Command> = fc.oneof(
@@ -107,7 +126,16 @@ const anyCommand: fc.Arbitrary<Command> = fc.oneof(
       capability,
       approval,
       repo,
-      minutes,
+      minutes: fc.oneof(
+        { weight: 4, arbitrary: minutes },
+        {
+          weight: 1,
+          arbitrary: fc.record({
+            requested: fc.constantFrom(null, 5, 30),
+            remaining: fc.constantFrom(0.5, 10),
+          }),
+        },
+      ),
       reason: fc.constantFrom(null, "On call"),
     }),
   },
@@ -115,7 +143,7 @@ const anyCommand: fc.Arbitrary<Command> = fc.oneof(
     weight: 3,
     arbitrary: fc.record({
       do: fc.constant("request" as const),
-      capabilities: fc.array(capability, { minLength: 1, maxLength: 2 }),
+      capabilities: fc.array(capability, { minLength: 1, maxLength: 4 }),
       minutes,
       repo: fc.constantFrom(null, null, "api" as const),
       reason: fc.constantFrom("Fix the build", "Deploy", NO_REASON),
@@ -184,8 +212,9 @@ type Step = readonly [World, Answer, ReadonlyArray<Logged>];
 interface Shown {
   readonly answer: Answer;
   readonly active: ReadonlyArray<string>;
-  readonly requests: ReadonlyArray<string>;
-  readonly history: ReadonlyArray<string>;
+  readonly matching: ReadonlyArray<ReadonlyArray<string>>;
+  readonly requests: ReadonlyArray<readonly [number, string]>;
+  readonly history: ReadonlyArray<readonly [number, string]>;
   readonly newestFirst: boolean;
   readonly logged: ReadonlyArray<Logged>;
 }
@@ -203,8 +232,14 @@ const replace = (entries: ReadonlyArray<Entry>, of: Capability, given: Given, no
     return entry.capability === of && open ? { ...entry, closed: "revoked" } : entry;
   });
 
-const includes = (wide: Capability, narrow: Capability) =>
-  wide === narrow || (wide === "tools.a.*" && narrow === "tools.a.x");
+const includes = (wide: Capability, narrow: string) => {
+  const pattern = wide.split(".");
+  if (pattern.at(-1) !== "*") return wide === narrow;
+  const parts = narrow.split(".");
+  return (
+    parts.length >= pattern.length && pattern.slice(0, -1).every((part, i) => part === parts[i])
+  );
+};
 
 const limits = (limit: string | null) => (limit === null ? null : { repo: limit });
 const granted = (given: Given) => ({
@@ -270,10 +305,14 @@ const step = ({ now, entries }: World, command: Command): Step => {
       return [{ now: now + command.minutes, entries }, "ok", []];
     case "add": {
       const { capability: of, approval: mode, repo: limit, minutes: lasts, reason } = command;
+      const duration =
+        lasts !== null && typeof lasts === "object"
+          ? Math.min(lasts.requested ?? Infinity, lasts.remaining)
+          : lasts;
       const given = {
         approval: mode,
         repo: repoOf(limit),
-        until: lasts === null ? null : now + lasts,
+        until: duration === null ? null : now + duration,
       };
       const entry = {
         capability: of,
@@ -410,22 +449,27 @@ const describeRule = (
   since: number,
 ) => `${number}: ${of} ${given.approval} ${given.repo ?? "any repo"} since ${since}`;
 
-const show = ([{ now, entries }, answer, logged]: Step): Shown => ({
-  answer,
-  active: entries
-    .flatMap((entry, number) =>
-      entry.given && isActive(entry, now)
-        ? [describeRule(number, entry.capability, entry.given, entry.since)]
-        : [],
-    )
-    .toSorted(),
-  requests: entries
-    .flatMap((entry) => (isRequest(entry) ? [describeRequest(entry)] : []))
-    .toSorted(),
-  history: entries.map((entry) => describe(entry, now)).toSorted(),
-  newestFirst: true,
-  logged,
-});
+const show = ([{ now, entries }, answer, logged]: Step): Shown => {
+  const active = (of?: string) =>
+    entries
+      .flatMap((entry, number) =>
+        entry.given && isActive(entry, now) && (of === undefined || includes(entry.capability, of))
+          ? [describeRule(number, entry.capability, entry.given, entry.since)]
+          : [],
+      )
+      .toSorted();
+  return {
+    answer,
+    active: active(),
+    matching: [...CALLS.map(active), ...UNFILTERED.map(() => active())],
+    requests: entries.flatMap((entry, index) =>
+      isRequest(entry) ? [[index, describeRequest(entry)] as const] : [],
+    ),
+    history: entries.map((entry, index) => [index, describe(entry, now)] as const),
+    newestFirst: true,
+    logged,
+  };
+};
 
 const START: World = { now: 0, entries: [] };
 const stepsOf = (commands: ReadonlyArray<Command>) => {
@@ -436,7 +480,7 @@ const stepsOf = (commands: ReadonlyArray<Command>) => {
 
 const add = (
   of: Capability,
-  lasts: number | null,
+  lasts: Duration,
   how: { readonly approval?: Mode; readonly repo?: Limits } = {},
 ): Command => ({
   do: "add",
@@ -500,6 +544,13 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
       "asked with limits",
       "empty limits",
       "denied next to a grant",
+      "repeated capability in a batch",
+      "part of a batch replaced",
+      "several grants left",
+      "temporary grants replaced",
+      "approval capped",
+      "shorter approval",
+      "three levels of access",
     ],
     constructed: [
       {
@@ -605,6 +656,82 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
         build: () => [add("tools.a.x", null), WISH, { do: "deny", back: 0 }],
       },
       {
+        name: "an approval with half a minute left on the grant",
+        enters: ["approval capped", "expired"],
+        build: () => [
+          add("tools.a.x", { requested: 5, remaining: 0.5 }),
+          { do: "wait", minutes: 1 },
+        ],
+      },
+      {
+        name: "only an absolute deadline limits the grant",
+        enters: ["approval capped", "expired"],
+        build: () => [
+          add("tools.a.x", { requested: null, remaining: 0.5 }),
+          { do: "wait", minutes: 1 },
+        ],
+      },
+      {
+        name: "an approval shorter than the remaining grant",
+        enters: ["shorter approval"],
+        build: () => [
+          add("tools.a.x", { requested: 5, remaining: 10 }),
+          { do: "wait", minutes: 5 },
+        ],
+      },
+      {
+        name: "one secret with project and organization grants",
+        enters: ["three levels of access"],
+        build: () => [
+          add("secrets.read.*", null),
+          add("secrets.read.billing.*", 5),
+          add("secrets.read.billing.KEY", null, { approval: "required" }),
+          revoke(),
+          { do: "wait", minutes: 5 },
+        ],
+      },
+      {
+        name: "one changed request leaves the others open",
+        enters: [
+          "repeated capability in a batch",
+          "part of a batch replaced",
+          "answered what was replaced",
+        ],
+        build: () => [
+          { ...WISH, capabilities: ["tools.a.x", "tools.a.*", "tools.a.x", "secrets.read.*"] },
+          { do: "wait", minutes: 1 },
+          request("tools.a.x", 5),
+          { ...approve("asked"), back: 3 },
+          { ...approve(null), back: 2 },
+          { do: "deny", back: 1 },
+          approve("asked"),
+          revoke(),
+        ],
+      },
+      {
+        name: "both an exact grant and a wildcard outlive a revocation",
+        enters: ["several grants left", "temporary on top"],
+        build: () => [
+          add("tools.a.*", 30),
+          add("tools.a.x", null),
+          add("tools.a.x", 5),
+          revoke(),
+          { do: "wait", minutes: 30 },
+          { do: "revoke", back: 1, elsewhere: null },
+        ],
+      },
+      {
+        name: "a lasting approval replaces two temporary grants at once",
+        enters: ["temporary grants replaced"],
+        build: () => [
+          add("tools.a.x", 30, { repo: "api" }),
+          add("tools.a.x", 5, { repo: "web" }),
+          WISH,
+          approve(null),
+          { do: "wait", minutes: 30 },
+        ],
+      },
+      {
         name: "a wider grant is left after a revocation",
         enters: ["still allowed"],
         build: () => [add("tools.a.*", null), add("tools.a.x", null), revoke()],
@@ -629,10 +756,37 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
           : [],
       );
       const closed = waiting.filter((entry) => entry?.closed === "revoked");
+      const timed = each.do === "add" && typeof each.minutes === "object" ? each.minutes : null;
       const states: ReadonlyArray<readonly [string, boolean]> = [
         ["lasting grant replaces a wider one", each.do === "add" && lost],
         ["approval replaces a wider one", each.do === "approve" && lost],
         ["temporary on top", new Set(names).size < names.length],
+        ["approval capped", timed !== null && (timed.requested ?? Infinity) > timed.remaining],
+        ["shorter approval", timed !== null && (timed.requested ?? Infinity) < timed.remaining],
+        [
+          "three levels of access",
+          new Set(names.filter((name) => includes(name, "secrets.read.billing.KEY"))).size === 3,
+        ],
+        [
+          "repeated capability in a batch",
+          each.do === "request" && new Set(each.capabilities).size < each.capabilities.length,
+        ],
+        [
+          "part of a batch replaced",
+          closed.length > 0 &&
+            before.entries.some((entry) => isRequest(entry) && after.entries.includes(entry)),
+        ],
+        [
+          "several grants left",
+          each.do === "revoke" && typeof answer === "object" && answer.length > 1,
+        ],
+        [
+          "temporary grants replaced",
+          (each.do === "add" || each.do === "approve") &&
+            open(before).filter(
+              (entry) => entry.given?.until !== null && !after.entries.includes(entry),
+            ).length > 1,
+        ],
         ["expired", each.do === "wait" && lost],
         ["approved as asked", each.do === "approve" && each.minutes === "asked" && answer === "ok"],
         ["answered twice", (each.do === "approve" || each.do === "deny") && answer === "refused"],
@@ -747,17 +901,23 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                 return "ok";
               case "add": {
                 const { capability: of, approval: mode, repo: limit, reason } = command;
+                const duration = command.minutes;
+                const timed = duration !== null && typeof duration === "object";
+                const expiresBy = timed
+                  ? (yield* Clock.currentTimeMillis) + duration.remaining * 60_000
+                  : undefined;
                 const added = yield* grants.add({
                   ...target,
                   agentName: "Claude",
                   userId,
+                  expiresBy,
                   grant: {
                     capability: of,
                     // The default is without a question to a person.
                     ...(mode === "auto" ? {} : { approval: mode }),
                     ...limitsOf(limit),
                     ...(reason === null ? {} : { reason }),
-                    ...durations(command.minutes),
+                    ...durations(timed ? duration.requested : duration),
                   },
                 });
                 ids.push(added.id);
@@ -828,15 +988,17 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
               Effect.catchTag("NotFound", () => Effect.succeed("refused")),
             );
             const active = yield* grants.active({ agentId });
+            const matching = yield* Effect.forEach([...CALLS, ...UNFILTERED], (of) =>
+              grants.active({ agentId, capability: of }),
+            );
             const requests = yield* grants.requests({ organizationId });
             const history = yield* grants.list({ agentId });
             const logged = (yield* audit.list({ organizationId, limit: 5 })).flatMap((entry) =>
               entry.seq > before ? [logText(entry)] : [],
             );
             const created = history.map((grant) => Date.parse(grant.createdAt));
-            observe(`after ${index + 1}`, {
-              answer,
-              active: active
+            const describeActive = (rules: typeof active) =>
+              rules
                 .map(({ id, capability: of, approval: mode, constraints, createdAt }) => {
                   const limit = constraints?.["repo"];
                   return describeRule(
@@ -846,11 +1008,21 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
                     (createdAt.getTime() - start) / 60_000,
                   );
                 })
-                .toSorted(),
+                .toSorted();
+            observe(`after ${index + 1}`, {
+              answer,
+              active: describeActive(active),
+              matching: matching.map(describeActive),
               requests: requests
-                .flatMap((asked) => (asked.agentId === agentId ? [requestText(asked)] : []))
-                .toSorted(),
-              history: history.map(textOf).toSorted(),
+                .flatMap((asked) =>
+                  asked.agentId === agentId
+                    ? [[ids.indexOf(asked.id), requestText(asked)] as const]
+                    : [],
+                )
+                .toSorted(([a], [b]) => a - b),
+              history: history
+                .map((grant) => [ids.indexOf(grant.id), textOf(grant)] as const)
+                .toSorted(([a], [b]) => a - b),
               newestFirst: created.every((at, place) => at <= (created[place - 1] ?? at)),
               logged: logged.toReversed(),
             });
@@ -874,6 +1046,50 @@ oracleProperty<ReadonlyArray<Command>, ReadonlyArray<Shown>>({
     return pass;
   },
   calibrations: [
+    {
+      name: "another request took the original request's place",
+      law: "grants over time",
+      history: { constructed: "one changed request leaves the others open" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "after 3" &&
+          Predicate.isReadonlyObject(entry.value) &&
+          Array.isArray(entry.value["requests"])
+            ? {
+                ...entry,
+                value: {
+                  ...entry.value,
+                  requests: entry.value["requests"].map(([index, text]) => [
+                    index === 3 ? 0 : index,
+                    text,
+                  ]),
+                },
+              }
+            : entry,
+        ),
+    },
+    {
+      name: "an exact tool grant also matches the dotted tool name",
+      law: "grants over time",
+      history: { constructed: "a narrow grant after a wide one" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "after 1" &&
+          Predicate.isReadonlyObject(entry.value) &&
+          Array.isArray(entry.value["matching"])
+            ? {
+                ...entry,
+                value: {
+                  ...entry.value,
+                  matching: entry.value["matching"].with(
+                    CALLS.indexOf("tools.a.x.y"),
+                    entry.value["active"],
+                  ),
+                },
+              }
+            : entry,
+        ),
+    },
     {
       name: "the wide grant is still active",
       law: "grants over time",

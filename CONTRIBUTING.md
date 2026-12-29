@@ -65,10 +65,10 @@ The Gateway benchmark workflow runs both revisions twice on the same Postgres ru
 
 ### Oracles
 
-`tests/oracles` holds the promises of the README and of `docs/security.md` as laws, written with [`@tanstack/oracles`](https://github.com/TanStack/oracles). Each file starts with its laws. It generates inputs, such as a sequence of grants and revocations, and compares the code with a small model that states the rule in another way. `pnpm run test` runs them with all other tests, and this command runs only them:
+`tests/oracles` holds the promises of the README and of `docs/security.md` as laws, written with [`@tanstack/oracles`](https://github.com/TanStack/oracles). Each file starts with its laws. It generates inputs, such as a sequence of grants and revocations, and compares the code with a small model that states the rule in another way. `pnpm run test` runs them with all other tests, and the [Z3 checks](docs/verification.md) exercise pause and resume against the services on both databases. To run all the oracles with the gap check:
 
 ```bash
-pnpm exec vitest run --config vitest.oracle.config.ts
+pnpm run gaps:oracles --contexts 2
 ```
 
 The gap check changes the code of one module, one place at a time, and reports each change that no law notices. A finished change of an owned module has 0 gaps:

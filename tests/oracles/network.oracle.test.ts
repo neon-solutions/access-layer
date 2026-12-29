@@ -20,6 +20,8 @@ The laws:
   servers".
 
 The model has the ranges as numbers from the IANA registries, and it never parses an address.
+The first and last addresses and their immediate neighbors fix both ends of each IPv4 range.
+A change in case, padding or compression must leave an IPv6 address in the same range.
 */
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import * as fc from "fast-check";
@@ -106,17 +108,27 @@ const isSpecial = (bytes: Bytes) =>
   );
 
 const byte = fc.integer({ min: 0, max: 255 });
+const octets = (value: number): Bytes => [
+  Math.floor(value / 2 ** 24),
+  Math.floor(value / 2 ** 16) % 256,
+  Math.floor(value / 256) % 256,
+  value % 256,
+];
+const edges = [
+  ...new Set(
+    SPECIAL.flat().flatMap((edge) => {
+      const value = numberOf(edge);
+      return [value - 1, value, value + 1].filter((n) => n >= 0 && n < 2 ** 32);
+    }),
+  ),
+].map(octets);
+
 const nearEdge = fc
   .tuple(fc.nat({ max: SPECIAL.length - 1 }), fc.boolean(), fc.constantFrom(-1, 0, 1))
   .map(([index, end, step]): Bytes => {
     const edge = numberOf(SPECIAL[index]?.[end ? 1 : 0] ?? [0, 0, 0, 0]);
     const value = Math.min(2 ** 32 - 1, Math.max(0, edge + step));
-    return [
-      Math.floor(value / 2 ** 24),
-      Math.floor(value / 2 ** 16) % 256,
-      Math.floor(value / 256) % 256,
-      value % 256,
-    ];
+    return octets(value);
   });
 const bytes: fc.Arbitrary<Bytes> = fc.oneof(fc.tuple(byte, byte, byte, byte), nearEdge);
 
@@ -148,6 +160,9 @@ const spell = (address: Address): string => {
       return `${CARRIERS[address.carrier]}${address.hex ? pair : dotted}`;
   }
 };
+
+const publicV6 = (first: number, second: number) =>
+  first >= 0x20_00 && first < 0x40_00 && first !== 0x20_02 && !(first === 0x20_01 && second === 0);
 
 const metadata: Bytes = [169, 254, 169, 254];
 
@@ -186,7 +201,7 @@ oracleProperty<Address, boolean>({
           fc.integer({ min: 0x20_00, max: 0x3f_ff }),
           fc.constantFrom(0x1f_ff, 0x40_00, 0xfe_80, 0xfe_c0, 0xfc_00, 0xff_02),
         ),
-        second: fc.integer({ min: 1, max: 0xff_ff }),
+        second: fc.oneof(fc.constantFrom(0, 1, 0xff_ff), fc.integer({ min: 0, max: 0xff_ff })),
         last: fc.integer({ min: 0, max: 0xff_ff }),
         long: fc.boolean(),
         zone: fc.boolean(),
@@ -200,6 +215,39 @@ oracleProperty<Address, boolean>({
     fixedSeeds: [1],
     states: ["special IPv4", "public IPv4", "IPv4 in IPv6", "public IPv6", "other IPv6", "a name"],
     constructed: [
+      ...edges.map((address) => ({
+        name: `IPv4 range boundary at ${address.join(".")}`,
+        enters: [isSpecial(address) ? "special IPv4" : "public IPv4"],
+        build: (): Address => ({ is: "IPv4", bytes: address }),
+      })),
+      ...(
+        [
+          [0x1f_ff, 0xff_ff],
+          [0x20_00, 0],
+          [0x20_00, 0xff_ff],
+          [0x20_01, 0],
+          [0x20_01, 1],
+          [0x20_01, 0xff_ff],
+          [0x20_02, 0],
+          [0x20_02, 0xff_ff],
+          [0x20_03, 0],
+          [0x3f_ff, 0xff_ff],
+          [0x40_00, 0],
+        ] as const
+      ).flatMap(([first, second]) =>
+        [true, false].map((long) => ({
+          name: `${long ? "full" : "compressed"} IPv6 at ${hex(first)}:${hex(second)}`,
+          enters: [publicV6(first, second) ? "public IPv6" : "other IPv6"],
+          build: (): Address => ({
+            is: "IPv6",
+            first,
+            second,
+            last: second === 0 ? 0 : 0xff_ff,
+            long,
+            zone: false,
+          }),
+        })),
+      ),
       {
         name: "the metadata service",
         enters: ["special IPv4"],
@@ -217,6 +265,13 @@ oracleProperty<Address, boolean>({
         enters: ["IPv4 in IPv6"],
         build: (): Address => ({ is: "IPv4 in IPv6", bytes: metadata, carrier, hex: false }),
       })),
+      ...(["mapped", "translated", "compatible", "NAT64", "local NAT64"] as const).map(
+        (carrier) => ({
+          name: `a public IPv4 address carried in hex (${carrier})`,
+          enters: ["IPv4 in IPv6"],
+          build: (): Address => ({ is: "IPv4 in IPv6", bytes: [192, 0, 2, 1], carrier, hex: true }),
+        }),
+      ),
       {
         name: "a public IPv6 address",
         enters: ["public IPv6"],
@@ -263,7 +318,7 @@ oracleProperty<Address, boolean>({
   reached: (address) => {
     if (address.is === "IPv4") return [isSpecial(address.bytes) ? "special IPv4" : "public IPv4"];
     if (address.is === "IPv6") {
-      return [address.first >> 13 === 1 ? "public IPv6" : "other IPv6"];
+      return [publicV6(address.first, address.second) ? "public IPv6" : "other IPv6"];
     }
     return [address.is];
   },
@@ -271,26 +326,42 @@ oracleProperty<Address, boolean>({
     if (address.is === "a name") return false;
     if (address.is === "IPv4") return isSpecial(address.bytes);
     if (address.is === "IPv4 in IPv6") return true;
-    // 2002::/16 always carries an IPv4 address. The second group of Teredo is 0, and here it is not.
-    return address.first < 0x20_00 || address.first > 0x3f_ff || address.first === 0x20_02;
+    return !publicV6(address.first, address.second);
   },
   driver: (address, observe) => {
-    attempt(observe, () => observe("internal", isInternalAddress(spell(address))));
+    attempt(observe, () => {
+      const text = spell(address);
+      observe("internal", isInternalAddress(text));
+      observe("uppercase", isInternalAddress(text.toUpperCase()));
+    });
   },
   check: (_, observations, expected) => {
     const seen = byCheckpoint(observations);
     return (
       differs("error", "internal", seen.get("error"), undefined) ??
       differs("internal", "internal", seen.get("internal"), expected) ??
+      differs("uppercase", "internal", seen.get("uppercase"), expected) ??
       pass
     );
   },
   calibrations: [
     {
+      name: "uppercase digits change the range",
+      law: "internal",
+      history: { constructed: "a public IPv6 address" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "uppercase" ? { ...entry, value: true } : entry,
+        ),
+    },
+    {
       name: "the metadata service is public",
       law: "internal",
       history: { constructed: "the metadata service" },
-      corrupt: () => [{ checkpoint: "internal", value: false }],
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "internal" ? { ...entry, value: false } : entry,
+        ),
     },
   ],
 });

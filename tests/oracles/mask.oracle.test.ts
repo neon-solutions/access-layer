@@ -29,7 +29,9 @@ The laws:
 
 Values and lines with fewer than 6 characters stay in the first three laws. README, the same section.
 
-The values are made of two letters, so that one starts inside another one all the time.
+Most values use two letters so that one starts inside another. The stream model marks each
+byte of each complete match and checks the screen after every cut. It counts the six characters
+before encoding, since a five-character value can take more than six bytes.
 */
 import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
 import { Effect, Stream } from "effect";
@@ -48,6 +50,14 @@ interface Output {
   /** The length of each chunk. The last chunk is the rest. */
   readonly cuts: ReadonlyArray<number>;
 }
+
+// Latin-1 keeps one index per byte even when the child process splits a UTF-8 character.
+const bytesOf = (text: string) => Buffer.from(text).toString("latin1");
+const encoded = ({ text, values, cuts }: Output): Output => ({
+  text: bytesOf(text),
+  values: values.filter((value) => value.length >= SHORTEST).map(bytesOf),
+  cuts,
+});
 
 const chunksOf = ({ text, cuts }: Output) => {
   const ends = cuts.map((_, index) =>
@@ -79,9 +89,16 @@ const shown = (text: string, values: ReadonlyArray<string>, done: boolean) => {
 };
 
 const letters = fc.constantFrom("a", "a", "a", "b");
+const unicode = fc.constantFrom("a", "b", "é", "日", "🔑");
 const LONG_TEXT = `aabbab ${"b ".repeat(400)}`;
 const outputs: fc.Arbitrary<Output> = fc.record({
-  values: fc.array(fc.string({ unit: letters, minLength: 1, maxLength: 9 }), { maxLength: 3 }),
+  values: fc.array(
+    fc.oneof(
+      { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
+      { weight: 1, arbitrary: fc.string({ unit: unicode, minLength: 1, maxLength: 9 }) },
+    ),
+    { maxLength: 3 },
+  ),
   text: fc.oneof(
     {
       weight: 20,
@@ -91,6 +108,7 @@ const outputs: fc.Arbitrary<Output> = fc.record({
       }),
     },
     { weight: 1, arbitrary: fc.constant(LONG_TEXT) },
+    { weight: 2, arbitrary: fc.string({ unit: unicode, maxLength: 40 }) },
   ),
   cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
 });
@@ -116,8 +134,30 @@ oracleProperty<Output, ReadonlyArray<string>>({
       "can become a longer value",
       "starts inside itself",
       "long text",
+      "cut inside a character",
+      "short value with many bytes",
+      "empty chunk between matches",
     ],
     constructed: [
+      {
+        name: "each byte of a four-byte character arrives separately",
+        enters: ["cut inside a character", "value in two chunks"],
+        build: () => ({
+          values: ["a🔑bbé"],
+          text: "日a🔑bbé日",
+          cuts: [1, 2, 1, 1, 1, 1, 1, 3, 1, 1],
+        }),
+      },
+      {
+        name: "five characters that take eight bytes",
+        enters: ["short value with many bytes", "cut inside a character"],
+        build: () => ({ values: ["é日abb"], text: "é日abb", cuts: [1, 2, 2] }),
+      },
+      {
+        name: "two adjacent matches around an empty chunk",
+        enters: ["empty chunk between matches", "touch in two chunks"],
+        build: () => ({ values: ["aaabbb", "bbbaaa"], text: "aaabbbbbbaaa", cuts: [6, 0, 6] }),
+      },
       {
         name: "a long text after a value",
         enters: ["long text"],
@@ -156,7 +196,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
     ],
   },
   reached: (plan) => {
-    const { values, text } = plan;
+    const { values, text } = encoded(plan);
     const found = values
       .filter((value) => value.length >= SHORTEST)
       .flatMap((value) =>
@@ -164,13 +204,30 @@ oracleProperty<Output, ReadonlyArray<string>>({
           .filter((at) => text.startsWith(value, at))
           .map((at) => [at, at + value.length] as const),
       );
-    const ends = chunksOf(plan)
+    const ends = chunksOf(encoded(plan))
       .slice(0, -1)
       .map((_, index, all) => all.slice(0, index + 1).join("").length);
     const overlaps = found.flatMap(([start, end]) =>
       found.filter(([from]) => start < from && from < end).map(([from]) => [from, end] as const),
     );
     return [
+      ...(ends.some((cut) => (text.charCodeAt(cut) & 0xc0) === 0x80)
+        ? ["cut inside a character"]
+        : []),
+      ...(plan.values.some(
+        (value) =>
+          value.length < SHORTEST && bytesOf(value).length >= SHORTEST && plan.text.includes(value),
+      )
+        ? ["short value with many bytes"]
+        : []),
+      ...(ends.some(
+        (cut, index) =>
+          ends[index + 1] === cut &&
+          found.some(([, end]) => end === cut) &&
+          found.some(([start]) => start === cut),
+      )
+        ? ["empty chunk between matches"]
+        : []),
       ...(found.length > 0 && text === LONG_TEXT ? ["long text"] : []),
       ...(overlaps.length > 0 ? ["starts inside itself"] : []),
       ...(ends.some((cut) => found.some(([start, end]) => start < cut && cut < end))
@@ -207,17 +264,19 @@ oracleProperty<Output, ReadonlyArray<string>>({
     ];
   },
   model: (plan) => {
-    const chunks = chunksOf(plan);
+    const output = encoded(plan);
+    const chunks = chunksOf(output);
     return [
-      ...chunks.map((_, index) => shown(chunks.slice(0, index + 1).join(""), plan.values, false)),
-      shown(plan.text, plan.values, true),
+      ...chunks.map((_, index) => shown(chunks.slice(0, index + 1).join(""), output.values, false)),
+      shown(output.text, output.values, true),
     ];
   },
   driver: async (plan, observe) => {
+    const chunks = chunksOf(encoded(plan)).map((chunk) => Buffer.from(chunk, "latin1"));
     attempt(observe, () => {
       const masker = makeMasker(plan.values);
-      const screen = chunksOf(plan).map((chunk) => masker.push(Buffer.from(chunk)));
-      const parts = [...screen, masker.end()].map((part) => Buffer.from(part).toString());
+      const screen = chunks.map((chunk) => masker.push(chunk));
+      const parts = [...screen, masker.end()].map((part) => Buffer.from(part).toString("latin1"));
       observe(
         "screens",
         parts.map((_, index) => parts.slice(0, index + 1).join("")),
@@ -225,15 +284,13 @@ oracleProperty<Output, ReadonlyArray<string>>({
     });
     await attemptAsync(observe, async () => {
       // `run` has one stream for the output and one for the errors, so two runs share nothing.
-      const masked = maskStream(plan.values)(
-        Stream.fromIterable(chunksOf(plan).map((chunk) => Buffer.from(chunk))),
-      );
+      const masked = maskStream(plan.values)(Stream.fromIterable(chunks));
       const runs = await Effect.runPromise(
         Effect.all([Stream.runCollect(masked), Stream.runCollect(masked)]),
       );
       observe(
         "streams",
-        runs.map((parts) => Buffer.concat(parts).toString()),
+        runs.map((parts) => Buffer.concat(parts).toString("latin1")),
       );
       observe(
         "empty chunks",
@@ -260,7 +317,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
     const actual = Array.isArray(screens) ? JSON.stringify(screens[at]) : "nothing";
     return violation(
       "screens",
-      `after ${JSON.stringify(chunksOf(plan).slice(0, at + 1))}: ${actual} instead of ${JSON.stringify(expected[at])}`,
+      `after ${JSON.stringify(chunksOf(encoded(plan)).slice(0, at + 1))}: ${actual} instead of ${JSON.stringify(expected[at])}`,
       "stream",
     );
   },
@@ -297,6 +354,10 @@ const SECRETS = [
   "clé:\\keys\\",
   "12345",
   "first line\nab\nlast line",
+  "a🔑bbé",
+  "é日abb",
+  "a\tb\fcde",
+  "a\u2028b\u2029cd",
 ] as const;
 /** What the program prints after a value. After nothing, the end of a value can look unfinished. */
 const endings = fc.oneof(
@@ -436,6 +497,11 @@ oracleProperty<Print, string>({
           return { ...print, ending: " done\n", cut: `key=${spell(print)}`.length + more };
         },
       })),
+      {
+        name: "a UTF-8 character split before its last byte",
+        enters: ["as it is"],
+        build: (): Print => ({ secret: 14, spelling: "as it is", ending: " done\n", cut: 8 }),
+      },
       {
         name: "a value before a path of Windows",
         enters: ["as it is"],
@@ -780,8 +846,17 @@ oracleProperty<Partly, Readonly<Record<"output" | "answer", string>>>({
     attempt(observe, () => {
       // A password in a URL keeps its `%`, so the value stands for these bytes, too.
       const bytes = partOf([...new TextEncoder().encode(character)], plan);
-      const masker = makeMasker([besideOf(plan, "plain-token", percent(bytes, ""))]);
+      const values = [besideOf(plan, "plain-token", percent(bytes, ""))];
+      const masker = makeMasker(values);
       const output = Buffer.concat([masker.push(Buffer.from(text)), masker.end()]).toString();
+      const split = makeMasker(values);
+      observe(
+        "byte by byte",
+        Buffer.concat([
+          ...Array.from(Buffer.from(text), (byte) => split.push(Uint8Array.of(byte))),
+          split.end(),
+        ]).toString(),
+      );
       const halves = character.length === 1 ? [character] : partOf(character.split(""), plan);
       const redact = redactor([besideOf(plan, "plain-token", halves.join(""))]);
       observe("both", { output, answer: redact(text) });
@@ -792,6 +867,7 @@ oracleProperty<Partly, Readonly<Record<"output" | "answer", string>>>({
     return (
       differs("error", "inside an escape", seen.get("error"), undefined) ??
       differs("both", "inside an escape", seen.get("both"), expected) ??
+      differs("byte by byte", "inside an escape", seen.get("byte by byte"), expected.output) ??
       pass
     );
   },
