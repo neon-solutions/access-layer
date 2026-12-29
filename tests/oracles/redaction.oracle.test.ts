@@ -49,16 +49,15 @@ const MARKER = "[redacted]";
 const SHORTEST = 6;
 
 /** Which characters belong to an occurrence of one of the values. */
-const covered = (text: string, values: ReadonlyArray<string>) =>
-  Array.from(text, (_, at) =>
-    values.some(
-      (value) =>
-        value.length >= SHORTEST &&
-        Array.from(value, (__, inside) => at - inside).some(
-          (start) => start >= 0 && text.startsWith(value, start),
-        ),
-    ),
-  );
+const covered = (text: string, values: ReadonlyArray<string>) => {
+  const hidden = Array.from(text, () => false);
+  for (const value of values.filter(({ length }) => length >= SHORTEST)) {
+    for (const start of hidden.keys()) {
+      if (text.startsWith(value, start)) hidden.fill(true, start, start + value.length);
+    }
+  }
+  return hidden;
+};
 
 /** Each stretch of characters that belong to secrets becomes one marker. */
 const withoutSecrets = (text: string, values: ReadonlyArray<string>) => {
@@ -74,12 +73,15 @@ const secret = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: letters, minLength: 1, maxLength: 9 }) },
   { weight: 1, arbitrary: fc.string({ unit: letters, minLength: 16, maxLength: 20 }) },
 );
-const LONG_TEXT = " and more".repeat(50);
+const LONG_TEXT = " and more".repeat(170);
 /** The end of every secret. */
 const END = 20;
-const LONG_START = `https://hooks.example.com/${"-".repeat(50)}/`;
+const LONG_START = `https://hooks.example.com/${"-".repeat(95)}/`;
 interface Text {
-  /** What all secrets start with, like the URLs of one server. It is longer than the lookup. */
+  /**
+   * What all secrets start with, like the URLs of one server. It has 122 characters, because the
+   * redactor tells secrets apart by their first 128.
+   */
   readonly start: string;
   readonly secrets: ReadonlyArray<string>;
   /** A piece is a secret, a part of one, or other text. */
@@ -97,7 +99,7 @@ const textArbitrary: fc.Arbitrary<Text> = fc.record({
     fc.record({
       secret: fc.nat({ max: 3 }),
       from: fc.constantFrom(0, 0, 0, 1, 3),
-      to: fc.constantFrom(END, END, END, 5, 2),
+      to: fc.constantFrom(END, END, END, 6, 5, 2),
       other: fc.constantFrom("", "", "", "", " ", " ", "x", "x", "a", "a", LONG_TEXT),
     }),
     { maxLength: 5 },
@@ -132,6 +134,7 @@ oracleProperty<Text, string>({
       "repeats itself",
       "same start",
       "same long start",
+      "only a long start",
       "too short",
       "long text",
       "clean",
@@ -187,6 +190,51 @@ oracleProperty<Text, string>({
           pieces: [whole(1, " "), whole(0, " ")],
         }),
       },
+      ...(["aabbab", "aabbabb"] as const).map((last) => ({
+        name: `two secrets that are equal up to character 128, and the text has ${last === "aabbab" ? "the short" : "both"}`,
+        enters: ["same long start"],
+        build: (): Text => ({
+          start: LONG_START,
+          secrets: ["aabbab", "aabbabb"],
+          pieces: [whole(last === "aabbab" ? 0 : 1, "x")],
+        }),
+      })),
+      {
+        name: "the first 128 characters of a secret, and not the rest",
+        enters: ["only a long start"],
+        build: (): Text => ({
+          start: LONG_START,
+          secrets: ["aabbabb"],
+          pieces: [{ secret: 0, from: 0, to: 6, other: "x" }],
+        }),
+      },
+      {
+        name: "the first 128 characters of a secret, and another secret is in these",
+        enters: ["only a long start", "same long start"],
+        build: (): Text => ({
+          start: LONG_START,
+          secrets: ["aabbabb", "aabb"],
+          pieces: [{ secret: 0, from: 0, to: 6, other: "x" }],
+        }),
+      },
+      {
+        name: "a secret that two others start with, and something that comes after them",
+        enters: ["same start"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["aaabbb", "aaabbbaa", "aaabbbb"],
+          pieces: [whole(0, "x"), whole(1, " "), whole(0, " ")],
+        }),
+      },
+      {
+        name: "four secrets of 20 characters in a row",
+        enters: ["touch"],
+        build: (): Text => ({
+          start: "",
+          secrets: ["a", "b", "$", "."].map((letter) => letter.repeat(19) + "\n"),
+          pieces: [whole(0), whole(1), whole(2), whole(3)],
+        }),
+      },
       {
         name: "two secrets with the same long start, and only one is in the text",
         enters: ["same long start"],
@@ -204,7 +252,11 @@ oracleProperty<Text, string>({
       {
         name: "a long text after a secret",
         enters: ["long text"],
-        build: (): Text => ({ start: "", secrets: ["aaabbb"], pieces: [whole(0, LONG_TEXT)] }),
+        build: (): Text => ({
+          start: LONG_START,
+          secrets: ["aaabbb"],
+          pieces: [whole(0, LONG_TEXT)],
+        }),
       },
       {
         name: "a text without a secret",
@@ -244,6 +296,12 @@ oracleProperty<Text, string>({
         : []),
       ...(pairs.some(([a, b]) => a.value === b.value && a.at < b.at && b.at < a.end)
         ? ["repeats itself"]
+        : []),
+      ...(secrets.some(
+        (value) =>
+          value.length > 128 && text.includes(value.slice(0, 128)) && !text.includes(value),
+      )
+        ? ["only a long start"]
         : []),
       ...(starts.length > 0 && text.includes(LONG_TEXT) ? ["long text"] : []),
       ...(secrets.some((value) => value.length === SHORTEST - 1 && text.includes(value))

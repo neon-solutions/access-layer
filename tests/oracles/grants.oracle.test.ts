@@ -994,7 +994,7 @@ oracleProperty<AtOnce, Result>({
         // The same request stays open. Everything else is a new one.
         const reason = REASONS[each];
         if (!open[0]?.endsWith(reason)) open = [`new ${(news += 1)}: ${reason}`];
-        return open[0]?.split(":")[0] ?? "";
+        return open[0] ?? "";
       }
       if (each === "approve" && open[0] !== FIRST_REQUEST) return "NotFound";
       open = [];
@@ -1059,15 +1059,18 @@ oracleProperty<AtOnce, Result>({
         organizationId,
         changes.map((change) => () => run(make(change))),
       );
+      const saved = await run(Effect.flatMap(Grants, (grants) => grants.list({ agentId })));
       const created = [...new Set(answers)].filter(
-        (answer) => !["saved", "NotFound", requestId].includes(answer),
+        (answer) => answer !== requestId && saved.some(({ id }) => id === answer),
       );
-      const nameOf = (id: string) =>
-        id === requestId ? "first" : `new ${created.indexOf(id) + 1}`;
+      const nameOf = (id: string) => {
+        const name = id === requestId ? "first" : `new ${created.indexOf(id) + 1}`;
+        return `${name}: ${saved.find((grant) => grant.id === id)?.reason ?? "not saved"}`;
+      };
       observe(
         "answers",
         answers.map((answer) =>
-          answer === requestId || created.includes(answer) ? nameOf(answer) : answer,
+          answer === "saved" || answer === "NotFound" ? answer : nameOf(answer),
         ),
       );
       await run(
@@ -1081,9 +1084,7 @@ oracleProperty<AtOnce, Result>({
           const open = yield* grants.requests({ organizationId });
           observe(
             "open",
-            open
-              .filter((each) => each.agentId === agentId)
-              .map(({ id, reason }) => `${nameOf(id)}: ${reason}`),
+            open.filter((each) => each.agentId === agentId).map(({ id }) => nameOf(id)),
           );
         }),
       );

@@ -51,7 +51,7 @@ const makeSearch = (value: string) => {
       if (length === 0) {
         const next = text.indexOf(value, at);
         // Without another one, only the end of the text can still be the start of the value.
-        at = next === -1 ? Math.max(at, text.length - value.length) : next;
+        at = Math.max(at, next === -1 ? text.length - value.length : next);
       }
       read(at);
     }
@@ -72,5 +72,57 @@ export const finderOf = (values: ReadonlyArray<string>) => {
       /** How many characters at the end of the text can be the start of a value. */
       unfinished: Math.max(0, ...found.map(({ unfinished }) => unfinished)),
     };
+  };
+};
+
+/** Enough to tell most values apart, also URLs of one server and tokens of one issuer. */
+const LONGEST_START = 128;
+
+/**
+ * Like `finderOf`, for many values and many small texts. It looks at each place of a text for the
+ * start of a value. Only values that can be longer than their start are searched, when it is there.
+ * No value has fewer characters than `shortest`.
+ */
+export const lookupOf = (values: ReadonlyArray<string>, shortest: number) => {
+  const byStart = Map.groupBy(values, (value) => value.slice(0, LONGEST_START));
+  const starts = [...byStart.keys()].toSorted();
+  /** The longest other start that this one starts with, or an empty text. */
+  const shorterOf = new Map<string, string>();
+  const longerThan = new Map<string, ReturnType<typeof finderOf>>();
+  let previous = "";
+  for (const start of starts) {
+    let shorter = previous;
+    while (!start.startsWith(shorter)) shorter = shorterOf.get(shorter) ?? "";
+    shorterOf.set(start, shorter);
+    if (start.length === LONGEST_START) longerThan.set(start, finderOf(byStart.get(start) ?? []));
+    previous = start;
+  }
+  const groups = Map.groupBy(starts, (start) => start.slice(0, shortest));
+
+  /** The longest start that `text` starts with. It is the last one before `text`, or in that one. */
+  const longestIn = (text: string) => {
+    const group = groups.get(text.slice(0, shortest)) ?? [];
+    let [low, high] = [0, group.length];
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if ((group[middle] ?? "") <= text) low = middle + 1;
+      else high = middle;
+    }
+    let start = group[low - 1] ?? "";
+    while (!text.startsWith(start)) start = shorterOf.get(start) ?? "";
+    return start;
+  };
+
+  return (text: string): ReadonlyArray<Stretch> => {
+    const stretches: Array<Stretch> = [];
+    const searches = new Set<ReturnType<typeof finderOf>>();
+    for (const from of Array(text.length).keys()) {
+      const start = longestIn(text.slice(from, from + LONGEST_START));
+      const search = longerThan.get(start);
+      if (search) searches.add(search);
+      const value = search ? (shorterOf.get(start) ?? "") : start;
+      if (value !== "") add(stretches, { start: from, end: from + value.length });
+    }
+    return [...stretches, ...[...searches].flatMap((search) => search(text).stretches)];
   };
 };

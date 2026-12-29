@@ -66,13 +66,12 @@ const shown = (text: string, values: ReadonlyArray<string>, done: boolean) => {
     : (starts.find((at) =>
         long.some((value) => value.length > text.length - at && value.startsWith(text.slice(at))),
       ) ?? text.length);
-  const hidden = starts.map((at) =>
-    long.some((value) =>
-      starts.some(
-        (start) => start <= at && at < start + value.length && text.startsWith(value, start),
-      ),
-    ),
-  );
+  const hidden = starts.map(() => false);
+  for (const value of long) {
+    for (const start of starts) {
+      if (text.startsWith(value, start)) hidden.fill(true, start, start + value.length);
+    }
+  }
   return starts
     .filter((at) => at < held)
     .map((at) => (hidden[at] ? (hidden[at - 1] ? "" : "***") : text[at]))
@@ -80,9 +79,19 @@ const shown = (text: string, values: ReadonlyArray<string>, done: boolean) => {
 };
 
 const letters = fc.constantFrom("a", "a", "a", "b");
+const LONG_TEXT = `aabbab ${"b ".repeat(400)}`;
 const outputs: fc.Arbitrary<Output> = fc.record({
   values: fc.array(fc.string({ unit: letters, minLength: 1, maxLength: 9 }), { maxLength: 3 }),
-  text: fc.string({ unit: fc.constantFrom("a", "a", "a", "a", "a", "b", "b", " "), maxLength: 40 }),
+  text: fc.oneof(
+    {
+      weight: 20,
+      arbitrary: fc.string({
+        unit: fc.constantFrom("a", "a", "a", "a", "a", "b", "b", " "),
+        maxLength: 40,
+      }),
+    },
+    { weight: 1, arbitrary: fc.constant(LONG_TEXT) },
+  ),
   cuts: fc.array(fc.nat({ max: 8 }), { maxLength: 12 }),
 });
 
@@ -106,8 +115,14 @@ oracleProperty<Output, ReadonlyArray<string>>({
       "touch in two chunks",
       "can become a longer value",
       "starts inside itself",
+      "long text",
     ],
     constructed: [
+      {
+        name: "a long text after a value",
+        enters: ["long text"],
+        build: () => ({ values: ["aabbab"], text: LONG_TEXT, cuts: [] }),
+      },
       {
         name: "a value in two chunks",
         enters: ["value in two chunks"],
@@ -156,6 +171,7 @@ oracleProperty<Output, ReadonlyArray<string>>({
       found.filter(([from]) => start < from && from < end).map(([from]) => [from, end] as const),
     );
     return [
+      ...(found.length > 0 && text === LONG_TEXT ? ["long text"] : []),
       ...(overlaps.length > 0 ? ["starts inside itself"] : []),
       ...(ends.some((cut) => found.some(([start, end]) => start < cut && cut < end))
         ? ["value in two chunks"]

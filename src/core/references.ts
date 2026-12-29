@@ -1,4 +1,4 @@
-import { finderOf, joined } from "./occurrences.ts";
+import { joined, lookupOf } from "./occurrences.ts";
 import { JSON_STRING, readAs, readPlain, type Reading } from "./readings.ts";
 
 export const DEFAULT_PROJECT = "default";
@@ -40,51 +40,15 @@ export const fillReferences = (value: string, secrets: ReadonlyMap<string, strin
 /** Shorter values appear in ordinary text, so replacing them would garble it. */
 export const SHORTEST_SECRET = 6;
 
-/** Enough to tell most secrets apart, also URLs of the same server. */
-const LONGEST_START = 64;
-
-/** A tree of the characters that the values start with. */
-interface Start {
-  readonly next: Map<number, Start>;
-  /** Finds all values with this start, when it is as long as they are or as a start gets. */
-  find?: ReturnType<typeof finderOf>;
-}
-
-/**
- * The searches for the values that a text can contain. An agent can read many secrets and send many
- * small values, so a text is not searched for all of them.
- */
-const makeLookup = (values: ReadonlyArray<string>) => {
-  const root: Start = { next: new Map() };
-  for (const [start, group] of Map.groupBy(values, (value) => value.slice(0, LONGEST_START))) {
-    let last = root;
-    for (let at = 0; at < start.length; at += 1) {
-      const code = start.charCodeAt(at);
-      const next = last.next.get(code) ?? { next: new Map() };
-      last.next.set(code, next);
-      last = next;
-    }
-    last.find = finderOf(group);
-  }
-  return (text: string) => {
-    const possible = new Set<ReturnType<typeof finderOf>>();
-    for (const from of Array(text.length).keys()) {
-      let start = root.next.get(text.charCodeAt(from));
-      for (let at = from + 1; start; at += 1) {
-        if (start.find) possible.add(start.find);
-        start = start.next.get(text.charCodeAt(at));
-      }
-    }
-    return [...possible];
-  };
-};
-
 /**
  * A function that replaces every part of a text that belongs to one of the values. Many servers
  * answer with JSON in a text, so it also finds the values there.
  */
 export const redactor = (values: ReadonlyArray<string>) => {
-  const lookup = makeLookup(values.filter((value) => value.length >= SHORTEST_SECRET));
+  const find = lookupOf(
+    values.filter((value) => value.length >= SHORTEST_SECRET),
+    SHORTEST_SECRET,
+  );
   const stretchesIn = (text: string) => {
     const readings: ReadonlyArray<Reading> = [
       readPlain(text),
@@ -92,12 +56,10 @@ export const redactor = (values: ReadonlyArray<string>) => {
     ];
     return joined(
       readings.flatMap((reading) =>
-        lookup(reading.text)
-          .flatMap((find) => find(reading.text).stretches)
-          .map(({ start, end }) => ({
-            start: reading.startOf(start),
-            end: reading.endOf(end),
-          })),
+        find(reading.text).map(({ start, end }) => ({
+          start: reading.startOf(start),
+          end: reading.endOf(end),
+        })),
       ),
     );
   };
