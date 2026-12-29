@@ -439,6 +439,7 @@ export class Agents extends Context.Service<
         });
       }, audit.together),
       fromToken: Effect.fn("agents.from_token")(function* ({ token }) {
+        const tokenTime = yield* Clock.currentTimeMillis;
         const [row] = yield* sql<
           (IdentityRow | { id: null }) & {
             token_id: string;
@@ -450,11 +451,11 @@ export class Agents extends Context.Service<
             on t.agent_id = a.id and t.created_by = m."userId" and a.status = 'active'
           where t.token_hash = ${yield* hash(token)}`.pipe(orUnavailable("Checking the token"));
         if (!row) return yield* invalid;
-        const now = yield* Clock.currentTimeMillis;
-        if (row.expires_at !== null && row.expires_at.getTime() <= now) {
+        if (row.expires_at !== null && row.expires_at.getTime() <= tokenTime) {
           return yield* new Unauthorized({ message: "The agent token expired" });
         }
         if (row.id === null) return yield* invalid;
+        const now = yield* Clock.currentTimeMillis;
         const identity = yield* identityFor(row, now);
         if (row.last_used_at === null || row.last_used_at.getTime() < now - USED_AT_STEP_MS) {
           yield* sql`update al_agent_token set last_used_at = ${new Date(now)}
