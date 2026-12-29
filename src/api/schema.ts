@@ -272,6 +272,8 @@ export const Agent = Schema.Struct({
   keypair: Schema.Boolean,
   lastUsedAt: NullableTimestamp,
   createdAt: Timestamp,
+  /** The agent loses its credentials and its access then. */
+  expiresAt: NullableTimestamp,
   activeGrants: Schema.Number,
 });
 export type Agent = typeof Agent.Type;

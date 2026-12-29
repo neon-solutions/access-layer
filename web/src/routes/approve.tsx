@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { Code } from "@/components/bits.tsx";
 import { PlainForm, text, TextField } from "@/components/form.tsx";
+import { DurationField } from "@/components/grant-options.tsx";
 import { Centered } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
@@ -18,9 +19,14 @@ const Approve = () => {
   const { me } = Route.useRouteContext();
   const { data: claim } = useSuspenseQuery(claimQuery(agentId, code));
   const [answer, setAnswer] = useState<"approve" | "deny">();
+  const [minutes, setMinutes] = useState<number | null>(null);
   const decide = useAction({
     inlineError: true,
-    run: (payload: { readonly decision: "approve" | "deny"; readonly name?: string }) =>
+    run: (payload: {
+      readonly decision: "approve" | "deny";
+      readonly name?: string;
+      readonly expiresInMinutes?: number;
+    }) =>
       callApi(({ agents }) =>
         agents.decideClaim({ params: { agentId }, payload: { code, ...payload } }),
       ),
@@ -69,10 +75,15 @@ const Approve = () => {
         error={decide.error}
         onSubmit={(data) => {
           setAnswer("approve");
-          decide.mutate({ decision: "approve", name: text(data, "name") });
+          decide.mutate({
+            decision: "approve",
+            name: text(data, "name"),
+            ...(minutes === null ? {} : { expiresInMinutes: minutes }),
+          });
         }}
       >
         <TextField label="Name" name="name" required maxLength={80} defaultValue={claim.name} />
+        <DurationField forever="Until deleted" value={minutes} onChange={setMinutes} />
       </PlainForm>
       <Button
         variant="ghost"

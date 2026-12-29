@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { callApi } from "@/lib/api.ts";
-import { limitsText } from "@/lib/format.ts";
+import { formatRelative, limitsText } from "@/lib/format.ts";
 import { agentQuery, meQuery, projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -166,7 +166,11 @@ const Agent = () => {
   return (
     <Page
       title={agent.name}
-      description={[agent.ownerName && `Belongs to ${agent.ownerName}`, agent.description]
+      description={[
+        agent.ownerName && `Belongs to ${agent.ownerName}`,
+        agent.expiresAt && `Expires ${formatRelative(agent.expiresAt)}`,
+        agent.description,
+      ]
         .filter(Boolean)
         .join(" · ")}
       action={

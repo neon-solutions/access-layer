@@ -156,6 +156,20 @@ export class Gateway extends Context.Service<
           : null;
     };
 
+    const refused = (
+      agent: AgentIdentity,
+      capability: string,
+      detail: Readonly<Record<string, unknown>>,
+    ) =>
+      audit.record({
+        organizationId: agent.organizationId,
+        actor: agentActor(agent),
+        action: capability.startsWith("tools.") ? "tool.call" : "secret.access",
+        target: capability,
+        outcome: "denied",
+        detail,
+      });
+
     const authorize: (
       input: CallOptions & {
         readonly agent: AgentIdentity;
@@ -164,20 +178,21 @@ export class Gateway extends Context.Service<
       },
     ) => Effect.Effect<GrantRule, Refusal> = Effect.fn("gateway.authorize")(function* (input) {
       const { agent, capability } = input;
+      // A program or a wait for an approval can outlast the agent that started it.
+      if (agent.endsAt && agent.endsAt.getTime() <= (yield* Clock.currentTimeMillis)) {
+        yield* refused(agent, capability, { expired: true });
+        return yield* new Forbidden({ message: "This agent expired" });
+      }
       const check = yield* rulesFor(agent);
       const decision = check(capability, input.arguments);
       if (!decision.allowed) {
-        yield* audit.record({
-          organizationId: agent.organizationId,
-          actor: agentActor(agent),
-          action: capability.startsWith("tools.") ? "tool.call" : "secret.access",
-          target: capability,
-          outcome: "denied",
-          detail:
-            decision.violated.length > 0
-              ? { violated: decision.violated.map(([argument]) => argument) }
-              : {},
-        });
+        yield* refused(
+          agent,
+          capability,
+          decision.violated.length > 0
+            ? { violated: decision.violated.map(([argument]) => argument) }
+            : {},
+        );
         // The same words for a tool that does not exist, so nobody can probe for names.
         return yield* new Forbidden({
           message:

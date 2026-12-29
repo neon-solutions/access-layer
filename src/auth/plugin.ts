@@ -8,6 +8,11 @@ export const accessLayerSchema = () =>
       agent: {
         fields: {
           description: { type: "string", required: false, input: false },
+          /**
+           * When the agent ends. Agent Auth has `expiresAt`, but it starts an expired agent again
+           * when that signs its next request.
+           */
+          endsAt: { type: "date", required: false, input: false },
           organizationId: {
             type: "string",
             required: false,

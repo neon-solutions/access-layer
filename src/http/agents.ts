@@ -42,6 +42,7 @@ export const agentsHandlers = HttpApiBuilder.group(
             organizationId,
             name: payload.name,
             description: payload.description ?? "",
+            expiresInMinutes: payload.expiresInMinutes,
             userId,
             actor,
           }),
@@ -109,7 +110,15 @@ export const agentsHandlers = HttpApiBuilder.group(
         if (payload.decision === "deny") {
           return yield* agents.rejectClaim({ ...claim, organizationId, actor });
         }
-        yield* agents.acceptClaim({ ...claim, name: payload.name, organizationId, userId, actor });
+        const { name, expiresInMinutes } = payload;
+        yield* agents.acceptClaim({
+          ...claim,
+          name,
+          expiresInMinutes,
+          organizationId,
+          userId,
+          actor,
+        });
       }),
       chooseForClient: Effect.fn("http.choose_agent")(function* ({ payload }) {
         const context = yield* member;

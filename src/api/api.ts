@@ -233,6 +233,8 @@ class ServersGroup extends HttpApiGroup.make("servers")
 const NewAgent = Schema.Struct({
   name: Name,
   description: Schema.optionalKey(Reason),
+  /** Without it, the agent stays until somebody deletes it. */
+  expiresInMinutes: Schema.optionalKey(Minutes),
 });
 
 class AgentsGroup extends HttpApiGroup.make("agents")
@@ -301,6 +303,7 @@ class AgentsGroup extends HttpApiGroup.make("agents")
         code: Schema.String,
         decision: Decision,
         name: Schema.optionalKey(Name),
+        expiresInMinutes: NewAgent.fields.expiresInMinutes,
       }),
       success: Done,
       error: [NotFound, Unavailable],
