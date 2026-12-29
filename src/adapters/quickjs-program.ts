@@ -162,13 +162,10 @@ export const runProgram = async (
   const settle = (resolve: QuickJSHandle, text: string) => {
     if (!context.alive || !resolve.alive) return;
     const handle = context.newString(text);
-    try {
-      context.unwrapResult(context.callFunction(resolve, context.undefined, handle)).dispose();
-    } finally {
-      handle.dispose();
-      resolve.dispose();
-      waiting.delete(resolve);
-    }
+    context.unwrapResult(context.callFunction(resolve, context.undefined, handle)).dispose();
+    handle.dispose();
+    resolve.dispose();
+    waiting.delete(resolve);
   };
 
   const callTool = (server: string, name: string, args: string, resolver: QuickJSHandle) => {
