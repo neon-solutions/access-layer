@@ -5,7 +5,7 @@ import data from "blume:data";
 import { GrantBuilder, StartCommand } from "../islands/GrantBuilder.tsx";
 
 const { config } = data;
-const title = "access-layer - Secret vault and MCP gateway for agents";
+const title = "access-layer - Keep your tools across agent harnesses";
 const features = [
   ["Vault", "/vault", "Store a key once. Reference it in an MCP server header, or pass it to a program as an environment variable."],
   ["MCP gateway", "/gateway", "Connect your client to one endpoint. The gateway adds credentials, refreshes OAuth sessions and checks each server."],
@@ -56,10 +56,13 @@ const body = "mt-5 max-w-xl text-lg leading-relaxed text-pretty text-muted-foreg
     <section class="grid grid-cols-1 items-center gap-12 pt-14 pb-16 sm:pt-20 lg:grid-cols-2 lg:gap-16 lg:py-24">
       <div>
         <h1 class="text-[2.625rem] leading-[1.04] font-semibold tracking-[-0.045em] text-balance sm:text-6xl lg:text-[4.25rem]">
-          Let your agent use GitHub without handing it your token.
+          Keep your tools when you switch agent harnesses.
         </h1>
         <p class={body}>
-          access-layer is a self-hosted secret vault and MCP gateway. Choose which tools each agent can call, where it can use them and when its access ends.
+          Connect your MCP servers to <span class="whitespace-nowrap">access-layer</span> once. In your next harness, use the same <a href="/gateway" class={link}>MCP endpoint</a> and select the same agent.
+        </p>
+        <p class={body}>
+          If you run agents on a VPS, give each one <a href="/vault" class={link}>exactly the credentials it needs</a>.
         </p>
         <div class="mt-8 flex flex-wrap items-center gap-3">
           <a href="/quickstart" class={button}>Read the quickstart</a>

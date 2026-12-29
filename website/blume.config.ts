@@ -3,7 +3,7 @@ import { orama } from "blume/search";
 
 const title = "access-layer";
 const description =
-  "A self-hosted secret vault and MCP gateway for agents. Grant access to specific tools and approve individual calls.";
+  "Keep your tools when you switch agent harnesses. Give each agent on a VPS only the credentials it needs with a self-hosted MCP gateway and secret vault.";
 const repository = "https://github.com/neon-solutions/access-layer";
 
 export default defineConfig({

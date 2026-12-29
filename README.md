@@ -1,6 +1,8 @@
 # access-layer
 
-Agents need API keys and MCP servers, and usually they get all of them, forever. access-layer is a self-hosted server that holds the secrets and the MCP connections of a team and gives each agent only the part that you granted, for as long as you granted it.
+Keep your tools when you switch agent harnesses. Connect your MCP servers once to [access-layer](https://access-layer.dev), a self-hosted MCP gateway and secret vault. In any harness that supports MCP over HTTP, add the same `/mcp` endpoint and select the same agent to use its existing grants.
+
+If you run agents on a VPS, give each one exactly the credentials it needs. For example, let an invoice sync agent read only `billing/API_KEY` from the vault. An agent that reads GitHub issues can call `issue_read` through the gateway while the GitHub token stays on your server.
 
 - **Vault.** Secrets with a project, tags, a note and an expiry. Agents see that context, and they use a value through the CLI, so it stays out of the chat.
 - **MCP gateway.** One MCP endpoint in front of all your MCP servers. access-layer injects the API keys, refreshes OAuth sign-ins and checks every server.
