@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { browser, startApp, type TestApp } from "./support/app.ts";
+import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 
 let app: TestApp;
+let database: TestDatabase;
 const emails: Array<{ to: string; subject: string; text: string }> = [];
 
 beforeAll(async () => {
+  database = await emptyDatabase();
   app = await startApp({
+    storage: database.storage,
     email: {
       send: async (email) => {
         emails.push(email);
@@ -159,6 +163,12 @@ describe("members", () => {
     });
     expect(removed.status).toBe(200);
     expect((await access()).status).toBe(401);
+    await database.query("update al_agent_token set expires_at = now() where agent_id = $1", [
+      agent.body.id,
+    ]);
+    const expired = await access();
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toMatchObject({ message: "The agent token expired" });
     expect((await user("GET", "/api/v1/secrets")).status).toBe(403);
   });
 });

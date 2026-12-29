@@ -41,7 +41,7 @@ const OPEN_CHARACTERS = 32_000_000;
 const OPEN_CHARACTERS_PER_ORGANIZATION = 16_000_000;
 
 export interface ToolAccess {
-  readonly server: ServerRow;
+  readonly server: Pick<ServerRow, "slug" | "name">;
   readonly tool: StoredTool;
   readonly approval: ApprovalMode;
 }

@@ -180,6 +180,8 @@ export const listedApprovals = (grants: ReadonlyArray<GrantRule>) => {
   const groups = Map.groupBy(grants, (grant) => grant.capability);
   const known = new Map<string, ApprovalMode>();
   const approval = (pattern: string, group: ReadonlyArray<GrantRule>) => {
+    const first = group[0];
+    if (group.length === 1 && first?.constraints === null) return first.approval;
     const previous = known.get(pattern);
     if (previous) return previous;
     const candidates = group.toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());

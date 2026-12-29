@@ -139,9 +139,9 @@ export class Grants extends Context.Service<
       capability,
     }) {
       const now = new Date(yield* Clock.currentTimeMillis);
-      // Match the literal prefix, including dots and underscores in tool names.
+      // PostgreSQL cannot bind NUL in text. Leave those names to the in-memory matcher.
       const matching =
-        capability === undefined
+        capability === undefined || capability.includes("\0")
           ? sql``
           : sql`and (capability = ${capability}
         or (right(capability, 2) = '.*' and starts_with(${capability}, left(capability, -1))))`;

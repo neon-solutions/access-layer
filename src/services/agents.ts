@@ -198,7 +198,7 @@ export class Agents extends Context.Service<
 
     const identityFields = sql`a.id, a.name, a."organizationId", a."lastUsedAt", a."endsAt",
       o.name as organization`;
-    const members = sql`from agent a join organization o on o.id = a."organizationId"
+    const members = sql`agent a join organization o on o.id = a."organizationId"
       join member m on m."organizationId" = a."organizationId"`;
 
     const identityFor = Effect.fn("agents.identity_for")(function* (
@@ -225,7 +225,7 @@ export class Agents extends Context.Service<
     });
 
     const identify: Agents["Service"]["identify"] = Effect.fn("agents.identify")(function* (input) {
-      const [row] = yield* sql<IdentityRow>`select ${identityFields} ${members}
+      const [row] = yield* sql<IdentityRow>`select ${identityFields} from ${members}
         where a.id = ${input.agentId} and a.status = 'active' and m."userId" = ${input.userId}`.pipe(
         orUnavailable("Checking the agent"),
       );
@@ -440,21 +440,21 @@ export class Agents extends Context.Service<
       }, audit.together),
       fromToken: Effect.fn("agents.from_token")(function* ({ token }) {
         const [row] = yield* sql<
-          IdentityRow & {
+          (IdentityRow | { id: null }) & {
             token_id: string;
             expires_at: Date | null;
             last_used_at: Date | null;
           }
         >`select ${identityFields}, t.id as token_id, t.expires_at, t.last_used_at
-          ${members} join al_agent_token t on t.agent_id = a.id and t.created_by = m."userId"
-          where t.token_hash = ${yield* hash(token)} and a.status = 'active'`.pipe(
-          orUnavailable("Checking the token"),
-        );
+          from al_agent_token t left join (${members})
+            on t.agent_id = a.id and t.created_by = m."userId" and a.status = 'active'
+          where t.token_hash = ${yield* hash(token)}`.pipe(orUnavailable("Checking the token"));
         if (!row) return yield* invalid;
         const now = yield* Clock.currentTimeMillis;
         if (row.expires_at !== null && row.expires_at.getTime() <= now) {
           return yield* new Unauthorized({ message: "The agent token expired" });
         }
+        if (row.id === null) return yield* invalid;
         const identity = yield* identityFor(row, now);
         if (row.last_used_at === null || row.last_used_at.getTime() < now - USED_AT_STEP_MS) {
           yield* sql`update al_agent_token set last_used_at = ${new Date(now)}
