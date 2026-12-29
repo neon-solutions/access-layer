@@ -52,7 +52,7 @@ const withEscapes = (json: string, characters: RegExp) =>
   );
 
 const NOT_ASCII = /[^ -~]/gu;
-const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu;
+const INVISIBLE = /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\u007f-\u009f\u2800]/gu;
 
 /**
  * The limits of a grant as JSON in ASCII. An agent can ask for a limit on `repo` that is written
@@ -62,7 +62,8 @@ export const limitsText = (limits: object) => withEscapes(JSON.stringify(limits)
 
 /**
  * The arguments of a call as JSON. Their names are in ASCII for the same reason. The values can be
- * text in any language, so only invisible characters are escaped there.
+ * text in any language, so only invisible characters are escaped there. Many blank ones would move
+ * the end of a value out of sight.
  */
 export const argumentsText = (args: unknown) =>
   JSON.stringify(args, null, 2).replace(/"(?:[^"\\]+|\\.)*"(:?)/gu, (string, colon: string) =>
