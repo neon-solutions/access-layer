@@ -34,7 +34,7 @@ export const SecretPath = Schema.String.check(
   }),
 );
 
-const MAX_CAPABILITY = 300;
+export const MAX_CAPABILITY = 300;
 
 /**
  * `secrets.read.<project>.<NAME>`, `secrets.write.<project>.<NAME>` or `tools.<server>.<tool>`.

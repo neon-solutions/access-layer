@@ -103,6 +103,17 @@ describe("secrets for agents", () => {
 });
 
 describe("grants", () => {
+  it("keeps the server wildcard for dotted and long tool names", async () => {
+    const agent = await app.createAgent([{ capability: "tools.tracker.*" }]);
+    for (const name of ["issues.by_repo.list", "a.".repeat(160) + "list"]) {
+      // A covered name reaches the catalog lookup, even if the server has no such tool.
+      const missing = await agent.call("POST", `/tools/tracker/${name}`, { arguments: {} });
+      expect(missing.body._tag).toBe("UpstreamError");
+      const other = await agent.call("POST", `/tools/tracker2/${name}`, { arguments: {} });
+      expect(other.status).toBe(403);
+    }
+  });
+
   it("applies constraints to the arguments", async () => {
     const agent = await app.createAgent([
       { capability: "tools.tracker.create_issue", constraints: { repo: "acme/web" } },
