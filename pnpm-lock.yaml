@@ -54,9 +54,6 @@ importers:
       '@effect/tsgo':
         specifier: 0.74.4
         version: 0.74.4
-      '@effect/vitest':
-        specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(yaml@2.9.1)))
       '@oxlint/plugins':
         specifier: 1.96.0
         version: 1.96.0
@@ -533,12 +530,6 @@ packages:
   '@effect/tsgo@0.74.4':
     resolution: {integrity: sha512-9z1FnAE+opu3XRHOF0f79/4ajdUTdXGimOfKS18YJnEMfXngykp5tZpBkS3T4JcDIO8Jt0ouoZ4ZFlbuLrlqog==}
     hasBin: true
-
-  '@effect/vitest@4.2.2':
-    resolution: {integrity: sha512-AGtOutaOrjsVsRKEcx+1cn8Q+uySJNGrXS30QlHWEs0RpphJ7oWw6Z8KC0oB2frQk/Te0zwwSBBcr307nvYpzw==}
-    peerDependencies:
-      effect: ^4.2.2
-      vitest: '>=5.0.0 <6.0.0'
 
   '@electric-sql/pglite@0.5.17':
     resolution: {integrity: sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g==}
@@ -4001,11 +3992,6 @@ snapshots:
       '@effect/tsgo-linux-x64': 0.74.4
       '@effect/tsgo-win32-arm64': 0.74.4
       '@effect/tsgo-win32-x64': 0.74.4
-
-  '@effect/vitest@4.2.2(effect@4.2.2)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(yaml@2.9.1)))':
-    dependencies:
-      effect: 4.2.2
-      vitest: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.1)(jiti@2.7.0)(yaml@2.9.1))
 
   '@electric-sql/pglite@0.5.17': {}
 

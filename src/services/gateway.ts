@@ -172,11 +172,10 @@ export class Gateway extends Context.Service<
         yield* refused(agent, capability, { expired: true });
         return yield* new Forbidden({ message: "This agent expired" });
       }
-      const rules = yield* grants.active({ agentId: agent.agentId, capability });
-      const decision =
-        agent.only === undefined || agent.only.some((limit) => covers(limit, capability))
-          ? decide(rules, capability, input.arguments)
-          : ({ allowed: false, violated: [] } as const);
+      const permitted =
+        agent.only === undefined || agent.only.some((limit) => covers(limit, capability));
+      const rules = permitted ? yield* grants.active({ agentId: agent.agentId, capability }) : [];
+      const decision = decide(rules, capability, input.arguments);
       if (!decision.allowed) {
         yield* refused(
           agent,
@@ -216,7 +215,7 @@ export class Gateway extends Context.Service<
       });
     });
 
-    const toolsFor = Effect.fn("gateway.tools")(function* (
+    const toolsFor = Effect.fn("gateway.list_tools")(function* (
       agent: AgentIdentity,
       approvalFor: ReturnType<typeof approvalsFor>,
     ) {
@@ -232,7 +231,7 @@ export class Gateway extends Context.Service<
     const isExpired = (expiresAt: string | null, now: number) =>
       expiresAt !== null && Date.parse(expiresAt) <= now;
 
-    const secretsFor = Effect.fn("gateway.secrets")(function* (
+    const secretsFor = Effect.fn("gateway.list_secrets")(function* (
       agent: AgentIdentity,
       approvalFor: ReturnType<typeof approvalsFor>,
     ) {
@@ -264,9 +263,12 @@ export class Gateway extends Context.Service<
     });
 
     return Gateway.of({
-      tools: ({ agent }) => Effect.flatMap(listing(agent), (approval) => toolsFor(agent, approval)),
-      secrets: ({ agent }) =>
-        Effect.flatMap(listing(agent), (approval) => secretsFor(agent, approval)),
+      tools: Effect.fn("gateway.tools")(function* ({ agent }) {
+        return yield* toolsFor(agent, yield* listing(agent));
+      }),
+      secrets: Effect.fn("gateway.secrets")(function* ({ agent }) {
+        return yield* secretsFor(agent, yield* listing(agent));
+      }),
       access: Effect.fn("gateway.access")(function* ({ agent }) {
         const approvalFor = yield* listing(agent);
         const callable = yield* toolsFor(agent, approvalFor);
