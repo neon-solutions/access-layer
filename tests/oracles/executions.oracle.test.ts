@@ -690,10 +690,13 @@ oracleProperty<Plan, Expected>({
         }>
       > = [];
       const inputs: Array<Array<string>> = [];
+      let expectedRefs: Array<string> = [];
       const recorded: CodeRuntime = {
         run: (one) => {
           const calls: Array<string> = [];
           inputs.push(calls);
+          expectedRefs = [];
+          const occurrences = new Map<string, number>();
           const got: (typeof runs)[number] = [];
           runs.push(got);
           return all.quickJs.run({
@@ -701,6 +704,13 @@ oracleProperty<Plan, Expected>({
             callTool: async (call) => {
               // The program makes its calls in the same order each time.
               const index = calls.push(JSON.stringify(call));
+              // The notebook has three named arguments. Write them in storage order.
+              const args = JSON.stringify(call.arguments, ["ms", "run", "text"]);
+              const digest = createHash("sha256").update(args).digest("base64url").slice(0, 16);
+              const base = `${call.server}.${call.name}:${digest}`;
+              const occurrence = occurrences.get(base) ?? 0;
+              occurrences.set(base, occurrence + 1);
+              expectedRefs.push(`${base}:${occurrence}`);
               const outcome = await one.callTool(call);
               if (outcome.type !== "suspend") {
                 const answer = outcome.type === "error" ? outcome.message : outcome.json;
@@ -876,21 +886,8 @@ oracleProperty<Plan, Expected>({
                 executionId,
               ]),
             );
-            // Equal calls keep consecutive occurrence numbers across releases.
-            const next = new Map<string, number>();
-            for (const row of refs) {
-              const base = String(row.call_ref).split(":").slice(0, -1).join(":");
-              next.set(base, (next.get(base) ?? 0) + 1);
-            }
-            const recordedRefs = new Set(refs.map((row) => row.call_ref));
-            observe(
-              "numbered",
-              [...next].every(([base, occurrences]) =>
-                Array.from({ length: occurrences }, (_, i) =>
-                  recordedRefs.has(`${base}:${i}`),
-                ).every(Boolean),
-              ),
-            );
+            const actual = refs.map((row) => String(row.call_ref)).toSorted();
+            observe("numbered", JSON.stringify(actual) === JSON.stringify(expectedRefs.toSorted()));
             const again = yield* executions.resume({
               agent,
               executionId,
@@ -1392,7 +1389,7 @@ oracleProperty<Schedule, ReadonlyArray<number>>({
     ],
     constructed: [
       {
-        name: "one place remains while seven calls are open",
+        name: "one place remains while seven programs have calls open",
         enters: ["a call still runs"],
         build: () => ({ pending: 7 }),
       },
@@ -1472,18 +1469,31 @@ oracleProperty<Schedule, ReadonlyArray<number>>({
                 }
                 return 0;
               });
+            const first = agent.agentId + "_first";
+            const last = agent.agentId + "_last";
             const before = yield* Effect.acquireUseRelease(
-              Effect.sync(() => notebook.holdDelayed(agent.agentId)),
-              () =>
+              Effect.sync(() => [notebook.holdDelayed(first), notebook.holdDelayed(last)] as const),
+              ([releaseFirst]) =>
                 Effect.gen(function* () {
                   let count = 0;
                   for (let index = 0; index < moves.pending; index += 1) {
-                    const args = JSON.stringify({ run: agent.agentId, text: String(index), ms: 1 });
-                    count += yield* startProgram(`void tools.notebook.note(${args}); return 1`);
+                    const call = (id: string) =>
+                      `void tools.notebook.note(${JSON.stringify({ run: id, text: String(index), ms: 1 })});`;
+                    count += yield* startProgram(`${call(first)} ${call(last)} return 1`);
                   }
-                  return [count, yield* startProgram("return 1")];
+                  const accepted = yield* startProgram("return 1");
+                  releaseFirst();
+                  yield* Effect.promise(() =>
+                    Promise.all(calls.filter((_, index) => index % 2 === 0)),
+                  );
+                  observe("after first replies", yield* startProgram("return 1"));
+                  return [count, accepted];
                 }),
-              (release) => Effect.sync(release),
+              ([releaseFirst, releaseLast]) =>
+                Effect.sync(() => {
+                  releaseFirst();
+                  releaseLast();
+                }),
             );
             const replies = yield* Effect.promise(() => Promise.all(calls));
             observe("finished calls", replies.filter((reply) => reply.type === "result").length);
@@ -1552,7 +1562,13 @@ oracleProperty<Schedule, ReadonlyArray<number>>({
         "finished calls",
         "places",
         seen.get("finished calls"),
-        "pending" in schedule ? schedule.pending : undefined,
+        "pending" in schedule ? 2 * schedule.pending : undefined,
+      ) ??
+      differs(
+        "after first replies",
+        "places",
+        seen.get("after first replies"),
+        "pending" in schedule ? expected[1] : undefined,
       ) ??
       differs("error", "places", seen.get("error"), undefined) ??
       differs("another answer", "places", seen.get("another answer"), undefined) ??
