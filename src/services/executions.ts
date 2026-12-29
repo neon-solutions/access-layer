@@ -1,6 +1,7 @@
 import {
   Clock,
   Context,
+  Data,
   Deferred,
   Effect,
   Layer,
@@ -87,6 +88,8 @@ interface ExecutionRow {
   readonly status: "running" | "waiting" | "done";
   readonly outcome: string | null;
 }
+
+class RuntimeFailed extends Data.TaggedError("RuntimeFailed")<{ readonly cause: unknown }> {}
 
 /**
  * Runs the programs of agents. The answer of every tool call is stored, so a program that waited
@@ -266,27 +269,29 @@ export class Executions extends Context.Service<
 
         const services = yield* Effect.context();
         const runCall = Effect.runPromiseWith(services);
-        const result = yield* Effect.tryPromise((signal) =>
-          runtime.run({
-            code: input.code,
-            tools: input.seed.tools,
-            callTool: (call) => {
-              const outcome = runCall(
-                callTool(call).pipe(Effect.tapError((error) => Deferred.fail(broken, error))),
-                { signal },
-              );
-              slot.users += 1;
-              return outcome.finally(() => release(slot));
-            },
-            seed: input.seed,
-            limits: {
-              timeoutMs: COMPUTE_MS,
-              memoryBytes: MEMORY_BYTES,
-              outputBytes: OUTPUT_BYTES,
-            },
-            signal,
-          }),
-        ).pipe(
+        const result = yield* Effect.tryPromise({
+          try: (signal) =>
+            runtime.run({
+              code: input.code,
+              tools: input.seed.tools,
+              callTool: (call) => {
+                const outcome = runCall(
+                  callTool(call).pipe(Effect.tapError((error) => Deferred.fail(broken, error))),
+                  { signal },
+                );
+                slot.users += 1;
+                return outcome.finally(() => release(slot));
+              },
+              seed: input.seed,
+              limits: {
+                timeoutMs: COMPUTE_MS,
+                memoryBytes: MEMORY_BYTES,
+                outputBytes: OUTPUT_BYTES,
+              },
+              signal,
+            }),
+          catch: (cause) => new RuntimeFailed({ cause }),
+        }).pipe(
           Effect.timeoutOrElse({
             duration: WALL_CLOCK_MS,
             orElse: () =>
