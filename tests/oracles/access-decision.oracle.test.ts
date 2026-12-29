@@ -27,7 +27,10 @@ The laws:
   and each operator with its values, such as `repo: one of "api", "web"`. README, "Access".
 
 The model never sees a capability as text. A grant is a kind, a group and a name, where the later
-ones can be missing.
+ones can be missing. The model lists the calls each grant can decide, taking the newest grants
+first. Every argument has a representative for each named value, each interval between numbers,
+an unnamed value and an absent argument. A grant for a single point can change the answer even
+when the newer grants include both ends of a range.
 */
 import { differs, oracleProperty, pass, violation } from "@tanstack/oracles";
 import * as fc from "fast-check";
@@ -140,14 +143,11 @@ const allows = (constraint: Constraint, value: Plan["args"][string] | undefined)
   return !answers.includes(false);
 };
 
-/** The names of the arguments that a grant does not allow. */
+/** Each refusal must identify the broken limit as well as the argument. */
 const broken = ({ constraints: limits }: PlannedGrant, args: Plan["args"]) =>
-  Object.entries(limits ?? {})
-    .filter(
-      ([name, limit]) =>
-        !allows(limit, Object.entries(args).find(([given]) => given === name)?.[1]),
-    )
-    .map(([name]) => name);
+  Object.entries(limits ?? {}).filter(
+    ([name, limit]) => !allows(limit, Object.entries(args).find(([given]) => given === name)?.[1]),
+  );
 
 const isUnlimited = ({ constraints: limits }: PlannedGrant) =>
   Object.keys(limits ?? {}).length === 0;
@@ -200,8 +200,13 @@ const grant = (
   constraints: limits,
 });
 const call: Target = { kind: "tools", group: "billing", name: "K" };
+const dotted: Target = { ...call, name: "KEY.2" };
+const override: PlannedGrant = { ...grant("one", "required"), target: dotted };
 
-oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArray<string> }>({
+oracleProperty<
+  Plan,
+  { readonly decision: string; readonly violated: ReadonlyArray<readonly [string, Constraint]> }
+>({
   id: "access/decision",
   owns: ["src/core/capability.ts"],
   law: {
@@ -221,6 +226,7 @@ oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArr
       "only the wide one allows",
       "nothing reaches",
       "absent argument",
+      "several violations",
     ],
     constructed: [
       {
@@ -231,6 +237,29 @@ oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArr
           reversed: false,
           call,
           args: {},
+        }),
+      },
+      {
+        name: "a dotted tool has its own grant among two wildcards",
+        enters: ["specific beats wide"],
+        build: (): Plan => ({
+          grants: [override, grant("group", "auto"), grant("all", "auto")],
+          reversed: true,
+          call: dotted,
+          args: {},
+        }),
+      },
+      {
+        name: "the newest refusal gives both limits even when the older one fails differently",
+        enters: ["several violations"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { repo: "api" }),
+            grant("one", "required", { count: { min: 2 }, repo: { in: ["api", "api"] } }),
+          ],
+          reversed: false,
+          call,
+          args: { repo: "web", count: "1" },
         }),
       },
       {
@@ -290,6 +319,9 @@ oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArr
         ? ["only the wide one allows"]
         : []),
       ...(grants.length > 0 && reaching.length === 0 ? ["nothing reaches"] : []),
+      ...(allowed.length === 0 && candidates[0] && broken(candidates[0], args).length > 1
+        ? ["several violations"]
+        : []),
       ...(candidates.some(({ constraints: limits }) =>
         Object.keys(limits ?? {}).some((name) => !Object.hasOwn(args, name)),
       )
@@ -310,7 +342,7 @@ oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArr
       const decision = decide(stored(plan), capabilityOf(plan.call), plan.args);
       observe("allowed", decision.allowed);
       observe("decision", decision.allowed ? decision.grant.id : "refused");
-      observe("violated", decision.allowed ? [] : decision.violated.map(([name]) => name));
+      observe("violated", decision.allowed ? [] : decision.violated);
     });
   },
   check: (_, observations, expected) => {
@@ -324,6 +356,26 @@ oracleProperty<Plan, { readonly decision: string; readonly violated: ReadonlyArr
     );
   },
   calibrations: [
+    {
+      name: "a refusal names the right arguments with the wrong limits",
+      law: "decision",
+      history: {
+        constructed:
+          "the newest refusal gives both limits even when the older one fails differently",
+      },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          entry.checkpoint === "violated"
+            ? {
+                ...entry,
+                value: [
+                  ["count", { min: 1 }],
+                  ["repo", "api"],
+                ],
+              }
+            : entry,
+        ),
+    },
     {
       name: "the wide grant decides",
       law: "decision",
@@ -461,6 +513,10 @@ const isWithin = <A>(inner: ReadonlySet<A>, outer: ReadonlySet<A>) =>
 
 /** What the list says about each of these targets. */
 type Listed = ReadonlyArray<PlannedGrant["approval"] | null>;
+const cells = ["api", "web"].flatMap((repo) =>
+  [1, 2].map((count) => grant("one", "required", { repo, count })),
+);
+const grid = grant("one", "auto", { repo: { in: ["api", "web"] }, count: { in: [1, 2] } });
 const askedFor = ({ call: { kind, group, name } }: Plan): ReadonlyArray<Target> => [
   { kind, group, name },
   ...GROUPS.flatMap((other) => NAMES.map((one) => ({ kind, group: other, name: one }))),
@@ -486,6 +542,9 @@ oracleProperty<Plan, Listed>({
       "replaced by one with the same limits",
       "replaced by one with wider limits",
       "replaced by several together",
+      "all combinations need approval",
+      "some combinations are automatic",
+      "different tools have different modes",
     ],
     constructed: [
       {
@@ -562,16 +621,69 @@ oracleProperty<Plan, Listed>({
         }),
       },
       {
+        name: "only a fraction between adjacent integers is automatic",
+        enters: ["newest is limited and needs approval"],
+        build: (): Plan => ({
+          grants: [
+            grant("one", "auto", { count: { min: 1, max: 2 } }),
+            grant("one", "required", { count: { in: [2, 1, 2] } }),
+          ],
+          reversed: true,
+          call,
+          args: {},
+        }),
+      },
+      ...[3, 4].map((count) => ({
+        name: `${count} out of four combinations need approval`,
+        enters: [
+          count === 4 ? "all combinations need approval" : "some combinations are automatic",
+        ],
+        build: (): Plan => ({
+          grants: [grid, ...cells.slice(0, count)],
+          reversed: true,
+          call,
+          args: {},
+        }),
+      })),
+      {
+        name: "only a dotted tool needs approval in its group",
+        enters: ["different tools have different modes"],
+        build: (): Plan => ({
+          grants: [override, grant("group", "auto"), grant("all", "required")],
+          reversed: false,
+          call: dotted,
+          args: {},
+        }),
+      },
+      {
         name: "no grant",
         enters: ["not listed"],
         build: (): Plan => ({ grants: [], reversed: false, call, args: {} }),
       },
     ],
   },
-  reached: (plan) => {
+  reached: (plan, _, listed) => {
     const candidates = deciding(plan);
     const [newest, next, oldest] = candidates;
     if (!newest) return ["not listed"];
+    if (listed.includes("auto") && listed.includes("required"))
+      return ["different tools have different modes"];
+    if (
+      candidates.length >= 4 &&
+      candidates.at(-1)?.approval === "auto" &&
+      candidates
+        .slice(0, -1)
+        .every(
+          (each) =>
+            each.approval === "required" && Object.keys(each.constraints ?? {}).length === 2,
+        )
+    ) {
+      return [
+        listed[0] === "required"
+          ? "all combinations need approval"
+          : "some combinations are automatic",
+      ];
+    }
     if (oldest?.approval === "auto") {
       const newer = [newest, next].flatMap((each) => (each ? [allowedBy(each)] : []));
       const calls = allowedBy(oldest);
@@ -621,7 +733,19 @@ oracleProperty<Plan, Listed>({
       pass
     );
   },
+  work: { ratio: 1.1 },
   calibrations: [
+    {
+      name: "ignoring a remaining automatic combination",
+      law: "listed approval",
+      history: { constructed: "3 out of four combinations need approval" },
+      corrupt: (trace) =>
+        trace.map((entry) =>
+          Array.isArray(entry.value)
+            ? { ...entry, value: ["required", ...entry.value.slice(1)] }
+            : entry,
+        ),
+    },
     {
       name: "a tool that looks as if a person approves every call",
       law: "listed approval",

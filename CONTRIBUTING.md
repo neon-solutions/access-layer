@@ -47,6 +47,22 @@ pnpm run build && pnpm run test
 
 The tests run against a real database and real MCP servers on localhost. The default database is PGlite. For Postgres, set `TEST_DATABASE_URL`, and every test file creates a database there. CI runs both.
 
+### Gateway benchmark
+
+Run `pnpm run bench` on Node 24. It creates a fresh in-memory PGlite database, two local HTTP MCP servers and a gateway on a free loopback port. Set `TEST_DATABASE_URL` to use a disposable Postgres cluster. Each run leaves a test database on that cluster.
+
+```sh
+BENCH_SAMPLES=500 BENCH_WARMUP=50 BENCH_CONCURRENCY=4 BENCH_GRANTS=1000 pnpm run bench
+```
+
+The first three measurements time approval lookup for one catalog with individual grants, a wildcard or no grants. The HTTP measurements run REST access, MCP search and audited tool calls through REST and MCP code mode. Two agents share the gateway. The final workloads add one server with a tool per grant, list it over MCP and call a tool on the original server with the larger grant set.
+
+Each workload warms up before collecting 200 samples by default. Workers send the next request when the previous response arrives. Compare matching rows on the same machine and database, with the same script and settings on both revisions. Alternate revisions and repeat runs. Compare successful requests per second and p50, p95 and p99 latency. CPU, resident memory and event loop delay cover the whole Node process, including the clients, MCP servers and PGlite. Postgres runs separately. A null delay means the timer took no samples.
+
+The benchmark checks each response, counts downstream writes and audit events including warmup, and verifies the audit chain. Failed requests make the command fail. Compare runs only when the final record says `"verified":true`.
+
+The Gateway benchmark workflow runs both revisions twice on the same Postgres runner. It uses the candidate script and dependencies for both, so the baseline must support them. Download the four JSONL files from the `gateway-benchmark` artifact.
+
 ### Oracles
 
 `tests/oracles` holds the promises of the README and of `docs/security.md` as laws, written with [`@tanstack/oracles`](https://github.com/TanStack/oracles). Each file starts with its laws. It generates inputs, such as a sequence of grants and revocations, and compares the code with a small model that states the rule in another way. `pnpm run test` runs them with all other tests, and this command runs only them:

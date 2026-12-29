@@ -23,6 +23,8 @@ import {
 import { type Actor, Audit, systemActor } from "./audit.ts";
 import { Secrets } from "./secrets.ts";
 
+type Catalog = Pick<ServerRow, "slug" | "name" | "tools">;
+
 interface ServerId {
   readonly organizationId: string;
   readonly id: string;
@@ -50,7 +52,7 @@ export class Servers extends Context.Service<
     /** The rows with everything that a call needs. */
     readonly enabled: (input: {
       readonly organizationId: string;
-    }) => Effect.Effect<ReadonlyArray<ServerRow>, Unavailable>;
+    }) => Effect.Effect<ReadonlyArray<Catalog>, Unavailable>;
     /** One tool of an enabled server, without reading the other ones. */
     readonly tool: (input: {
       readonly organizationId: string;
@@ -244,7 +246,7 @@ export class Servers extends Context.Service<
         return rows.map((row) => toServer(row, { schemas: false }));
       }, orUnavailable("Reading the servers")),
       enabled: Effect.fn("servers.enabled")(function* ({ organizationId }) {
-        return yield* sql<ServerRow>`select * from al_server
+        return yield* sql<Catalog>`select slug, name, tools from al_server
           where org_id = ${organizationId} and enabled order by slug`;
       }, orUnavailable("Reading the servers")),
       tool: Effect.fn("servers.tool")(function* ({ organizationId, slug, name }) {

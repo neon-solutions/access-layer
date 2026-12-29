@@ -1,0 +1,69 @@
+name: Gateway benchmark
+
+on:
+  pull_request:
+    paths:
+      - scripts/bench.ts
+      - .github/workflows/benchmark.yml
+      - src/core/capability.ts
+      - src/services/gateway.ts
+      - src/services/grants.ts
+      - src/services/agents.ts
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Commit or tag to compare with the selected branch
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: "postgres://postgres:postgres@localhost:5432/postgres"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: Compare gateway revisions on the same runner
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          BENCH_SAMPLES: "120"
+          BENCH_WARMUP: "20"
+        run: |
+          set -eo pipefail
+          before="$RUNNER_TEMP/baseline"
+          mkdir -p "$before/scripts" "$RUNNER_TEMP/results"
+          revision=$(git rev-parse --verify --end-of-options "$BASE^{commit}")
+          git archive "$revision" src tests/support package.json | tar -x -C "$before"
+          cp scripts/bench.ts "$before/scripts/"
+          ln -s "$PWD/node_modules" "$before/node_modules"
+          echo "Baseline $revision, candidate $(git rev-parse HEAD)"
+          for run in base-1 candidate-1 candidate-2 base-2; do
+            echo "$run"
+            directory=$PWD
+            if [[ $run == base-* ]]; then directory=$before; fi
+            (cd "$directory" && node scripts/bench.ts) | tee "$RUNNER_TEMP/results/$run.jsonl"
+            grep -q '"verified":true' "$RUNNER_TEMP/results/$run.jsonl"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-benchmark
+          path: ${{ runner.temp }}/results
