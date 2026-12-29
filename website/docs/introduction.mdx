@@ -5,7 +5,9 @@ sidebar:
   order: 1
 ---
 
-An agent that files issues in a repository needs a way to call GitHub. Give it a GitHub token and it can make any request the token allows. With access-layer, you can give it one tool in one repository for an hour.
+Connect your MCP servers to access-layer once. When you switch to another agent harness that supports MCP over HTTP, [add the same `/mcp` endpoint](/gateway#connect-your-client) and select the same agent. Its grants determine which tools you can use in either harness.
+
+For agents running on a VPS, choose which credentials each one can read. An invoice sync agent might need just [the billing API key](/vault#use-a-secret-in-a-process). An agent that files issues can use a single GitHub tool in one repository for an hour while the gateway supplies the token.
 
 You run a single server for your team. It hosts a web app for people, an MCP endpoint and a REST API. Each agent has an identity, a set of grants and a history in the audit log.
 
