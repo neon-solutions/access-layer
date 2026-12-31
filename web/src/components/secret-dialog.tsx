@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 
 import { Choice } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
+import { ProjectDialog } from "@/components/project-dialog.tsx";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,22 +29,18 @@ export const SecretDialog = ({
   readonly project?: string | undefined;
   readonly onClose: () => void;
 }) => {
-  // The server creates `default` for the first secret.
-  const choices = projects.length === 0 ? [{ slug: "default", name: "default" }] : projects;
-  const [project, setProject] = useState(
-    secret?.project ??
-      initialProject ??
-      (choices.length === 1 ? choices : choices.filter(({ slug }) => slug === "default"))[0]
-        ?.slug ??
-      "",
-  );
+  // The server creates `default` with its first secret.
+  const choices = projects.some(({ slug }) => slug === "default")
+    ? projects
+    : [{ slug: "default", name: "Default" }, ...projects];
+  const [project, setProject] = useState(initialProject ?? "default");
+  const [isAddingProject, setIsAddingProject] = useState(false);
   const valueId = useId();
   const [isVisible, setIsVisible] = useState(false);
   const [hasBlankEnd, setHasBlankEnd] = useState(false);
   const save = useAction({
     inlineError: true,
     run: async (data: FormData) => {
-      if (project === "") throw new Error("Choose a project");
       const value = data.get("value");
       const expires = text(data, "expires");
       const details = {
@@ -93,15 +90,31 @@ export const SecretDialog = ({
             title="Letters, digits and underscores"
           />
           <Field>
-            <FieldLabel htmlFor="project">Project</FieldLabel>
+            <div className="flex items-center justify-between">
+              <FieldLabel htmlFor="project">Project</FieldLabel>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="-my-1 text-muted-foreground max-md:h-9 max-md:px-3 max-md:text-sm"
+                onClick={() => setIsAddingProject(true)}
+              >
+                New project
+              </Button>
+            </div>
             <Choice
               id="project"
               value={project}
               onChange={setProject}
-              placeholder="Choose a project"
               options={choices.map(({ slug, name }) => ({ value: slug, label: name }))}
             />
           </Field>
+          {isAddingProject ? (
+            <ProjectDialog
+              onSaved={({ slug }) => setProject(slug)}
+              onClose={() => setIsAddingProject(false)}
+            />
+          ) : null}
         </>
       )}
       <Field>

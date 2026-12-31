@@ -6,8 +6,8 @@ import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Choice, Code, Copy, Filter, Status, Time } from "@/components/bits.tsx";
-import { FormDialog, text, TextField } from "@/components/form.tsx";
 import { Empty, ItemRow, Page, Rows, Section } from "@/components/page.tsx";
+import { ProjectDialog } from "@/components/project-dialog.tsx";
 import { SecretDialog } from "@/components/secret-dialog.tsx";
 import {
   AlertDialog,
@@ -29,7 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { callApi } from "@/lib/api.ts";
-import { EXPIRING_SOON_MS, includes, pageTitle, toSlug } from "@/lib/format.ts";
+import { EXPIRING_SOON_MS, includes, pageTitle } from "@/lib/format.ts";
 import { meQuery, projectsQuery, secretsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -90,42 +90,6 @@ const Revealed = ({
         </p>
       </DialogContent>
     </Dialog>
-  );
-};
-
-const ProjectDialog = ({
-  project,
-  onClose,
-}: {
-  readonly project?: Project | undefined;
-  readonly onClose: () => void;
-}) => {
-  const save = useAction({
-    inlineError: true,
-    run: (data: FormData) => {
-      const payload = { name: text(data, "name"), note: text(data, "note") };
-      return project
-        ? callApi(({ vault }) => vault.updateProject({ params: { slug: project.slug }, payload }))
-        : callApi(({ vault }) =>
-            vault.createProject({ payload: { ...payload, slug: toSlug(payload.name) } }),
-          );
-    },
-    onDone: onClose,
-  });
-  return (
-    <FormDialog
-      open
-      onOpenChange={(open) => (open ? undefined : onClose())}
-      title={project ? project.name : "Add a project"}
-      description="Projects group secrets. You can grant an agent one project."
-      submit="Save"
-      pending={save.isPending}
-      error={save.error}
-      onSubmit={save.mutate}
-    >
-      <TextField label="Name" name="name" required autoFocus defaultValue={project?.name} />
-      <TextField label="Note" name="note" multiline defaultValue={project?.note} />
-    </FormDialog>
   );
 };
 
