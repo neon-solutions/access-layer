@@ -114,9 +114,10 @@ const prelude = (run: Program) => `
     if (typeof value === "string") return value;
     if (value instanceof Error) return value.stack ? value.name + ": " + value.message : String(value);
     try { return JSON.stringify(value) ?? String(value); } catch (error) {
-      if (error?.message === "out of memory") throw error;
+      const message = error?.message;
+      if (message === "out of memory") throw error;
       // Without memory for the error, QuickJS throws one that has no message, or \`null\`.
-      return error?.message ? String(value) : "(a value that could not be logged)";
+      return message ? String(value) : "(a value that could not be logged)";
     }
   };
   const write = (...values) => log(values.map(show).join(" "));
@@ -163,7 +164,7 @@ const describeError = (value: unknown): string => {
 const isLost = (dumped: unknown, type: string) => {
   if (typeof dumped === "string") return type === "object";
   if (typeof dumped !== "object" || dumped === null) return dumped === null;
-  return "stack" in dumped && !hasMessage(dumped);
+  return "stack" in dumped && dumped.stack === null && !hasMessage(dumped);
 };
 
 /** The arguments of one call, and of all calls that are on their way. */
@@ -314,7 +315,7 @@ export const runProgram = async (
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
       const dumped: unknown = slice(() => context.dump(thrown));
       const lost = wasRefused() && isLost(dumped, context.typeof(thrown));
-      const reason = `${lost ? "The program was refused more memory, and then threw " : ""}${describeError(dumped)}`;
+      const reason = `${describeError(dumped)}${lost ? " (the program was refused more memory)" : ""}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);

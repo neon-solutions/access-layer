@@ -221,6 +221,25 @@ test("a refused request for memory does not change what later errors say", async
   expect(await run(`${refused} throw "bad input";`)).toMatchObject({ error: "bad input" });
   expect(await run(`${refused} throw { code: 5 };`)).toMatchObject({ error: '{"code":5}' });
   expect(await run(`${refused} throw new Error();`)).toMatchObject({ error: "Error: " });
+  const own = await run(`${refused} throw { stack: [], code: 5 };`);
+  expect(own).toMatchObject({ error: '{"stack":[],"code":5}' });
+});
+
+test("a thrown object that is too large to report says that memory was refused", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
+  const code = `console.log("before"); throw { message: "x".repeat(30_000_000) };`;
+  expect(await run(code, undefined, { limits })).toEqual({
+    type: "failed",
+    error: "[object Object] (the program was refused more memory)",
+    logs: ["before"],
+  });
+});
+
+test("the message of an error from toJSON is read once", async () => {
+  const code = `let reads = 0;
+    const error = { get message() { reads += 1; return "bad input"; } };
+    console.log({ toJSON() { throw error; } }); return reads;`;
+  expect(await run(code)).toMatchObject({ value: 1, logs: ["[object Object]"] });
 });
 
 test("a value whose toJSON throws null does not end the program", async () => {
@@ -296,9 +315,8 @@ test("a text that a program hands out is whole, or the program hears that memory
     );
     expect([{ type: "completed", value: text, logs: ["before"] }, failed]).toContainEqual(returned);
     expect([{ type: "completed", value: 42, logs: ["before"] }, failed]).toContainEqual(called);
-    for (const call of sent) {
-      expect(call).toEqual({ server: "math", name: "add", arguments: { text } });
-    }
+    const call = { server: "math", name: "add", arguments: { text } };
+    expect(called.type === "completed" ? [[call]] : [[call], []]).toContainEqual(sent);
     seen.logged.add(logged.type);
     seen.returned.add(returned.type);
     seen.called.add(called.type);
