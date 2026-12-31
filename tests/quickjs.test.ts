@@ -216,6 +216,27 @@ test("a program can catch that its memory is full", async () => {
   }
 });
 
+test("a program that cannot go on after a tool answer hears about memory", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
+  const failed = { type: "failed", error: expect.stringMatching(/memory/u), logs: ["before"] };
+  const errors = new Set<string>();
+  // It happens in a range of about 50 bytes, which moves with the text of the program.
+  for (let held = 61_676_200; held <= 61_677_600; held += 16) {
+    const result = await run(
+      `console.log("before"); globalThis.held = new Uint8Array(${held}); globalThis.all = [];
+       for (let i = 0; i < 200; i += 1) all.push({ a: 1 });
+       return tools.math.add({});`,
+      async () => ({ type: "result", json: "42" }),
+      { limits },
+    );
+    expect([{ type: "completed", value: 42, logs: ["before"] }, failed]).toContainEqual(result);
+    if (result.type === "failed") errors.add(result.error);
+  }
+  expect([...errors]).toContain(
+    "The program waits for something that never happens (the program was refused more memory)",
+  );
+});
+
 test("a refused request for memory does not change what later errors say", async () => {
   const refused = "try { new Uint8Array(100_000_000); } catch {}";
   expect(await run(`${refused} throw "bad input";`)).toMatchObject({ error: "bad input" });

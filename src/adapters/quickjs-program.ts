@@ -310,12 +310,13 @@ export const runProgram = async (
     const json = context.getProp(context.global, "JSON");
     const stringify = context.getProp(json, "stringify");
 
+    const refusal = () => (wasRefused() ? " (the program was refused more memory)" : "");
     const outOfTime = () => computed >= run.limits.timeoutMs;
     /** The program can put code into what it throws, so reading an error counts as computing. */
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
       const dumped: unknown = slice(() => context.dump(thrown));
-      const lost = wasRefused() && isLost(dumped, context.typeof(thrown));
-      const reason = `${describeError(dumped)}${lost ? " (the program was refused more memory)" : ""}`;
+      const lost = isLost(dumped, context.typeof(thrown));
+      const reason = `${describeError(dumped)}${lost ? refusal() : ""}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
@@ -369,7 +370,8 @@ export const runProgram = async (
         if (suspended) return { type: "suspended", logs };
         return {
           type: "failed",
-          error: "The program waits for something that never happens",
+          // Without memory, QuickJS can also drop the step that continues the program.
+          error: `The program waits for something that never happens${refusal()}`,
           logs,
         };
       }
