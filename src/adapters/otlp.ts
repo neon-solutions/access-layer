@@ -132,26 +132,23 @@ export const otlp = (options: OtlpOptions): AuditSink => {
     });
     const answer = withoutCredentials(await response.text(), credentials);
     // A page for people means that the address is wrong, whatever its status says.
-    const isPage = response.headers.get("content-type")?.includes("text/html") ?? false;
+    const isPage = /text\/html/iu.test(response.headers.get("content-type") ?? "");
     if (response.ok && !isPage) return partialRejection(answer);
     const reason = `The OTLP endpoint answered ${response.status}: ${answer.slice(0, 500)}`;
     // Another attempt with the same content gets the same answer.
     const isRefused = response.status === 400 || response.status === 413;
     if (!isRefused) throw new Error(reason);
-    return events.length === 1 ? { rejected: 1, reason } : sendEach(events, signal);
+    return events.length === 1 ? { rejected: 1, reason } : sendHalves(events, signal);
   };
 
   /** One entry that the endpoint refuses must not take the others with it. */
-  const sendEach = async (events: ReadonlyArray<AuditEvent>, signal: AbortSignal) => {
-    const rejections: Array<AuditRejection> = [];
-    for (let start = 0; start < events.length; start += 10) {
-      const answers = await Promise.all(
-        events.slice(start, start + 10).map(async (event) => send([event], signal)),
-      );
-      rejections.push(...answers.filter((answer) => answer !== undefined));
-    }
-    const [first] = rejections;
-    return first && { rejected: rejections.length, reason: first.reason };
+  const sendHalves = async (events: ReadonlyArray<AuditEvent>, signal: AbortSignal) => {
+    const middle = Math.ceil(events.length / 2);
+    // One after the other, so that the endpoint gets the entries in the order of the log.
+    const first = await send(events.slice(0, middle), signal);
+    const second = await send(events.slice(middle), signal);
+    if (!first || !second) return first ?? second;
+    return { rejected: first.rejected + second.rejected, reason: first.reason };
   };
 
   return {

@@ -21,8 +21,9 @@ The laws:
   does not fit. A new chain up to the last entry is the documented exception. The same section.
 - "copies": For every order of changes, a sink gets each saved entry in the order of the log, and
   nothing about a change that was not saved. When it fails or hangs, the entries come again, also
-  from a server that starts later. An entry that it took does not come again. A sink never stops a
-  change or another sink. The same section.
+  from a server that starts later, and fewer at once after a timeout. An entry that it took does not
+  come again. A sink never stops a change or another sink, and an organization that never stops
+  writing does not keep the others waiting. The same section.
 
 The model of the check knows no hashes. It keeps for each number which entry is there now, and
 whether somebody edited it.
@@ -831,6 +832,7 @@ const SINKS = {
   hangs: "It does not answer once.",
   "is down": "It fails until the server starts again.",
   "refuses one": "It will never take one of them, and says so.",
+  "is slow": "It takes too long for more than ten entries at once.",
 } as const;
 type Sink = keyof typeof SINKS;
 const sinkKinds = Object.keys(SINKS).filter((name): name is Sink => name in SINKS);
@@ -845,7 +847,8 @@ interface Copies {
     | "nothing"
     | "a server that sends too"
     | "a server that stopped while it sent"
-    | "a server that takes over";
+    | "a server that takes over"
+    | "an organization that never stops";
 }
 
 const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
@@ -872,7 +875,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
   owns: ["src/services/audit.ts", "src/services/audit-delivery.ts"],
   law: {
     statement:
-      "For every order of changes, a sink gets each saved entry, with its hash and in the order of the log, at most a hundred at a time, and nothing about a change that was not saved. When it fails or hangs, the same entries come again, also from a server that starts later. An entry that it took or refused does not come again. It stops neither a change nor the other sink.",
+      "For every order of changes, a sink gets each saved entry, with its hash and in the order of the log, at most a hundred at a time, and nothing about a change that was not saved. When it fails or hangs, the same entries come again, also from a server that starts later, and fewer at once when it was too slow for them. An entry that it took or refused does not come again. It stops neither a change nor the other sink, and an organization that never stops writing does not stop the others.",
     authority:
       'docs/security.md, "Audit log": a change and its entry are saved together, or neither, and what a sink gets. Decision by Andre Landgraf (GitHub andrelandgraf), 2026-12-30: a sink gets each entry at least once.',
     limits:
@@ -888,6 +891,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         "a server that sends too",
         "a server that stopped while it sent",
         "a server that takes over",
+        "an organization that never stops",
       ),
     }),
     runs: 30,
@@ -899,6 +903,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       "a server that sends too",
       "a server that stopped while it sent",
       "a server that takes over",
+      "an organization that never stops",
     ],
     constructed: [
       {
@@ -939,6 +944,16 @@ oracleProperty<Copies, ReadonlyArray<string>>({
           changes: ["saved", "alone"],
           other: "a server that stopped while it sent",
         }),
+      },
+      {
+        name: "a long log and a slow sink",
+        enters: ["is slow", "more than one batch"],
+        build: () => ({ ...alone, backlog: 201, changes: ["alone"], sink: "is slow" }),
+      },
+      {
+        name: "another organization writes whenever a sink takes its entries",
+        enters: ["an organization that never stops"],
+        build: () => ({ ...alone, changes: ["saved"], other: "an organization that never stops" }),
       },
       {
         name: "another server takes over from one that starts again",
@@ -988,11 +1003,29 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       let attempts = 0;
       let isDown = sink === "is down";
       let clock: Pick<Clock.Clock, "currentTimeMillisUnsafe">;
+      const busy = newOrganization();
+      /** Whether these entries are of the other organization, which then writes the next one. */
+      const isBusy = async (events: ReadonlyArray<AuditEvent>) => {
+        if (events[0]?.organizationId !== busy) return false;
+        await query(
+          `with head as (update al_audit_head set seq = seq + 1 where org_id = $1 returning seq)
+          insert into al_audit (org_id, seq, at, actor_type, actor_name, action, target, outcome, detail, hash)
+          select $1, seq, now(), 'system', 'Busy', 'test', '', 'ok', '{}', '' from head`,
+          [busy],
+        );
+        return true;
+      };
       sinks.first = async (events) => {
+        if (await isBusy(events)) return undefined;
         attempts += 1;
         batches.push(events.length);
         if (isDown || (sink === "fails" && attempts === 1)) throw new Error("It is down");
         if (sink === "hangs" && attempts === 1) await new Promise(() => {});
+        if (sink === "is slow" && events.length > 10) {
+          // It has a shorter limit of its own, which it does not always keep.
+          if (events.length < 50) throw new DOMException("Too slow", "TimeoutError");
+          await new Promise(() => {});
+        }
         if (other === "a server that takes over" && first.length === 0) {
           // The host stopped this server for so long that another one sent the same entries.
           await query(
@@ -1009,6 +1042,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         return sink === "refuses one" ? { rejected: 1, reason: "It is too old" } : undefined;
       };
       sinks.second = async (events) => {
+        if (await isBusy(events)) return;
         batches.push(events.length);
         second.push(...events);
       };
@@ -1074,6 +1108,11 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 );
             }
           };
+          if (other === "an organization that never stops") {
+            yield* audit.record({ ...plain, detail: {}, organizationId: busy, target: "" });
+            yield* TestClock.adjust("2 seconds");
+            yield* live("50 millis");
+          }
           yield* Effect.forEach(
             Array.from({ length: backlog }, (_, index) => `before ${index}`),
             record,

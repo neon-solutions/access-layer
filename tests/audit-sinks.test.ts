@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -31,8 +32,10 @@ const attributesOf = (record: LogRecord): Record<string, string | undefined> =>
 
 /** An OTLP endpoint that takes everything, or answers what the test wants. */
 const startCollector = async (
-  respond: (records: ReadonlyArray<LogRecord>, request: Request) => Response | undefined = () =>
-    undefined,
+  respond: (
+    records: ReadonlyArray<LogRecord>,
+    request: Request,
+  ) => Response | undefined | Promise<Response | undefined> = () => undefined,
 ) => {
   const taken: Array<LogRecord> = [];
   const requests: Array<{ readonly headers: Headers; readonly records: number }> = [];
@@ -40,7 +43,7 @@ const startCollector = async (
     const body = await request.json();
     const records: ReadonlyArray<LogRecord> = body.resourceLogs[0].scopeLogs[0].logRecords;
     requests.push({ headers: request.headers, records: records.length });
-    const answer = respond(records, request);
+    const answer = await respond(records, request);
     if (answer) return answer;
     taken.push(...records);
     return Response.json({ partialSuccess: {} });
@@ -222,9 +225,7 @@ describe("otlp()", () => {
         reason: `The OTLP endpoint answered ${status}: It is too old`,
       });
       const numbers = collector.taken.map((record) => Number(attributesOf(record)["audit.seq"]));
-      expect(numbers.toSorted((a, b) => a - b)).toEqual(
-        events.map(({ seq }) => seq).filter((seq) => seq !== 12),
-      );
+      expect(numbers).toEqual(events.map(({ seq }) => seq).filter((seq) => seq !== 12));
     }
   });
 
@@ -245,13 +246,27 @@ describe("otlp()", () => {
     expect(await otlp({ url }).write([event(1)], { signal })).toBeUndefined();
   });
 
+  it("keeps the order when all entries together are too large", async () => {
+    const collector = await startCollector(async (records) => {
+      if (records.length > 1) return new Response("Too large", { status: 413 });
+      // The first entries take the longest.
+      await setTimeout(20 / Number(records.map((record) => attributesOf(record)["audit.seq"])[0]));
+      return undefined;
+    });
+    const events = [1, 2, 3, 4, 5].map((seq) => event(seq));
+    expect(await otlp({ url: collector.url }).write(events, { signal })).toBeUndefined();
+    expect(collector.taken.map((record) => attributesOf(record)["audit.seq"])).toEqual(
+      events.map(({ seq }) => String(seq)),
+    );
+  });
+
   it("fails, so that the entries come again, when the endpoint does not take them", async () => {
     const elsewhere = await startCollector();
     const failures = [
       [() => new Response("Who are you?", { status: 401 }), "answered 401: Who are you?"],
       [() => new Response("Slow down", { status: 429 }), "answered 429"],
       [
-        () => new Response("<h1>Sign in</h1>", { headers: { "content-type": "text/html" } }),
+        () => new Response("<h1>Sign in</h1>", { headers: { "content-type": "Text/HTML" } }),
         "answered 200: <h1>Sign in",
       ],
       [

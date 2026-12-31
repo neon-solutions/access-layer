@@ -114,8 +114,9 @@ export interface AuditSink {
    */
   readonly name: string;
   /**
-   * Gets entries of one organization, the oldest first. When it fails or takes longer than two
-   * minutes, the same entries come again. `signal` aborts when nobody waits for it any more.
+   * Gets up to 100 entries of one organization, the oldest first. When it fails, the same entries
+   * come again. `signal` aborts after two minutes. After that, or a `TimeoutError` of your own, the
+   * entries come again in smaller batches.
    */
   readonly write: (
     events: ReadonlyArray<AuditEvent>,

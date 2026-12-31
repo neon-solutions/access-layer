@@ -5,6 +5,7 @@ import {
   Latch,
   Layer,
   Predicate,
+  Ref,
   Schedule,
   Schema,
   Semaphore,
@@ -24,11 +25,16 @@ class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
 class SinkBusy extends Schema.TaggedError<SinkBusy>()("SinkBusy", {}) {}
 
 const BATCH = 100;
+const SMALLEST_BATCH = 10;
 /** Longer than a write can take, so that only a server that stopped loses its lease. */
 const LEASE_MS = 3 * 60_000;
 const ORGANIZATIONS_AT_ONCE = 4;
 
 const retries = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("1 minute")]);
+
+/** A sink with a shorter limit of its own fails with the same error, as `AbortSignal.timeout` does. */
+const isTooSlow = (failure: { readonly cause?: unknown }) =>
+  Predicate.hasProperty(failure.cause, "name") && failure.cause.name === "TimeoutError";
 
 /**
  * Copies the audit log to the sinks. It reads the entries from the database and stores how far each
@@ -70,21 +76,35 @@ export class AuditDelivery extends Context.Service<
         sql`update al_audit_sink set lease = null
           where sink = ${sink} and org_id = ${org} and lease = ${id}`;
 
-      const catchUp = (sink: AuditSink, org: string) =>
+      /**
+       * Sends the entries up to `newest`. Without this end, an organization that never stops writing
+       * would keep the others from the sink.
+       */
+      const catchUp = (sink: AuditSink, org: string, newest: number, batch: number) =>
         Effect.acquireUseRelease(
           lease(sink.name, org),
           Effect.fnUntraced(function* ({ id, ...held }) {
             let { position } = held;
             for (;;) {
               const rows = yield* sql<AuditRow>`select * from al_audit
-                where org_id = ${org} and seq > ${position} order by seq limit ${BATCH}`;
+                where org_id = ${org} and seq > ${position} and seq <= ${newest}
+                order by seq limit ${batch}`;
               const events = rows.map((row) => ({ organizationId: org, ...toEntry(row) }));
               const last = events.at(-1);
               if (!last) return;
               const rejection = yield* Effect.tryPromise({
                 try: async (signal) => sink.write(events, { signal }),
                 catch: (cause) => new SinkFailed({ organizationId: org, cause }),
-              }).pipe(Effect.timeout("2 minutes"));
+              }).pipe(
+                Effect.timeoutOrElse({
+                  duration: "2 minutes",
+                  orElse: () =>
+                    new SinkFailed({
+                      organizationId: org,
+                      cause: new DOMException("It took over two minutes", "TimeoutError"),
+                    }),
+                }),
+              );
               if (rejection) {
                 yield* Effect.logError(
                   `The audit sink ${sink.name} refused ${rejection.rejected} of the entries ${position + 1} to ${last.seq} of ${org}: ${rejection.reason}`,
@@ -107,15 +127,22 @@ export class AuditDelivery extends Context.Service<
 
       /** Whether the sink has everything that was in the log at the start. */
       const drain = Effect.fn("audit_delivery.drain")(
-        function* (sink: AuditSink) {
-          const behind = yield* sql<{ org_id: string }>`select h.org_id from al_audit_head h
+        function* (sink: AuditSink, batch: Ref.Ref<number>) {
+          const behind = yield* sql<{ org_id: string; newest: number }>`
+            select h.org_id, h.seq as newest from al_audit_head h
             left join al_audit_sink s on s.sink = ${sink.name} and s.org_id = h.org_id
             where h.seq > coalesce(s.seq, 0)`;
+          const size = yield* Ref.get(batch);
           const [, unfinished] = yield* Effect.partition(
             behind,
-            ({ org_id }) => catchUp(sink, org_id),
+            ({ org_id, newest }) => catchUp(sink, org_id, newest, size),
             { concurrency: ORGANIZATIONS_AT_ONCE },
           );
+          if (unfinished.length === 0) yield* Ref.set(batch, BATCH);
+          // The same entries at once would be too many again.
+          else if (unfinished.some(isTooSlow)) {
+            yield* Ref.set(batch, Math.max(SMALLEST_BATCH, Math.ceil(size / 2)));
+          }
           const failures = unfinished.filter((cause) => !Predicate.isTagged(cause, "SinkBusy"));
           if (failures.length > 0) {
             yield* Effect.logError(
@@ -134,7 +161,8 @@ export class AuditDelivery extends Context.Service<
         Effect.gen(function* () {
           const entries = yield* Latch.make();
           const turn = yield* Semaphore.make(1);
-          const inTurn = turn.withPermits(1)(drain(sink));
+          const batch = yield* Ref.make(BATCH);
+          const inTurn = turn.withPermits(1)(drain(sink, batch));
           yield* entries.await.pipe(
             // More entries come with the first one, and one request can take them all.
             Effect.andThen(Effect.sleep("1 second")),
