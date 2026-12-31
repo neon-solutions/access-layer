@@ -11,6 +11,28 @@ const WASM_PAGE_BYTES = 65_536;
 /** What this build of QuickJS asks for when it starts. */
 const INITIAL_PAGES = 256;
 
+class OutOfMemory extends Error {}
+
+/** The library writes to address 0 when it gets no memory for a text, so this throws before. */
+const checkedVariant: typeof variant = {
+  ...variant,
+  importModuleLoader: async () => {
+    let load = await variant.importModuleLoader();
+    while ("default" in load) load = load.default;
+    const loadModule = load;
+    return async (options) => {
+      const module = await loadModule(options);
+      const malloc = module._malloc.bind(module);
+      module._malloc = (size) => {
+        const address = malloc(size);
+        if (address === 0) throw new OutOfMemory("InternalError: out of memory");
+        return address;
+      };
+      return module;
+    };
+  },
+};
+
 /**
  * Each program gets a QuickJS of its own, so nothing that an earlier program did changes how much
  * memory it has. The size of the WebAssembly memory is the limit, because this build of QuickJS
@@ -23,7 +45,7 @@ const newQuickJs = async (memoryBytes: number) => {
   }
   const memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum });
   const quickjs = await newQuickJSWASMModuleFromVariant(
-    newVariant(variant, { wasmMemory: memory }),
+    newVariant(checkedVariant, { wasmMemory: memory }),
   );
   return { quickjs, memory };
 };
@@ -172,8 +194,18 @@ export const runProgram = async (
     return answer;
   };
 
+  const newAnswer = (text: string) => {
+    try {
+      return context.newString(text);
+    } catch (cause) {
+      if (!(cause instanceof OutOfMemory)) throw cause;
+      const error = "The tool answered, and the program has no memory left for the answer";
+      return context.newString(JSON.stringify({ error }));
+    }
+  };
+
   const settle = (resolve: QuickJSHandle, text: string) => {
-    const handle = context.newString(text);
+    const handle = newAnswer(text);
     context.unwrapResult(context.callFunction(resolve, context.undefined, handle)).dispose();
     handle.dispose();
     resolve.dispose();
@@ -305,6 +337,9 @@ export const runProgram = async (
       wake = undefined;
     }
   };
-  const result = await compute();
+  const result = await compute().catch((cause: unknown): CodeResult => {
+    if (!(cause instanceof OutOfMemory)) throw cause;
+    return { type: "failed", error: cause.message, logs };
+  });
   return { result, reusable: memory.buffer.byteLength === INITIAL_PAGES * WASM_PAGE_BYTES };
 };

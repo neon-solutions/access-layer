@@ -10,8 +10,9 @@ const run = (
   code: string,
   callTool: CodeRun["callTool"] = async () => ({ type: "result", json: "null" }),
   options: Partial<CodeRun> = {},
+  on = runtime,
 ) =>
-  runtime.run({
+  on.run({
     code,
     tools: [
       { server: "math", name: "add" },
@@ -195,17 +196,10 @@ test("a program gets no more memory than its limit, whatever it fills", async ()
 
 test("how much memory a program has does not depend on the programs before it", async () => {
   const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
-  const allocate = (bytes: number) =>
-    run(`return new Uint8Array(${bytes}).length;`, undefined, { limits });
-  for (const bytes of [40_000_000, 58_000_000, 60_000_000, 64_000_000]) {
-    const alone = await quickJsRuntime().run({
-      code: `return new Uint8Array(${bytes}).length;`,
-      tools: [],
-      callTool: async () => ({ type: "result", json: "null" }),
-      seed: { now: 1, random: 1 },
-      limits,
-      signal: new AbortController().signal,
-    });
+  const allocate = (bytes: number, on = runtime) =>
+    run(`return new Uint8Array(${bytes}).length;`, undefined, { limits }, on);
+  for (const bytes of [40_000_000, 58_000_000, 60_000_000, 61_694_400, 64_000_000]) {
+    const alone = await allocate(bytes, quickJsRuntime());
     for (const before of [1000, 45_000_000, 59_000_000, 100_000_000]) {
       await allocate(before);
       expect(await allocate(bytes)).toEqual(alone);
@@ -228,6 +222,31 @@ test("a limit below what QuickJS needs to start is an error", async () => {
     type: "failed",
     error: expect.stringContaining("QuickJS needs 16 MB of memory"),
   });
+});
+
+test("a program can catch that a tool answer does not fit, and keeps its logs", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
+  const answer: CodeRun["callTool"] = async () => ({
+    type: "result",
+    json: JSON.stringify("x".repeat(1_900_000)),
+  });
+  // At every size, either the answer fits or the program hears that it does not.
+  for (let megabytes = 40; megabytes <= 61; megabytes += 3) {
+    const result = await run(
+      `console.log("before");
+       const held = new Uint8Array(${megabytes} * 1_000_000);
+       const text = await tools.math.add({}).catch((error) => error.message);
+       return [held.length, text.slice(0, 60)];`,
+      answer,
+      { limits },
+    );
+    const text = expect.stringMatching(/^x+$|no memory left|out of memory/u);
+    expect(result).toEqual({
+      type: "completed",
+      value: [megabytes * 1_000_000, text],
+      logs: ["before"],
+    });
+  }
 });
 
 test("tool answers that do not fit together end the program with an error", async () => {
