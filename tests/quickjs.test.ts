@@ -249,6 +249,42 @@ test("a program can catch that a tool answer does not fit, and keeps its logs", 
   }
 });
 
+test("a text that a program hands out is whole, or the program hears that memory is full", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 100_000 };
+  const text = "界".repeat(10_000);
+  const full = expect.stringMatching(/out of memory|no memory left/u);
+  const outcomes = new Set<string>();
+  for (let held = 61_300_000; held <= 61_700_000; held += 25_000) {
+    const sent = new Array<unknown>();
+    const start = `const text = "界".repeat(10000); console.log("before");
+      globalThis.held = new Uint8Array(${held});`;
+    const [logged, returned, called] = await Promise.all([
+      run(`${start} console.log(text); return 42;`, undefined, { limits }),
+      run(`${start} return text;`, undefined, { limits }),
+      run(
+        `${start} await tools.math.add({ text }); return 42;`,
+        async (call) => {
+          sent.push(call);
+          return { type: "result", json: "null" };
+        },
+        { limits },
+      ),
+    ]);
+    const failed = { type: "failed", error: full, logs: ["before"] };
+    expect([{ type: "completed", value: 42, logs: ["before", text] }, failed]).toContainEqual(
+      logged,
+    );
+    expect([{ type: "completed", value: text, logs: ["before"] }, failed]).toContainEqual(returned);
+    expect([{ type: "completed", value: 42, logs: ["before"] }, failed]).toContainEqual(called);
+    for (const call of sent) {
+      expect(call).toEqual({ server: "math", name: "add", arguments: { text } });
+    }
+    outcomes.add(logged.type).add(returned.type);
+  }
+  // Otherwise the sizes above miss the point where memory ends.
+  expect([...outcomes].toSorted()).toEqual(["completed", "failed"]);
+});
+
 test("tool answers that do not fit together end the program with an error", async () => {
   const json = JSON.stringify("x".repeat(1_900_000));
   const result = await run(

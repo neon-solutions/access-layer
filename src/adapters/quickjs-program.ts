@@ -11,9 +11,17 @@ const WASM_PAGE_BYTES = 65_536;
 /** What this build of QuickJS asks for when it starts. */
 const INITIAL_PAGES = 256;
 
-class OutOfMemory extends Error {}
+class OutOfMemory extends Error {
+  override readonly name = "InternalError";
+  constructor() {
+    super("out of memory");
+  }
+}
 
-/** The library writes to address 0 when it gets no memory for a text, so this throws before. */
+/**
+ * Without memory for a text, the library writes the text to address 0, or reads an empty one from
+ * there. So both throw here.
+ */
 const checkedVariant: typeof variant = {
   ...variant,
   importModuleLoader: async () => {
@@ -25,8 +33,13 @@ const checkedVariant: typeof variant = {
       const malloc = module._malloc.bind(module);
       module._malloc = (size) => {
         const address = malloc(size);
-        if (address === 0) throw new OutOfMemory("InternalError: out of memory");
+        if (address === 0) throw new OutOfMemory();
         return address;
+      };
+      const read = module.UTF8ToString.bind(module);
+      module.UTF8ToString = (address, maximum) => {
+        if (address === 0) throw new OutOfMemory();
+        return read(address, maximum);
       };
       return module;
     };
@@ -339,7 +352,7 @@ export const runProgram = async (
   };
   const result = await compute().catch((cause: unknown): CodeResult => {
     if (!(cause instanceof OutOfMemory)) throw cause;
-    return { type: "failed", error: cause.message, logs };
+    return { type: "failed", error: describeError(cause), logs };
   });
   return { result, reusable: memory.buffer.byteLength === INITIAL_PAGES * WASM_PAGE_BYTES };
 };
