@@ -44,7 +44,7 @@ Send `POST /api/v1/agents/{id}/grants/everything` to give an agent `tools.*`, `s
 
 ## Grant as an agent
 
-An agent with the capability `agents.grant` sends `POST /api/v1/agent/grants` with its own token. `agent` is the name of the other agent. `reason` is required, and `approval` and `expiresInMinutes` are optional.
+An agent with the capability `agents.grant` sends `POST /api/v1/agent/grants` with its own token. `agent` is the name of the other agent. `capabilities` takes up to 20. `reason` is required, and `approval` and `expiresInMinutes` are optional.
 
 ```json
 {
@@ -55,7 +55,7 @@ An agent with the capability `agents.grant` sends `POST /api/v1/agent/grants` wi
 }
 ```
 
-The answer is the list of grants. A status of 403 names each capability that the agent cannot [pass on](/grants#let-an-agent-give-access-to-others).
+The answer is the list of grants. When the agent has no `agents.grant`, or cannot [pass on](/grants#let-an-agent-give-access-to-others) a capability, the status is 403 and the message says which. When its `agents.grant` asks for approval, the status is 409 with an `approvalUrl`. Send the same request again after the approval.
 
 ## Argument operators
 

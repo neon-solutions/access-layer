@@ -317,7 +317,7 @@ class AgentsGroup extends HttpApiGroup.make("agents")
       success: Schema.Array(Grant),
       error: [NotFound, Unavailable],
     }),
-    /** Replaces all grants of the agent, so that no narrower one asks or limits. */
+    /** Replaces all grants for tools and secrets, so that no narrower one asks or limits. */
     HttpApiEndpoint.post("grantEverything", "/agents/:id/grants/everything", {
       params: byId,
       payload: FullAccess,
