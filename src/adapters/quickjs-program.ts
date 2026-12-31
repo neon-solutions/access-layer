@@ -10,6 +10,8 @@ import type { CodeResult, CodeRun, ToolOutcome } from "./contracts.ts";
 const WASM_PAGE_BYTES = 65_536;
 /** What this build of QuickJS asks for when it starts. */
 const INITIAL_PAGES = 256;
+/** A thread that ends costs the next program about 50 ms, so most programs keep theirs. */
+const REUSABLE_PAGES = 512;
 
 class OutOfMemory extends Error {
   override readonly name = "InternalError";
@@ -46,6 +48,31 @@ const checkedVariant: typeof variant = {
   },
 };
 
+let compiled: WebAssembly.Module | undefined;
+
+/**
+ * The library compiles QuickJS for every load and hands out no module, and compiling takes more CPU
+ * than a small program. So the first load of a thread keeps its module for the others.
+ */
+const loadQuickJs = async (wasmMemory: WebAssembly.Memory) => {
+  if (compiled) {
+    const options = { wasmMemory, wasmModule: compiled };
+    return newQuickJSWASMModuleFromVariant(newVariant(checkedVariant, options));
+  }
+  const { instantiate } = WebAssembly;
+  const keepModule = async (source: BufferSource, imports?: WebAssembly.Imports) => {
+    const loaded = await instantiate(source, imports);
+    compiled = loaded.module;
+    return loaded;
+  };
+  Object.assign(WebAssembly, { instantiate: keepModule });
+  try {
+    return await newQuickJSWASMModuleFromVariant(newVariant(checkedVariant, { wasmMemory }));
+  } finally {
+    Object.assign(WebAssembly, { instantiate });
+  }
+};
+
 /**
  * Each program gets a QuickJS of its own, so nothing that an earlier program did changes how much
  * memory it has. The size of the WebAssembly memory is the limit, because this build of QuickJS
@@ -66,9 +93,7 @@ const newQuickJs = async (memoryBytes: number) => {
     refused = false;
     return before;
   };
-  const quickjs = await newQuickJSWASMModuleFromVariant(
-    newVariant(checkedVariant, { wasmMemory: memory }),
-  );
+  const quickjs = await loadQuickJs(memory);
   return { quickjs, memory, wasRefused: () => refused };
 };
 
@@ -182,8 +207,8 @@ export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
 /**
- * Runs one program. `reusable` is false when its memory grew. The thread then ends, because an idle
- * one would keep that memory.
+ * Runs one program. `reusable` is false when its memory grew above 32 MB. The thread then ends,
+ * because an idle one would keep that memory.
  */
 export const runProgram = async (
   run: Program,
@@ -392,5 +417,5 @@ export const runProgram = async (
     if (!outOfMemory) throw cause;
     return { type: "failed", error: describeError(new OutOfMemory()), logs };
   });
-  return { result, reusable: memory.buffer.byteLength === INITIAL_PAGES * WASM_PAGE_BYTES };
+  return { result, reusable: memory.buffer.byteLength <= REUSABLE_PAGES * WASM_PAGE_BYTES };
 };

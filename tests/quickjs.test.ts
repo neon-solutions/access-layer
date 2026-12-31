@@ -51,13 +51,19 @@ test("a program goes on after WebAssembly memory grows", async () => {
   // Both the tool list and the pending promises affect which allocation first grows the memory.
   expect(await program("for (let a = 0; a < 12000; a++) tools.math.add({ a, b: 1 });")).toEqual({
     result: { type: "completed", value: null, logs: [] },
-    reusable: false,
+    reusable: true,
   });
   expect(sent).toBe(12_000);
-  expect(await program('await null; return "x".repeat(24_000_000).length;')).toEqual({
-    result: { type: "completed", value: 24_000_000, logs: [] },
-    reusable: false,
-  });
+  // An idle thread keeps at most 32 MB.
+  for (const [length, reusable] of [
+    [24_000_000, true],
+    [32_000_000, false],
+  ] as const) {
+    expect(await program(`await null; return "x".repeat(${length}).length;`)).toEqual({
+      result: { type: "completed", value: length, logs: [] },
+      reusable,
+    });
+  }
   expect(await program("return await tools.math.add({ a: 1, b: 2 });")).toEqual({
     result: { type: "completed", value: { sum: 3 }, logs: [] },
     reusable: true,
