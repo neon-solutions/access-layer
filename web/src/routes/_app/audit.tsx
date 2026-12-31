@@ -170,7 +170,11 @@ const Audit = () => {
             onChange={(value) => filter({ action: value })}
             options={[
               { value: "", label: "Every action" },
-              ...ACTIONS.map((value) => ({ value, label: value })),
+              // The address can have an action that is not in the list.
+              ...[...new Set([...ACTIONS, ...(action === "" ? [] : [action])])].map((value) => ({
+                value,
+                label: value,
+              })),
             ]}
           />
           <Choice

@@ -252,7 +252,9 @@ const Secrets = () => {
   });
   const close = () => setOpen(undefined);
   const isAdmin = me.organization?.role !== "member";
-  const { project: only = "", expiring = false } = Route.useSearch();
+  const { project = "", expiring = false } = Route.useSearch();
+  // The selector shows one of them.
+  const only = expiring ? "" : project;
   const navigate = useNavigate({ from: Route.fullPath });
   const narrow = (search: { readonly project?: string; readonly expiring?: true }) =>
     navigate({ search, replace: true });

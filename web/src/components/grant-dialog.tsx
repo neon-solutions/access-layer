@@ -1,4 +1,10 @@
-import { Constraints, type McpServer, type Project, type Secret } from "@server/api/schema.ts";
+import {
+  Constraints,
+  MAX_GRANTS,
+  type McpServer,
+  type Project,
+  type Secret,
+} from "@server/api/schema.ts";
 import { useSuspenseQueries } from "@tanstack/react-query";
 import { Schema } from "effect";
 import { useId, useState } from "react";
@@ -73,7 +79,9 @@ const Items = ({
               id={`${prefix}-${name}`}
               className="mt-0.5"
               checked={hasAll || checked.has(name)}
-              disabled={hasAll && name !== "*"}
+              disabled={
+                name !== "*" && (hasAll || (checked.size >= MAX_GRANTS && !checked.has(name)))
+              }
               onCheckedChange={(on) => toggle(name, on)}
             />
             <span className="min-w-0 flex-1">
@@ -87,6 +95,11 @@ const Items = ({
           </label>
         ))}
       </div>
+      {checked.size >= MAX_GRANTS ? (
+        <p className="text-muted-foreground">
+          {`You can grant ${MAX_GRANTS} at a time. Grant the others afterwards, or choose all.`}
+        </p>
+      ) : null}
     </div>
   );
 };
