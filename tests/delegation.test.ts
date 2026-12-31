@@ -91,6 +91,22 @@ describe("access to everything", () => {
     const agent = await app.createAgent([]);
     expect((await everything(agent.id, { expiresInMinutes: 5 })).status).toBe(400);
   });
+
+  it("does nothing for an agent that somebody deletes at the same time", async () => {
+    const { id } = await app.createAgent([{ capability: KEY }], "Ending");
+    const [{ org_id }] = await database.query("select org_id from al_audit_head");
+    const [, granted] = await database.overlap(org_id, [
+      () => app.owner("DELETE", `/api/v1/agents/${id}`),
+      () => everything(id),
+    ]);
+    expect([200, 404]).toContain(granted?.status);
+    expect(
+      await database.query(
+        `select id from "agentCapabilityGrant" where "agentId" = $1 and status = 'active'`,
+        [id],
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe("an agent that gives access to other agents", () => {
@@ -208,6 +224,21 @@ describe("an agent that gives access to other agents", () => {
     await app.owner("POST", approval, { decision: "approve" });
     expect((await lead.call("POST", "/grants", body)).status).toBe(200);
     expect(await activeGrants(target.id)).toMatchObject([{ capability: KEY }]);
+  });
+
+  it("needs a new approval for another agent with the same name", async () => {
+    const lead = await app.createAgent(
+      [{ ...RIGHT, approval: "required" }, { capability: KEY }],
+      "Asking",
+    );
+    const first = await app.createAgent([], "Reports");
+    const body = { agent: "Reports", capabilities: [KEY], reason: "Why" };
+    const { body: pending } = await lead.call("POST", "/grants", body);
+    await app.owner("POST", `/api/v1/approvals/${pending.approvalId}`, { decision: "approve" });
+    await app.owner("PATCH", `/api/v1/agents/${first.id}`, { name: "Old reports" });
+    const second = await app.createAgent([], "Reports");
+    expect((await lead.call("POST", "/grants", body)).body._tag).toBe("ApprovalPending");
+    expect(await activeGrants(second.id)).toEqual([]);
   });
 
   it.each([KEY, RIGHT.capability])("waits for an open change that ends its %s", async (lost) => {

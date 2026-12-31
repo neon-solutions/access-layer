@@ -155,6 +155,8 @@ export const agentsHandlers = HttpApiBuilder.group(
         });
         return yield* Effect.gen(function* () {
           yield* grants.lock([agent.id]);
+          // Somebody can have deleted it since the first check.
+          yield* agents.get(target);
           const current = (yield* grants.list(target)).filter(
             ({ status, capability }) =>
               (status === "active" || status === "pending") &&

@@ -483,9 +483,10 @@ export class Gateway extends Context.Service<
         const { capabilities, agent: name, reason, ...options } = access;
         const logDenied = () => refused(agent, GRANT_CAPABILITY, { agent: name, capabilities });
         const rules = yield* grants.active({ agentId, capability: GRANT_CAPABILITY });
-        if (rules.length > 0) {
+        // Without the right, the answer does not say which agents exist.
+        const named = rules.length > 0 ? yield* recipient(agent, name) : undefined;
+        if (named) {
           // Nobody should have to approve something that cannot work.
-          yield* recipient(agent, name);
           yield* passable(agent, yield* activeGrants(agentId), capabilities).pipe(
             Effect.tapErrorTag("Forbidden", logDenied),
           );
@@ -494,17 +495,25 @@ export class Gateway extends Context.Service<
           agent,
           capability: GRANT_CAPABILITY,
           arguments: access,
+          // The person approves this agent, and not another one that gets the same name.
+          callRef: named?.id,
           waitMs,
         });
         return yield* Effect.gen(function* () {
-          yield* grants.lock([agentId, (yield* recipient(agent, name)).id]);
+          const { id } = named ?? (yield* recipient(agent, name));
+          yield* grants.lock([agentId, id]);
           // Somebody can have changed both agents since the first check.
           const target = yield* recipient(agent, name);
+          if (target.id !== id) {
+            return yield* new NotFound({
+              message: `Another agent has the name ${name} now. Send the request again.`,
+            });
+          }
           const own = yield* activeGrants(agentId);
           const wanted = yield* passable(agent, own, capabilities);
           const rights = yield* grants.active({ agentId, capability: GRANT_CAPABILITY });
           const decision = decide(rights, GRANT_CAPABILITY, access);
-          const current = own.find(({ id }) => id === right.id);
+          const current = own.find((grant) => grant.id === right.id);
           if (!current || !decision.allowed || decision.grant.id !== right.id) {
             return yield* new Forbidden({
               message: `Your grant for ${GRANT_CAPABILITY} changed. Send the request again.`,
