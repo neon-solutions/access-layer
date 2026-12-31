@@ -27,16 +27,23 @@ ACCESS_LAYER_AUDIT_OTLP_HEADERS=authorization=Bearer%20<token>
 When embedding, pass `otlp()` to [`createAccessLayer`](/sdk/embed):
 
 ```ts
-import { otlp } from "access-layer";
+import { createAccessLayer, otlp } from "access-layer";
 
-const audit = {
-  sinks: [otlp({ url: "https://collector.example.com/v1/logs", headers: { authorization } })],
-};
+const app = createAccessLayer({
+  baseUrl,
+  storage,
+  secret,
+  audit: {
+    sinks: [otlp({ url: "https://collector.example.com/v1/logs", headers: { authorization } })],
+  },
+});
 ```
 
 Each entry is one log record. `audit.organization.id` and `audit.seq` identify it, and the record also has `audit.action`, `audit.target`, `audit.outcome`, `audit.actor.type`, `audit.actor.id`, `audit.actor.name`, `audit.detail` and `audit.hash`.
 
-Entries that the endpoint doesn't refuse arrive at least once and in order, after the commit. A failing endpoint never blocks a change. The server remembers how far each sink is and sends the entries again, also after a restart. A sink with a new name first gets the whole log. `ACCESS_LAYER_AUDIT_OTLP_URL` always has the name `otlp`, so a new URL gets only the entries that the old one didn't have yet. When the endpoint refuses a single entry with a `413`, or with a `400` that isn't a web page, the server logs an error and never sends that entry again. A proxy with a low size limit can also answer `413`.
+Entries that the endpoint doesn't refuse arrive at least once and in order, after the commit. A failing endpoint never blocks a change. The server remembers how far each sink is and sends the entries again, also after a restart, so an entry can arrive twice. A sink with a new name first gets the whole log. `ACCESS_LAYER_AUDIT_OTLP_URL` always has the name `otlp`, so a new URL gets only the entries that the old one didn't have yet. When the endpoint refuses a single entry with a `413`, or with a `400` that isn't a web page, the server logs an error and never sends that entry again. A proxy with a low size limit can also answer `413`.
+
+While the endpoint fails, the server logs `The audit sink otlp did not take the entries of 3 organizations. The server tries it again.` with the answer, such as `The OTLP endpoint answered 401`. A wrong address or token shows up there.
 
 ## Write your own sink
 

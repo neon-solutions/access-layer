@@ -121,7 +121,7 @@ export interface AuditSink {
   readonly write: (
     events: ReadonlyArray<AuditEvent>,
     options: { readonly signal: AbortSignal },
-  ) => Promise<AuditRejection | void>;
+  ) => Promise<AuditRejection | undefined> | Promise<void>;
 }
 
 /** Something that gives access or shows a secret, before it happens. */

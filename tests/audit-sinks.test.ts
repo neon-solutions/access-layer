@@ -483,6 +483,14 @@ describe("the environment", () => {
     expect(read({})).toEqual([]);
   });
 
+  it("says which variable has a wrong address, without repeating its password", () => {
+    for (const url of ["collector:4318", "https://me:s3cret@example.com/v1/logs"]) {
+      expect(() => read({ ACCESS_LAYER_AUDIT_OTLP_URL: url })).toThrow(
+        /^ACCESS_LAYER_AUDIT_OTLP_URL has to be an http\(s\) address (?!.*s3cret)/u,
+      );
+    }
+  });
+
   it("does not repeat headers that it cannot read", () => {
     for (const headers of ["s3cret", "authorization=s3cret%"]) {
       expect(() =>

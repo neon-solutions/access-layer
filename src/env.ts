@@ -40,6 +40,20 @@ const headers = (env: Environment, name: string) => {
   }
 };
 
+const auditSinks = (env: Environment) => {
+  const url = env["ACCESS_LAYER_AUDIT_OTLP_URL"];
+  if (!url) return [];
+  try {
+    otlp({ url });
+  } catch {
+    // Its own message is about an option that nobody set here.
+    throw new Error(
+      "ACCESS_LAYER_AUDIT_OTLP_URL has to be an http(s) address without a password, such as https://collector.example.com/v1/logs",
+    );
+  }
+  return [otlp({ url, headers: headers(env, "ACCESS_LAYER_AUDIT_OTLP_HEADERS") })];
+};
+
 /**
  * Reads the options that come from the environment on every host. Storage and the web app are
  * left to the caller.
@@ -52,7 +66,6 @@ export const optionsFromEnv = (
     throw new Error(`ACCESS_LAYER_SIGNUPS has to be invited or open, and it is "${signups}"`);
   }
   const email = pair(env, "RESEND_API_KEY", "ACCESS_LAYER_EMAIL_FROM");
-  const auditUrl = env["ACCESS_LAYER_AUDIT_OTLP_URL"];
   const github = pair(env, "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET");
   const google = pair(env, "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET");
   return {
@@ -61,11 +74,7 @@ export const optionsFromEnv = (
     signups,
     allowPrivateNetwork: flag(env, "ACCESS_LAYER_ALLOW_PRIVATE_NETWORK"),
     logArguments: !flag(env, "ACCESS_LAYER_REDACT_ARGUMENTS"),
-    audit: {
-      sinks: auditUrl
-        ? [otlp({ url: auditUrl, headers: headers(env, "ACCESS_LAYER_AUDIT_OTLP_HEADERS") })]
-        : [],
-    },
+    audit: { sinks: auditSinks(env) },
     email: email && resend({ apiKey: email[0], from: email[1] }),
     socialProviders: {
       ...(github && { github: { clientId: github[0], clientSecret: github[1] } }),
