@@ -48,7 +48,7 @@ const Arguments = ({ value }: { readonly value: Approval["arguments"] }) => {
     <dl className="space-y-3">
       {Object.entries(value).map(([name, argument]) => (
         <div key={name} className="space-y-1">
-          <dt className="font-mono text-xs break-all text-muted-foreground">
+          <dt className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
             {argumentName(name)}
           </dt>
           <dd>

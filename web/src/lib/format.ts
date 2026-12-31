@@ -68,9 +68,6 @@ const withEscapes = (json: string, characters: RegExp) =>
     return escapes;
   });
 
-/** Doubles a backslash, as JSON does, so that a written `\u200b` differs from an escaped character. */
-const withBackslashes = (text: string) => text.replaceAll("\\", "\\\\");
-
 const NOT_ASCII = /[^ -~]/gu;
 const INVISIBLE =
   /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800\ufffc]/gu;
@@ -102,7 +99,9 @@ export const argumentsText = (args: unknown) =>
 export const blockText = (value: string) => {
   const lines: Array<string> = [];
   let blank = 0;
-  for (const line of withEscapes(withBackslashes(value), INVISIBLE_IN_BLOCK).split("\n")) {
+  // Two backslashes, as in JSON, so that a written `\u200b` differs from an escaped character.
+  const text = withEscapes(value.replaceAll("\\", "\\\\"), INVISIBLE_IN_BLOCK);
+  for (const line of text.split("\n")) {
     blank = line.trim() === "" ? blank + 1 : 0;
     if (blank > 1) lines.push(`${lines.pop() ?? ""}\\n${line}`);
     else lines.push(line);
@@ -110,5 +109,6 @@ export const blockText = (value: string) => {
   return lines.join("\n");
 };
 
-/** The name of an argument, in ASCII like the names in `argumentsText`. */
-export const argumentName = (name: string) => withEscapes(withBackslashes(name), NOT_ASCII);
+/** The name of an argument. A name with a blank or another unusual character stands in quotes. */
+export const argumentName = (name: string) =>
+  /^[\w$.-]+$/u.test(name) ? name : withEscapes(JSON.stringify(name), NOT_ASCII);

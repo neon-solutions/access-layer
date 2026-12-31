@@ -47,10 +47,17 @@ describe("the text that a person reads before a decision", () => {
     expect(blockText("one\u202etwo\u200b\r\n\tthree\u0008")).toBe(
       "one\\u202etwo\\u200b\\u000d\n\\u0009three\\u0008",
     );
-    expect(argumentName("r\u0435po\u200b")).toBe("r\\u0435po\\u200b");
     // What somebody wrote as an escape differs from the character itself.
     expect(blockText("a\nb\\u200b")).toBe("a\nb\\\\u200b");
-    expect(argumentName("r\\u0435po")).toBe("r\\\\u0435po");
+  });
+
+  it("shows different names of arguments differently", () => {
+    expect(argumentName("dry_run")).toBe("dry_run");
+    expect(argumentName("dry_run ")).toBe('"dry_run "');
+    expect(argumentName("")).toBe('""');
+    expect(argumentName('"dry_run "')).toBe(String.raw`"\"dry_run \""`);
+    expect(argumentName("r\u0435po\u200b")).toBe(String.raw`"r\u0435po\u200b"`);
+    expect(argumentName(String.raw`r\u0435po`)).toBe(String.raw`"r\\u0435po"`);
   });
 
   it("keeps the end of a text in sight after many blank lines", () => {
