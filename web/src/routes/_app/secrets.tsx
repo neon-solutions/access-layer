@@ -293,7 +293,7 @@ const Secrets = () => {
         ) : null
       }
     >
-      {secrets.length > 5 ? (
+      {secrets.length > 5 || isNarrowed || only !== "" ? (
         <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]">
           <Filter label="Search by name, project, tag or note" value={query} onChange={setQuery} />
           <Choice

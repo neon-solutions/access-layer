@@ -68,6 +68,9 @@ const withEscapes = (json: string, characters: RegExp) =>
     return escapes;
   });
 
+/** Doubles a backslash, as JSON does, so that a written `\u200b` differs from an escaped character. */
+const withBackslashes = (text: string) => text.replaceAll("\\", "\\\\");
+
 const NOT_ASCII = /[^ -~]/gu;
 const INVISIBLE =
   /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800\ufffc]/gu;
@@ -99,7 +102,7 @@ export const argumentsText = (args: unknown) =>
 export const blockText = (value: string) => {
   const lines: Array<string> = [];
   let blank = 0;
-  for (const line of withEscapes(value, INVISIBLE_IN_BLOCK).split("\n")) {
+  for (const line of withEscapes(withBackslashes(value), INVISIBLE_IN_BLOCK).split("\n")) {
     blank = line.trim() === "" ? blank + 1 : 0;
     if (blank > 1) lines.push(`${lines.pop() ?? ""}\\n${line}`);
     else lines.push(line);
@@ -108,4 +111,4 @@ export const blockText = (value: string) => {
 };
 
 /** The name of an argument, in ASCII like the names in `argumentsText`. */
-export const argumentName = (name: string) => withEscapes(name, NOT_ASCII);
+export const argumentName = (name: string) => withEscapes(withBackslashes(name), NOT_ASCII);

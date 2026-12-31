@@ -75,7 +75,7 @@ const GrantRow = ({
           <ConfirmButton
             label="Revoke"
             title={`Revoke ${grant.capability}?`}
-            description={`${agentName} loses this access right away.`}
+            description={`This removes the grant right away. Other grants of ${agentName} can still allow the same access.`}
             pending={revoke.isPending}
             onConfirm={() => revoke.mutate()}
           />

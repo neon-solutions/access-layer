@@ -28,10 +28,12 @@ export const SecretDialog = ({
   readonly project?: string | undefined;
   readonly onClose: () => void;
 }) => {
+  // The server creates `default` for the first secret.
+  const choices = projects.length === 0 ? [{ slug: "default", name: "default" }] : projects;
   const [project, setProject] = useState(
     secret?.project ??
       initialProject ??
-      (projects.length === 1 ? projects : projects.filter(({ slug }) => slug === "default"))[0]
+      (choices.length === 1 ? choices : choices.filter(({ slug }) => slug === "default"))[0]
         ?.slug ??
       "",
   );
@@ -97,7 +99,7 @@ export const SecretDialog = ({
               value={project}
               onChange={setProject}
               placeholder="Choose a project"
-              options={projects.map(({ slug, name }) => ({ value: slug, label: name }))}
+              options={choices.map(({ slug, name }) => ({ value: slug, label: name }))}
             />
           </Field>
         </>

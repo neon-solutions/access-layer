@@ -238,6 +238,21 @@ describe("a confirmation", () => {
     ]);
   });
 
+  it("saves none of several grants when one of them fails", async () => {
+    const { path } = await askingAgent();
+    const body = { capabilities: ["secrets.read.default.FIRST", "secrets.read.default.SECOND"] };
+    const batch = `${path}/grants/batch`;
+    await database.query(`alter table "agentCapabilityGrant" add constraint no_second
+      check (capability <> 'secrets.read.default.SECOND')`);
+    const proof = device.confirm({ challenge: await ask(batch, body) });
+    const failed = await send(proof, batch, body);
+    await database.query(`alter table "agentCapabilityGrant" drop constraint no_second`);
+    expect(failed.status).toBe(503);
+    expect((await app.owner("GET", path)).body.grants).toEqual([]);
+    const { body: log } = await app.owner("GET", "/api/v1/audit?action=grant.create&limit=50");
+    expect(log.map(({ target }: { target: string }) => target)).not.toContain(body.capabilities[0]);
+  });
+
   it("needs the device of this person, their check, and this site", async () => {
     const stranger = createAuthenticator();
     const wrong = [

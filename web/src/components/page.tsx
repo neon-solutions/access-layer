@@ -84,10 +84,6 @@ export const Row = ({
   </li>
 );
 
-/**
- * A row of a list. What it is stands on the left. `meta` stands next to it, or below it on a
- * phone. `action` stays in the corner, so it is in the same place on every row.
- */
 export const ItemRow = ({
   meta,
   action,

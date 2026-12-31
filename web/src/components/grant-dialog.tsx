@@ -42,11 +42,11 @@ const Items = ({
 }) => {
   const prefix = useId();
   const [query, setQuery] = useState("");
+  const hasAll = checked.has("*");
   const shown = [
-    ...(query === "" ? [{ name: "*", hint: undefined }] : []),
+    ...(query === "" || hasAll ? [{ name: "*", hint: undefined }] : []),
     ...items.filter(({ name, hint }) => includes(query, name, hint)),
   ];
-  const hasAll = checked.has("*");
   const toggle = (name: string, on: boolean) => {
     if (name === "*") return onChange(new Set(on ? ["*"] : []));
     const next = new Set(checked);

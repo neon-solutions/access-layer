@@ -48,6 +48,9 @@ describe("the text that a person reads before a decision", () => {
       "one\\u202etwo\\u200b\\u000d\n\\u0009three\\u0008",
     );
     expect(argumentName("r\u0435po\u200b")).toBe("r\\u0435po\\u200b");
+    // What somebody wrote as an escape differs from the character itself.
+    expect(blockText("a\nb\\u200b")).toBe("a\nb\\\\u200b");
+    expect(argumentName("r\\u0435po")).toBe("r\\\\u0435po");
   });
 
   it("keeps the end of a text in sight after many blank lines", () => {

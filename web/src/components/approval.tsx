@@ -115,10 +115,10 @@ export const ApprovalButtons = ({ approval }: { readonly approval: Approval }) =
         <DropdownMenuContent align="start" className="w-56">
           <DropdownMenuGroup>
             <DropdownMenuLabel>Every use of it, not only this one, for</DropdownMenuLabel>
+            <DropdownMenuItem onClick={() => approveFor(15)}>15 minutes</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => approveFor(60)}>1 hour</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => approveFor(480)}>8 hours</DropdownMenuItem>
           </DropdownMenuGroup>
-          <DropdownMenuItem onClick={() => approveFor(15)}>15 minutes</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => approveFor(60)}>1 hour</DropdownMenuItem>
-          <DropdownMenuItem onClick={() => approveFor(480)}>8 hours</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Button
