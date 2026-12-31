@@ -46,6 +46,9 @@ const GRANT_CAPABILITY = "agents.grant";
 /** How many names the answer for a wrong name has. */
 const SUGGESTED_AGENTS = 50;
 
+const noGrant = (capability: string) =>
+  `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`;
+
 const actionOf = (capability: string) => {
   if (capability === GRANT_CAPABILITY) return "agent.grant";
   return capability.startsWith("tools.") ? "tool.call" : "secret.access";
@@ -183,6 +186,12 @@ export class Gateway extends Context.Service<
         detail,
       });
 
+    /** The grants that count, or none when the credential of the agent is restricted to others. */
+    const rulesFor = ({ agentId, only }: AgentIdentity, capability: string) =>
+      only === undefined || only.some((limit) => covers(limit, capability))
+        ? grants.active({ agentId, capability })
+        : Effect.succeed([]);
+
     const authorize: (
       input: CallOptions & {
         readonly agent: AgentIdentity;
@@ -196,9 +205,7 @@ export class Gateway extends Context.Service<
         yield* refused(agent, capability, { expired: true });
         return yield* new Forbidden({ message: "This agent expired" });
       }
-      const permitted =
-        agent.only === undefined || agent.only.some((limit) => covers(limit, capability));
-      const rules = permitted ? yield* grants.active({ agentId: agent.agentId, capability }) : [];
+      const rules = yield* rulesFor(agent, capability);
       const decision = decide(rules, capability, input.arguments);
       if (!decision.allowed) {
         yield* refused(
@@ -213,7 +220,7 @@ export class Gateway extends Context.Service<
           message:
             decision.violated.length > 0
               ? `The grant for ${capability} allows only ${decision.violated.map(([argument, constraint]) => describeConstraint(argument, constraint)).join("; ")}`
-              : `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`,
+              : noGrant(capability),
         });
       }
       const { grant } = decision;
@@ -482,29 +489,29 @@ export class Gateway extends Context.Service<
         const { agentId, organizationId } = agent;
         const { capabilities, agent: name, reason, ...options } = access;
         const logDenied = () => refused(agent, GRANT_CAPABILITY, { agent: name, capabilities });
-        const rules = yield* grants.active({ agentId, capability: GRANT_CAPABILITY });
         // Without the right, the answer does not say which agents exist.
-        const named = rules.length > 0 ? yield* recipient(agent, name) : undefined;
-        if (named) {
-          // Nobody should have to approve something that cannot work.
-          yield* passable(agent, yield* activeGrants(agentId), capabilities).pipe(
-            Effect.tapErrorTag("Forbidden", logDenied),
-          );
+        if ((yield* rulesFor(agent, GRANT_CAPABILITY)).length === 0) {
+          yield* logDenied();
+          return yield* new Forbidden({ message: noGrant(GRANT_CAPABILITY) });
         }
+        const { id: targetId } = yield* recipient(agent, name);
+        // Nobody should have to approve something that cannot work.
+        yield* passable(agent, yield* activeGrants(agentId), capabilities).pipe(
+          Effect.tapErrorTag("Forbidden", logDenied),
+        );
         const right = yield* authorize({
           agent,
           capability: GRANT_CAPABILITY,
           arguments: access,
           // The person approves this agent, and not another one that gets the same name.
-          callRef: named?.id,
+          callRef: targetId,
           waitMs,
         });
         return yield* Effect.gen(function* () {
-          const { id } = named ?? (yield* recipient(agent, name));
-          yield* grants.lock([agentId, id]);
+          yield* grants.lock([agentId, targetId]);
           // Somebody can have changed both agents since the first check.
           const target = yield* recipient(agent, name);
-          if (target.id !== id) {
+          if (target.id !== targetId) {
             return yield* new NotFound({
               message: `Another agent has the name ${name} now. Send the request again.`,
             });

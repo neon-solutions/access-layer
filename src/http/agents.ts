@@ -148,7 +148,7 @@ export const agentsHandlers = HttpApiBuilder.group(
         const target = { organizationId, agentId: agent.id };
         yield* confirmations.confirm({
           by,
-          action: "grant.create",
+          action: "grant.everything",
           target: EVERYTHING.join(", "),
           detail: { agent: agent.name, ...payload, capabilities: EVERYTHING },
           request: { ...params, ...payload, capabilities: EVERYTHING },

@@ -35,6 +35,6 @@ A `SecretStore` implements `get`, `put` and `remove`. Use both `organizationId` 
 
 ## Confirm a decision
 
-A `ConfirmDecision` callback receives the user, organization, action, target and detail, plus an abort signal. Show the exact action and the whole target on a trusted device. The target of `grant.create` can be up to 100 capabilities, separated by commas, and `detail.capabilities` then has them as a list. The decision only proceeds if the callback resolves to `true` within 50 seconds.
+A `ConfirmDecision` callback receives the user, organization, action, target and detail, plus an abort signal. Show the exact action and the whole target on a trusted device. The target of `grant.create` can be up to 100 capabilities, separated by commas, and `detail.capabilities` then has them as a list. `grant.everything` gives access to all tools and secrets, and also ends the other grants for them. The decision only proceeds if the callback resolves to `true` within 50 seconds.
 
 See the [adapter contracts](https://github.com/neon-solutions/access-layer/blob/main/src/adapters/contracts.ts) for signatures and event fields.

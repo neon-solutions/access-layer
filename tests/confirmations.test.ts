@@ -151,7 +151,7 @@ describe("with a passkey, the session alone", () => {
         "agent.connect_client",
       ],
       // It ends the open requests, so it comes last.
-      ["POST", `${path}/grants/everything`, {}, "grant.create"],
+      ["POST", `${path}/grants/everything`, {}, "grant.everything"],
     ];
     for (const [method, route, body, action] of decisions) {
       expect([action, await app.owner(method, route, body)]).toMatchObject([action, ASKED]);
@@ -238,6 +238,16 @@ describe("a confirmation", () => {
       CAPABILITY,
       "secrets.write.default.KEY",
     ]);
+  });
+
+  it("does not end the other grants with a proof for a batch", async () => {
+    const { path } = await askingAgent({ approval: "required" });
+    const capabilities = ["tools.*", "secrets.read.*", "secrets.write.*"];
+    const proof = device.confirm({
+      challenge: await ask(`${path}/grants/batch`, { capabilities }),
+    });
+    expect(await send(proof, `${path}/grants/everything`, {})).toMatchObject(REFUSED);
+    expect((await app.owner("GET", path)).body.grants).toMatchObject([{ capability: CAPABILITY }]);
   });
 
   it("saves none of several grants when one of them fails", async () => {

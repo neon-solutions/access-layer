@@ -114,7 +114,8 @@ export interface DecisionToConfirm {
   /**
    * What it is about: a capability, an agent, a secret, a server or an email address. For
    * `grant.create` it can be up to 100 capabilities, separated by commas. A display that shows
-   * only the start of it hides the others.
+   * only the start of it hides the others. `grant.everything` also ends the other grants for tools
+   * and secrets.
    */
   readonly target: string;
   readonly detail: Readonly<Record<string, unknown>>;

@@ -42,7 +42,7 @@ When a call needs an approval that nobody gives in time, the program is put asid
 
 ## Agents that give access to others
 
-An agent with the grant `agents.grant` decides about the access of other agents, without a person and without a passkey. A person allows this once, with their passkey. These rules hold for every grant that the agent makes:
+An agent with the grant `agents.grant` decides about the access of other agents. A person allows this once, like any other grant. When that grant asks for approval, a person also confirms each time that the agent gives access. These rules hold for every grant that the agent makes:
 
 - It has the access itself, no part of it asks for approval or limits arguments, and its credential is not restricted to less.
 - The grant ends no later than its own access, its right to give access, and the agent itself.
