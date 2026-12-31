@@ -5,6 +5,7 @@ import type { AuditSink } from "../../src/adapters/contracts.ts";
 import { Keyring } from "../../src/core/keyring.ts";
 import { Approvals } from "../../src/services/approvals.ts";
 import { Audit } from "../../src/services/audit.ts";
+import { AuditDelivery } from "../../src/services/audit-delivery.ts";
 import { Grants } from "../../src/services/grants.ts";
 import { BASE_URL, SECRET, startApp } from "../support/app.ts";
 import { emptyDatabase } from "../support/database.ts";
@@ -33,15 +34,15 @@ export const startServices = async () => {
       Logger.layer([]),
     ),
   );
+  const delivery = AuditDelivery.layer({
+    sinks: [
+      { name: "first", write: (events, options) => sinks.first(events, options) },
+      { name: "second", write: (events, options) => sinks.second(events, options) },
+    ],
+  });
   const services = Layer.mergeAll(Grants.layer, Approvals.layer).pipe(
-    Layer.provideMerge(
-      Audit.layer({
-        sinks: [
-          { write: (event) => sinks.first(event) },
-          { write: (event) => sinks.second(event) },
-        ],
-      }),
-    ),
+    Layer.provideMerge(Audit.layer),
+    Layer.provideMerge(delivery),
   );
   return {
     ...database,
@@ -52,7 +53,11 @@ export const startServices = async () => {
     userName: String(person.user_name),
     Approvals,
     Audit,
+    AuditDelivery,
     Grants,
+    /** Runs something as another server on the same database, with the same sinks. */
+    onAnotherServer: <A, E, R>(program: Effect.Effect<A, E, R>) =>
+      program.pipe(Effect.provide(delivery, { local: true })),
     /** Builds the services again for each history, so that each one also covers how they start. */
     run: <A, E>(
       program: Effect.Effect<

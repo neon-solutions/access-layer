@@ -4,6 +4,7 @@ import { SqlClient } from "effect/sql";
 import type { Unavailable } from "../api/errors.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Agents } from "./agents.ts";
+import { AuditDelivery } from "./audit-delivery.ts";
 import { Servers } from "./servers.ts";
 
 /** A second call within this time does nothing, so anybody may trigger the maintenance. */
@@ -26,6 +27,7 @@ export class Maintenance extends Context.Service<
     const sql = yield* SqlClient.SqlClient;
     const servers = yield* Servers;
     const agents = yield* Agents;
+    const delivery = yield* AuditDelivery;
 
     const cleanUp = Effect.fn("maintenance.clean_up")(function* (now: number) {
       const time = new Date(now);
@@ -57,9 +59,14 @@ export class Maintenance extends Context.Service<
         if (claimed.length === 0) return { ran: false, serversChecked: 0, serversFailed: 0 };
         yield* cleanUp(now);
         yield* agents.removeExpired;
-        const { checked, failed } = yield* servers.checkAll({
-          before: new Date(now - CHECK_AFTER_MS),
-        });
+        const [{ checked, failed }] = yield* Effect.all(
+          [
+            servers.checkAll({ before: new Date(now - CHECK_AFTER_MS) }),
+            // Hosts end a request after a minute. The next run goes on where this one stopped.
+            delivery.deliver.pipe(Effect.timeoutOption("45 seconds")),
+          ],
+          { concurrency: 2 },
+        );
         return { ran: true, serversChecked: checked, serversFailed: failed };
       }).pipe(Effect.withSpan("maintenance.run")),
     });

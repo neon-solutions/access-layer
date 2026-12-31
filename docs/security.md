@@ -121,9 +121,20 @@ access-layer refuses private, loopback, link-local and other special addresses, 
 
 ## Audit log
 
-Each entry contains the hash of the one before it, and the log keeps the number and the hash of the newest one. So it shows whether somebody changed, removed or added an entry. The page Audit log checks the chain and names the first entry that does not fit. Somebody who can write to the database can also compute a new chain, or remove the newest entries and set the log back, so send a copy to another system with `auditSinks` when you need proof against your own operators.
+Each entry contains the hash of the one before it, and the log keeps the number and the hash of the newest one. So it shows whether somebody changed, removed or added an entry. The page Audit log checks the chain and names the first entry that does not fit. Somebody who can write to the database can also compute a new chain, or remove the newest entries and set the log back, so send a copy to another system when you need proof against your own operators.
 
-A sink gets each entry at most once, after the database saved it. Entries that are saved at the same time can arrive in another order, and `seq` has the order of the log. When a sink fails or takes longer than five seconds for an entry, the change goes through and the server log has the error. An entry is also missing there when the server stops before it sent it. To find missing entries, wait a few minutes and compare the `seq` numbers in the sink with the page Audit log. A gap in the sink alone can be an entry that still arrives.
+`ACCESS_LAYER_AUDIT_OTLP_URL`, or `audit: { sinks: [otlp({ url })] }` in code, sends the copy to an OpenTelemetry endpoint as JSON over HTTP. Each entry is one log record with the action as its event name and these attributes:
+
+| Attribute                                                | Value                                                             |
+| -------------------------------------------------------- | ----------------------------------------------------------------- |
+| `audit.organization.id`                                  | The organization. Each one has a log of its own.                  |
+| `audit.seq`                                              | The number of the entry, without gaps                             |
+| `audit.action`, `audit.target`, `audit.outcome`          | What happened. The outcome is `ok`, `pending`, `denied`, `error`. |
+| `audit.actor.type`, `audit.actor.id`, `audit.actor.name` | Who did it                                                        |
+| `audit.detail`                                           | The details as JSON                                               |
+| `audit.hash`                                             | The hash of the entry, which also covers the hash before it       |
+
+A sink gets each entry at least once, in the order of the log, after the database saved it. No change waits for a sink. access-layer stores how far each sink is, so entries come again when the sink fails or the server stops, and an entry can arrive twice. The organization and `audit.seq` together identify it. A new sink first gets the whole log. The next change, the next attempt or the maintenance sends what is missing. When an endpoint takes a request but refuses some of its entries, or answers 400 or 413 for a single one, access-layer logs an error and goes on with the next entry.
 
 The log has the arguments of tool calls. access-layer replaces the current values of secrets that the agent has read. It cannot recognize an earlier value, one with fewer than six characters, or a secret from anywhere else. `ACCESS_LAYER_REDACT_ARGUMENTS=true` leaves the arguments out.
 

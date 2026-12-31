@@ -1,6 +1,6 @@
 {
   "name": "access-layer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Self-hosted secret vault and MCP gateway that gives each agent scoped, temporary, audited access",
   "license": "MIT",
   "type": "module",

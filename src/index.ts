@@ -20,6 +20,7 @@ import { Maintenance, type MaintenanceReport } from "./services/maintenance.ts";
 
 export type {
   AuditEvent,
+  AuditRejection,
   AuditSink,
   CodeResult,
   CodeRun,
@@ -37,8 +38,13 @@ export type {
 export type { Storage } from "./adapters/storage.ts";
 export type { MaintenanceReport } from "./services/maintenance.ts";
 export { quickJsRuntime } from "./adapters/quickjs.ts";
+export { otlp, type OtlpOptions } from "./adapters/otlp.ts";
 export { resend } from "./adapters/resend.ts";
 export { optionsFromEnv } from "./env.ts";
+
+export interface AuditOptions {
+  readonly sinks: ReadonlyArray<AuditSink>;
+}
 
 export interface AccessLayerOptions {
   /** The public address, such as `https://access.example.com`. */
@@ -65,8 +71,8 @@ export interface AccessLayerOptions {
    * controls. Default: with their passkey, for people who added one.
    */
   readonly confirmDecision?: ConfirmDecision | undefined;
-  /** Receive a copy of every audit entry. */
-  readonly auditSinks?: ReadonlyArray<AuditSink> | undefined;
+  /** The audit log is in the database. Each sink also gets a copy, for example `otlp({ url })`. */
+  readonly audit?: AuditOptions | undefined;
   /** `invited` is the default. With `open`, anybody can create an account and an organization. */
   readonly signups?: "invited" | "open" | undefined;
   /** Sign-in with GitHub, Google and others, in the format of Better Auth. */
@@ -82,7 +88,10 @@ export interface AccessLayer {
   readonly fetch: (request: Request) => Promise<Response>;
   /** Creates or updates the tables. Run it before the first request of a new version. */
   readonly migrate: () => Promise<void>;
-  /** Refreshes sign-ins, checks servers and deletes expired data. Run it every few minutes. */
+  /**
+   * Refreshes sign-ins, checks servers, deletes expired data and sends audit entries that a sink
+   * does not have yet. Run it every few minutes.
+   */
   readonly maintain: () => Promise<MaintenanceReport>;
   readonly close: () => Promise<void>;
 }
@@ -103,6 +112,11 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
       );
     }
   }
+  const sinks = options.audit?.sinks ?? [];
+  const names = new Set(sinks.map(({ name }) => name));
+  if (names.has("") || names.size < sinks.length) {
+    throw new Error("Every audit sink needs a name of its own");
+  }
   return {
     baseUrl: url.origin,
     storage: options.storage,
@@ -112,7 +126,7 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
     codeRuntime: options.codeRuntime ?? quickJsRuntime(),
     email: options.email,
     confirmDecision: options.confirmDecision,
-    auditSinks: options.auditSinks ?? [],
+    audit: { sinks },
     ui: options.ui,
     signups: options.signups ?? "invited",
     socialProviders: options.socialProviders,

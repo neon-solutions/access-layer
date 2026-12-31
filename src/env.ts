@@ -1,3 +1,4 @@
+import { otlp } from "./adapters/otlp.ts";
 import { resend } from "./adapters/resend.ts";
 import type { AccessLayerOptions } from "./index.ts";
 
@@ -22,6 +23,23 @@ const pair = (env: Environment, first: string, second: string) => {
   return [required(env, first), required(env, second)] as const;
 };
 
+/** The format of `OTEL_EXPORTER_OTLP_HEADERS`: `name=value,name=value`, with encoded values. */
+const headers = (env: Environment, name: string) => {
+  const pairs = (env[name] ?? "").split(",").filter((header) => header.trim() !== "");
+  try {
+    return Object.fromEntries(
+      pairs.map((header) => {
+        const at = header.indexOf("=");
+        if (at < 1) throw new Error("There is no name");
+        return [header.slice(0, at).trim(), decodeURIComponent(header.slice(at + 1).trim())];
+      }),
+    );
+  } catch {
+    // The values are credentials, so the message must not repeat them.
+    throw new Error(`${name} has to look like name=value,name=value, with encoded values`);
+  }
+};
+
 /**
  * Reads the options that come from the environment on every host. Storage and the web app are
  * left to the caller.
@@ -34,6 +52,7 @@ export const optionsFromEnv = (
     throw new Error(`ACCESS_LAYER_SIGNUPS has to be invited or open, and it is "${signups}"`);
   }
   const email = pair(env, "RESEND_API_KEY", "ACCESS_LAYER_EMAIL_FROM");
+  const auditUrl = env["ACCESS_LAYER_AUDIT_OTLP_URL"];
   const github = pair(env, "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET");
   const google = pair(env, "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET");
   return {
@@ -42,6 +61,11 @@ export const optionsFromEnv = (
     signups,
     allowPrivateNetwork: flag(env, "ACCESS_LAYER_ALLOW_PRIVATE_NETWORK"),
     logArguments: !flag(env, "ACCESS_LAYER_REDACT_ARGUMENTS"),
+    audit: {
+      sinks: auditUrl
+        ? [otlp({ url: auditUrl, headers: headers(env, "ACCESS_LAYER_AUDIT_OTLP_HEADERS") })]
+        : [],
+    },
     email: email && resend({ apiKey: email[0], from: email[1] }),
     socialProviders: {
       ...(github && { github: { clientId: github[0], clientSecret: github[1] } }),

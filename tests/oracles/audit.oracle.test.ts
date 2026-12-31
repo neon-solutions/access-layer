@@ -1,10 +1,12 @@
 /*
-This oracle owns the log of what everybody did. It owns `src/services/audit.ts`.
+This oracle owns the log of what everybody did, and the copies of it that leave the server. It owns
+`src/services/audit.ts` and `src/services/audit-delivery.ts`.
 
 ```ts
 audit.record({ organizationId, actor, action: "secret.read", target: "STRIPE_KEY" })
 audit.list({ organizationId, limit: 100 })   // → the newest entries first
 audit.verify({ organizationId })             // → { valid: true, entries: 1, brokenAt: null }
+sink.write([entry])                          // → the same entry comes again when this fails
 ```
 
 Somebody with access to the database removes the entry of a secret that they read. An administrator
@@ -17,9 +19,10 @@ The laws:
 - "untouched": For all entries, a log that nobody touched is valid. The same section.
 - "tampering": For every change of the stored rows, the check fails and names the first entry that
   does not fit. A new chain up to the last entry is the documented exception. The same section.
-- "copies": For every order of changes, a sink gets each saved entry once and in order, and nothing
-  about a change that was not saved. A sink that fails or hangs does not stop a change. The same
-  section.
+- "copies": For every order of changes, a sink gets each saved entry in the order of the log, and
+  nothing about a change that was not saved. When it fails or hangs, the entries come again, also
+  from a server that starts later. An entry that it took does not come again. A sink never stops a
+  change or another sink. The same section.
 
 The model of the check knows no hashes. It keeps for each number which entry is there now, and
 whether somebody edited it.
@@ -821,10 +824,28 @@ const CHANGES = {
 type Change = keyof typeof CHANGES;
 const changes = Object.keys(CHANGES).filter((name): name is Change => name in CHANGES);
 
+/** What the first of two sinks does with the first entries that it gets. */
+const SINKS = {
+  "takes them": "It has them.",
+  fails: "It fails once.",
+  hangs: "It does not answer once.",
+  "is down": "It fails until the server starts again.",
+  "refuses one": "It will never take one of them, and says so.",
+} as const;
+type Sink = keyof typeof SINKS;
+const sinkKinds = Object.keys(SINKS).filter((name): name is Sink => name in SINKS);
+
 interface Copies {
+  /** Entries before the changes. A sink gets a hundred at a time. */
+  readonly backlog: number;
   readonly changes: ReadonlyArray<Change>;
-  /** What the first of two sinks does. */
-  readonly sink: "takes them" | "fails" | "hangs" | "recovers";
+  readonly sink: Sink;
+  /** What else there is on the same database. */
+  readonly other:
+    | "nothing"
+    | "a server that sends too"
+    | "a server that stopped while it sent"
+    | "a server that takes over";
 }
 
 const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
@@ -844,77 +865,174 @@ const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
   }
 };
 
+const alone: Omit<Copies, "changes"> = { backlog: 0, sink: "takes them", other: "nothing" };
+
 oracleProperty<Copies, ReadonlyArray<string>>({
   id: "audit/copies",
-  owns: ["src/services/audit.ts"],
+  owns: ["src/services/audit.ts", "src/services/audit-delivery.ts"],
   law: {
     statement:
-      "For every order of changes, a sink gets each saved entry once, with its hash, the entries of one change after those of the change before it, and nothing about a change that was not saved. A sink that fails or hangs stops neither the change nor the other sink.",
+      "For every order of changes, a sink gets each saved entry, with its hash and in the order of the log, at most a hundred at a time, and nothing about a change that was not saved. When it fails or hangs, the same entries come again, also from a server that starts later. An entry that it took or refused does not come again. It stops neither a change nor the other sink.",
     authority:
-      'docs/security.md, "Audit log": a change and its entry are saved together, or neither, and what a sink gets.',
-    limits: "Changes one after the other, on a server that does not stop in between.",
+      'docs/security.md, "Audit log": a change and its entry are saved together, or neither, and what a sink gets. Decision by Andre Landgraf (GitHub andrelandgraf), 2026-12-30: a sink gets each entry at least once.',
+    limits:
+      "Changes one after the other. A server that stops between the answer of a sink and the saved position sends those entries twice, which no history does.",
   },
   histories: {
     arbitrary: fc.record({
+      backlog: fc.constantFrom(0, 0, 0, 0, 0, 0, 0, 100, 101, 201),
       changes: fc.array(fc.constantFrom(...changes), { minLength: 1, maxLength: 7 }),
-      sink: fc.constantFrom<Copies["sink"]>("takes them", "fails", "hangs", "recovers"),
+      sink: fc.constantFrom(...sinkKinds),
+      other: fc.constantFrom<Copies["other"]>(
+        "nothing",
+        "a server that sends too",
+        "a server that stopped while it sent",
+        "a server that takes over",
+      ),
     }),
     runs: 30,
     fixedSeeds: [1],
-    states: [...changes, "fails", "hangs", "recovers"],
+    states: [
+      ...changes,
+      ...sinkKinds,
+      "more than one batch",
+      "a server that sends too",
+      "a server that stopped while it sent",
+      "a server that takes over",
+    ],
     constructed: [
       {
         name: "one change of each kind",
-        enters: [...changes],
-        build: () => ({ changes, sink: "takes them" }),
+        enters: [...changes, "takes them"],
+        build: () => ({ ...alone, changes }),
+      },
+      ...sinkKinds.map((sink) => ({
+        name: `the first sink: ${sink}`,
+        enters: [sink],
+        build: (): Copies => ({
+          ...alone,
+          // Nothing comes after the entries, so only another attempt can bring them.
+          changes: ["refused", "saved"],
+          sink,
+        }),
+      })),
+      {
+        name: "a long log and a sink that is down",
+        enters: ["more than one batch"],
+        build: () => ({ ...alone, backlog: 201, changes: ["alone"], sink: "is down" }),
       },
       {
-        name: "the first sink fails",
-        enters: ["fails"],
-        build: () => ({ changes: ["alone", "saved"], sink: "fails" }),
+        name: "two servers",
+        enters: ["a server that sends too"],
+        build: () => ({
+          ...alone,
+          backlog: 101,
+          changes: ["saved", "alone"],
+          other: "a server that sends too",
+        }),
       },
       {
-        name: "a sink recovers between two entries of one change",
-        enters: ["recovers"],
-        build: () => ({ changes: ["saved", "refused", "part of a saved one"], sink: "recovers" }),
+        name: "another server stopped while it sent",
+        enters: ["a server that stopped while it sent"],
+        build: () => ({
+          ...alone,
+          changes: ["saved", "alone"],
+          other: "a server that stopped while it sent",
+        }),
       },
       {
-        name: "the first sink never answers",
-        enters: ["hangs"],
-        build: () => ({ changes: ["alone", "saved"], sink: "hangs" }),
+        name: "another server takes over from one that starts again",
+        enters: ["a server that takes over"],
+        build: () => ({
+          backlog: 201,
+          changes: ["alone"],
+          sink: "is down",
+          other: "a server that takes over",
+        }),
+      },
+      {
+        name: "another server takes over after the first batch",
+        enters: ["a server that takes over"],
+        build: () => ({
+          ...alone,
+          backlog: 201,
+          changes: ["alone"],
+          other: "a server that takes over",
+        }),
       },
     ],
   },
-  reached: ({ changes: made, sink }, _, expected) => [
+  reached: ({ backlog, changes: made, sink, other }, _, expected) => [
     ...made,
-    ...(sink !== "takes them" && expected.length >= (sink === "recovers" ? 2 : 1) ? [sink] : []),
+    ...(expected.length > 0 ? [sink] : []),
+    ...(backlog > 100 ? ["more than one batch"] : []),
+    ...(other !== "nothing" && expected.length > 0 ? [other] : []),
   ],
-  model: ({ changes: made }) => made.flatMap(namesOf),
-  driver: ({ changes: made, sink }, observe) =>
+  model: ({ backlog, changes: made }) => [
+    ...Array.from({ length: backlog }, (_, index) => `before ${index}`),
+    ...made.flatMap(namesOf),
+  ],
+  driver: ({ backlog, changes: made, sink, other }, observe) =>
     attemptAsync(observe, async () => {
-      const { run, query, sinks, Audit } = await services.get();
+      const { run, query, sinks, onAnotherServer, Audit, AuditDelivery } = await services.get();
       const organizationId = newOrganization();
       await query(`create table if not exists test_reference (id int primary key,
         other int references test_reference deferrable initially deferred)`);
-      const received: Array<AuditEvent> = [];
+      // The other histories in this database are over.
+      await query(`insert into al_audit_sink (sink, org_id, seq)
+        select sink, org_id, seq from al_audit_head cross join (values ('first'), ('second')) s (sink)
+        on conflict (sink, org_id) do update set seq = excluded.seq, lease = null`);
       const first: Array<AuditEvent> = [];
-      let hanging = 0;
-      sinks.first = async (event) => {
-        first.push(event);
-        if (sink === "fails" || (sink === "recovers" && first.length === 1))
-          throw new Error("The logging service is down");
-        if (sink === "hangs") {
-          hanging += 1;
-          await new Promise(() => {});
+      const second: Array<AuditEvent> = [];
+      const batches: Array<number> = [];
+      let attempts = 0;
+      let isDown = sink === "is down";
+      let clock: Pick<Clock.Clock, "currentTimeMillisUnsafe">;
+      sinks.first = async (events) => {
+        attempts += 1;
+        batches.push(events.length);
+        if (isDown || (sink === "fails" && attempts === 1)) throw new Error("It is down");
+        if (sink === "hangs" && attempts === 1) await new Promise(() => {});
+        if (other === "a server that takes over" && first.length === 0) {
+          // The host stopped this server for so long that another one sent the same entries.
+          await query(
+            `update al_audit_sink set lease = 'another', leased_until = $1, seq = $2
+            where sink = 'first' and org_id = $3`,
+            [
+              new Date(clock.currentTimeMillisUnsafe() + 60_000),
+              events.at(-1)?.seq,
+              organizationId,
+            ],
+          );
         }
+        first.push(...events);
+        return sink === "refuses one" ? { rejected: 1, reason: "It is too old" } : undefined;
       };
-      sinks.second = async (event) => {
-        received.push(event);
+      sinks.second = async (events) => {
+        batches.push(events.length);
+        second.push(...events);
       };
+      const live = (duration: `${number} millis`) => TestClock.withLive(Effect.sleep(duration));
+      /** Lets the time of the server pass until this is true, or for an hour. */
+      const waitUntil = (isTrue: () => boolean) =>
+        Effect.gen(function* () {
+          for (let waits = 0; !isTrue() && waits < 720; waits += 1) {
+            yield* TestClock.adjust("5 seconds");
+            yield* live("3 millis");
+          }
+        });
+
       await run(
         Effect.gen(function* () {
           const audit = yield* Audit;
           const sql = yield* SqlClient.SqlClient;
+          clock = yield* Clock.Clock;
+          if (other === "a server that stopped while it sent") {
+            const until = new Date((yield* Clock.currentTimeMillis) + 3 * 60_000);
+            yield* sql`insert into al_audit_sink (sink, org_id, seq, lease, leased_until)
+              select sink, ${organizationId}, 0, 'stopped', ${until}
+              from (values ('first'), ('second')) s (sink)`;
+          }
           const record = (target: string) =>
             audit.record({ ...plain, detail: {}, outcome: "ok", organizationId, target });
           const change = (kind: Change, index: number) => {
@@ -956,6 +1074,10 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 );
             }
           };
+          yield* Effect.forEach(
+            Array.from({ length: backlog }, (_, index) => `before ${index}`),
+            record,
+          ).pipe(audit.together);
           for (const [index, kind] of made.entries()) {
             const fiber = yield* Effect.forkChild(
               change(kind, index).pipe(
@@ -966,46 +1088,56 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 }),
               ),
             );
-            // The change needs real time. A sink that hangs has five seconds for each entry.
+            // The time of the server stands still, so a change that waits for a sink never ends.
             for (let waits = 0; fiber.pollUnsafe() === undefined && waits < 3000; waits += 1) {
-              const entries = hanging;
-              yield* TestClock.withLive(Effect.sleep("3 millis"));
-              if (entries > 0) {
-                hanging -= entries;
-                yield* TestClock.adjust("5 seconds");
-              }
+              yield* live("3 millis");
             }
-            observe(`answer ${index}`, yield* Fiber.join(fiber));
+            observe(`answer ${index}`, fiber.pollUnsafe() && (yield* Fiber.join(fiber)));
+            // Some of the changes come while the entries of an earlier one are on their way.
+            yield* TestClock.adjust("1 second");
+            yield* live("3 millis");
           }
-          const saved = (yield* audit.list({ organizationId, limit: 100 })).toReversed();
+          const saved = (yield* audit.list({ organizationId, limit: 1000 })).toReversed();
           observe(
             "saved",
             saved.map(({ target }) => target),
           );
-          const isSaved = (event: AuditEvent, index: number) => {
-            const { organizationId: organization, ...entry } = event;
-            return (
+          if (other === "a server that sends too") {
+            yield* onAnotherServer(Effect.flatMap(AuditDelivery, ({ deliver }) => deliver));
+          }
+          const isEverywhere = () =>
+            (isDown || first.length >= saved.length) && second.length >= saved.length;
+          yield* waitUntil(isEverywhere);
+          // Without another change and without a restart.
+          observe("received in time", [first.length, second.length]);
+        }),
+      );
+      isDown = false;
+      await run(
+        Effect.gen(function* () {
+          const audit = yield* Audit;
+          const { deliver } = yield* AuditDelivery;
+          clock = yield* Clock.Clock;
+          // A server that starts sends what is left, and nothing that a sink has.
+          yield* deliver;
+          // The turn of a server that took over ends in this time.
+          yield* TestClock.adjust("2 minutes");
+          yield* deliver;
+          const saved = (yield* audit.list({ organizationId, limit: 1000 })).toReversed();
+          const shown = (events: ReadonlyArray<AuditEvent>) =>
+            events.map(({ organizationId: organization, ...entry }, index) =>
               organization === organizationId &&
               canonicalJson(entry) === canonicalJson(saved[index])
+                ? entry.target
+                : "another entry",
             );
-          };
-          const matchesLog = (events: ReadonlyArray<AuditEvent>) => {
-            if (events.length !== saved.length) return false;
-            // Entries in the same transaction can arrive in either order.
-            let offset = 0;
-            const ordered = made.flatMap((kind, index) => {
-              const start = offset;
-              offset += namesOf(kind, index).length;
-              return events.slice(start, offset).toSorted((a, b) => a.seq - b.seq);
-            });
-            return ordered.length === saved.length && ordered.every(isSaved);
-          };
-          observe("received", matchesLog(received));
-          observe("received by the first", matchesLog(first));
+          observe("received by the first", shown(first));
+          observe("received", shown(second));
+          observe("largest batch", Math.max(0, ...batches) <= 100);
         }),
       );
     }),
-  check: ({ changes: made }, observations, expected) => {
+  check: ({ changes: made, sink }, observations, expected) => {
     const seen = byCheckpoint(observations);
     for (const [index, kind] of made.entries()) {
       const answer = {
@@ -1024,28 +1156,35 @@ oracleProperty<Copies, ReadonlyArray<string>>({
     }
     return (
       differs("saved", "copies", seen.get("saved"), expected) ??
-      differs("received", "copies", seen.get("received"), true) ??
-      differs("received by the first", "copies", seen.get("received by the first"), true) ??
+      differs("received in time", "copies", seen.get("received in time"), [
+        sink === "is down" ? 0 : expected.length,
+        expected.length,
+      ]) ??
+      differs("received", "copies", seen.get("received"), expected) ??
+      differs("received by the first", "copies", seen.get("received by the first"), expected) ??
+      differs("largest batch", "copies", seen.get("largest batch"), true) ??
       pass
     );
   },
   calibrations: [
     {
-      name: "a failed sink stops receiving the rest of the transaction",
+      name: "entries that a sink did not take are lost",
       law: "copies",
-      history: { constructed: "a sink recovers between two entries of one change" },
+      history: { constructed: "the first sink: fails" },
       corrupt: (trace) =>
         trace.map((entry) =>
-          entry.checkpoint === "received by the first" ? { ...entry, value: false } : entry,
+          entry.checkpoint === "received by the first" ? { ...entry, value: [] } : entry,
         ),
     },
     {
-      name: "a sink misses an entry",
+      name: "a sink gets an entry of a change that was not saved",
       law: "copies",
       history: { constructed: "one change of each kind" },
       corrupt: (trace) =>
         trace.map((entry) =>
-          entry.checkpoint === "received" ? { ...entry, value: false } : entry,
+          entry.checkpoint === "received" && Array.isArray(entry.value)
+            ? { ...entry, value: [...entry.value, "another entry"] }
+            : entry,
         ),
     },
   ],

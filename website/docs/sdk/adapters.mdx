@@ -12,7 +12,7 @@ Pass adapters to [`createAccessLayer`](/sdk/embed). The package exports the cont
 | `codeRuntime`     | Run agent JavaScript with `quickJsRuntime()`.                                      |
 | `email`           | Administrators share invitation links manually unless you provide a sender.        |
 | `confirmDecision` | Use enrolled passkeys by default, or replace the confirmation flow for every user. |
-| `auditSinks`      | Send a copy to each configured [audit sink](/hosting/audit).                       |
+| `audit`           | Send a copy to each of `audit.sinks`, for example [`otlp()`](/hosting/audit).      |
 | `ui`              | Import `ui` from `access-layer/ui` to serve the bundled web app.                   |
 
 ## Deliver email

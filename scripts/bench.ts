@@ -7,6 +7,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 
 import { listedApprovals, type GrantRule } from "../src/core/capability.ts";
 import { agentClient, startApp } from "../tests/support/app.ts";
+import { emptyDatabase } from "../tests/support/database.ts";
 import { listen, startTracker, TRACKER_KEY } from "../tests/support/downstream.ts";
 import { mcpClient } from "../tests/support/mcp.ts";
 
@@ -124,16 +125,13 @@ const web = HttpRouter.toWebHandler(
   }).pipe(Layer.provide(HttpServer.layerServices)),
   { disableLogger: true },
 );
-let audited = 0;
-const app = await startApp({
-  auditSinks: [
-    {
-      write: async (event) => {
-        if (event.action === "tool.call" && event.outcome === "ok") audited++;
-      },
-    },
-  ],
-});
+const { storage, query } = await emptyDatabase();
+const app = await startApp({ storage });
+const countAudited = async () => {
+  const [row] = await query(`select count(*)::int as count from al_audit
+    where action = 'tool.call' and outcome = 'ok'`);
+  return Number(row.count);
+};
 const tracker = await startTracker();
 const gateway = await listen(app.fetch);
 const catalogServer = await listen(web.handler);
@@ -198,7 +196,7 @@ try {
         }
       });
       assert.equal(tracker.state.issues.length, sent);
-      assert.equal(audited, sent);
+      assert.equal(await countAudited(), sent);
     }
   }
   const created = await app.owner("POST", "/api/v1/servers", {
@@ -232,6 +230,7 @@ try {
     assert.equal(tracker.state.issues[reply.body.result.number - 1], title);
   });
   assert.equal(tracker.state.issues.length, sent);
+  const audited = await countAudited();
   assert.equal(audited, sent);
   assert.equal((await app.owner("GET", "/api/v1/audit/verify")).body.valid, true);
   console.log(JSON.stringify({ sent, audited, verified: true }));

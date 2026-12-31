@@ -2,21 +2,23 @@
 
 `access-layer serve` and `optionsFromEnv` read these variables. [`.env.example`](../.env.example) has all of them.
 
-| Variable                                    | Default                  | What it does                                                                                             |
-| ------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `ACCESS_LAYER_URL`                          | `http://localhost:3000`  | The public address                                                                                       |
-| `ACCESS_LAYER_SECRET`                       | A file for local servers | Encrypts secrets and signs sessions. At least 32 characters.                                             |
-| `ACCESS_LAYER_PREVIOUS_SECRETS`             |                          | Earlier values, separated by commas, while you replace the secret                                        |
-| `DATABASE_URL`                              |                          | Postgres. Without it, `serve` uses PGlite in `ACCESS_LAYER_DATA_DIR`.                                    |
-| `ACCESS_LAYER_DATA_DIR`                     | `~/.access-layer`        | The local database and its key                                                                           |
-| `HOST`, `PORT`                              | `127.0.0.1`, `3000`      | Where `serve` listens. The setup link has a token when other machines can reach it.                      |
-| `ACCESS_LAYER_SIGNUPS`                      | `invited`                | With `open`, anybody can create an account and an organization. With `invited`, both need an invitation. |
-| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK`        | `false`                  | Allows MCP servers on private addresses and over http                                                    |
-| `ACCESS_LAYER_REDACT_ARGUMENTS`             | `false`                  | Keeps the arguments of tool calls out of the audit log                                                   |
-| `ACCESS_LAYER_TRUST_PROXY`                  | `false`                  | Reads the client address from `X-Forwarded-For`                                                          |
-| `RESEND_API_KEY`, `ACCESS_LAYER_EMAIL_FROM` |                          | Sends invitations and password resets with Resend                                                        |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`  |                          | Sign-in with GitHub                                                                                      |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  |                          | Sign-in with Google                                                                                      |
+| Variable                                    | Default                  | What it does                                                                                                   |
+| ------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `ACCESS_LAYER_URL`                          | `http://localhost:3000`  | The public address                                                                                             |
+| `ACCESS_LAYER_SECRET`                       | A file for local servers | Encrypts secrets and signs sessions. At least 32 characters.                                                   |
+| `ACCESS_LAYER_PREVIOUS_SECRETS`             |                          | Earlier values, separated by commas, while you replace the secret                                              |
+| `DATABASE_URL`                              |                          | Postgres. Without it, `serve` uses PGlite in `ACCESS_LAYER_DATA_DIR`.                                          |
+| `ACCESS_LAYER_DATA_DIR`                     | `~/.access-layer`        | The local database and its key                                                                                 |
+| `HOST`, `PORT`                              | `127.0.0.1`, `3000`      | Where `serve` listens. The setup link has a token when other machines can reach it.                            |
+| `ACCESS_LAYER_SIGNUPS`                      | `invited`                | With `open`, anybody can create an account and an organization. With `invited`, both need an invitation.       |
+| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK`        | `false`                  | Allows MCP servers on private addresses and over http                                                          |
+| `ACCESS_LAYER_REDACT_ARGUMENTS`             | `false`                  | Keeps the arguments of tool calls out of the audit log                                                         |
+| `ACCESS_LAYER_AUDIT_OTLP_URL`               |                          | Sends a copy of the audit log to this OpenTelemetry endpoint, such as `https://collector.example.com/v1/logs`  |
+| `ACCESS_LAYER_AUDIT_OTLP_HEADERS`           |                          | Headers for it, such as `authorization=Bearer%20<token>`. Commas separate several, and values are URL-encoded. |
+| `ACCESS_LAYER_TRUST_PROXY`                  | `false`                  | Reads the client address from `X-Forwarded-For`                                                                |
+| `RESEND_API_KEY`, `ACCESS_LAYER_EMAIL_FROM` |                          | Sends invitations and password resets with Resend                                                              |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`  |                          | Sign-in with GitHub                                                                                            |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`  |                          | Sign-in with Google                                                                                            |
 
 The callback URLs for social sign-in are `<your server>/api/auth/callback/github` and `<your server>/api/auth/callback/google`. Social sign-in follows the same invitation rule as passwords.
 

@@ -214,11 +214,25 @@ const passkeys = Effect.gen(function* () {
   )`;
 });
 
+/** The last entry that each audit sink has, and which server sends to it until when. */
+const auditSinks = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`create table al_audit_sink (
+    sink text not null,
+    org_id text not null,
+    seq bigint not null,
+    lease text,
+    leased_until timestamptz,
+    primary key (sink, org_id)
+  )`;
+});
+
 export const runMigrations = Migrator.make({})({
   loader: Migrator.fromRecord({
     "0001_initial": initial,
     "0002_answer_order": answerOrder,
     "0003_passkeys": passkeys,
+    "0004_audit_sinks": auditSinks,
   }),
   table: "al_migrations",
 });

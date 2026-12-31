@@ -1,0 +1,163 @@
+import {
+  Clock,
+  Context,
+  Effect,
+  Latch,
+  Layer,
+  Predicate,
+  Schedule,
+  Schema,
+  Semaphore,
+} from "effect";
+import { SqlClient } from "effect/sql";
+
+import type { AuditSink } from "../adapters/contracts.ts";
+import { newId } from "../db/helpers.ts";
+import { type AuditRow, toEntry } from "./audit-rows.ts";
+
+class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
+  organizationId: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/** Another server sends to the sink, or took over from this one. */
+class SinkBusy extends Schema.TaggedError<SinkBusy>()("SinkBusy", {}) {}
+
+const BATCH = 100;
+/** Longer than a write can take, so that only a server that stopped loses its lease. */
+const LEASE_MS = 3 * 60_000;
+const ORGANIZATIONS_AT_ONCE = 4;
+
+const retries = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("1 minute")]);
+
+/**
+ * Copies the audit log to the sinks. It reads the entries from the database and stores how far each
+ * sink is, so a sink that was down and a server that stopped lose nothing. The entries of one
+ * organization commit in the order of their numbers, and a position is only for one organization, so
+ * no entry can appear behind it.
+ */
+export class AuditDelivery extends Context.Service<
+  AuditDelivery,
+  {
+    /** Call it after entries were committed. It does not wait for the sinks. */
+    readonly wake: Effect.Effect<void>;
+    /** Sends what the sinks do not have yet and waits for it. */
+    readonly deliver: Effect.Effect<void>;
+  }
+>()("access-layer/AuditDelivery") {
+  static readonly make = (options: { readonly sinks: ReadonlyArray<AuditSink> }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const leaseEnd = Effect.map(Clock.currentTimeMillis, (now) => new Date(now + LEASE_MS));
+
+      /** Makes this the only server that sends these entries, and finds the last one sent. */
+      const lease = Effect.fn("audit_delivery.lease")(function* (sink: string, org: string) {
+        const id = newId("lease");
+        const { seq } = yield* sql<{ seq: number }>`insert into al_audit_sink as s
+          (sink, org_id, seq, lease, leased_until)
+          values (${sink}, ${org}, 0, ${id}, ${yield* leaseEnd})
+          on conflict (sink, org_id) do update
+            set lease = excluded.lease, leased_until = excluded.leased_until
+            where s.lease is null or s.leased_until < ${new Date(yield* Clock.currentTimeMillis)}
+          returning seq`.pipe(
+          Effect.flatMap(([taken]) => (taken ? Effect.succeed(taken) : new SinkBusy())),
+        );
+        return { id, position: Number(seq) };
+      });
+
+      const release = (sink: string, org: string, id: string) =>
+        sql`update al_audit_sink set lease = null
+          where sink = ${sink} and org_id = ${org} and lease = ${id}`;
+
+      const catchUp = (sink: AuditSink, org: string) =>
+        Effect.acquireUseRelease(
+          lease(sink.name, org),
+          Effect.fnUntraced(function* ({ id, ...held }) {
+            let { position } = held;
+            for (;;) {
+              const rows = yield* sql<AuditRow>`select * from al_audit
+                where org_id = ${org} and seq > ${position} order by seq limit ${BATCH}`;
+              const events = rows.map((row) => ({ organizationId: org, ...toEntry(row) }));
+              const last = events.at(-1);
+              if (!last) return;
+              const rejection = yield* Effect.tryPromise({
+                try: async (signal) => sink.write(events, { signal }),
+                catch: (cause) => new SinkFailed({ organizationId: org, cause }),
+              }).pipe(Effect.timeout("2 minutes"));
+              if (rejection) {
+                yield* Effect.logError(
+                  `The audit sink ${sink.name} refused ${rejection.rejected} of the entries ${position + 1} to ${last.seq} of ${org}: ${rejection.reason}`,
+                );
+              }
+              position = last.seq;
+              yield* sql`update al_audit_sink
+                set seq = ${position}, leased_until = ${yield* leaseEnd}
+                where sink = ${sink.name} and org_id = ${org} and lease = ${id} returning seq`.pipe(
+                // A host can stop a server for longer than its lease and then let it go on.
+                Effect.filterOrFail(
+                  (saved) => saved.length > 0,
+                  () => new SinkBusy(),
+                ),
+              );
+            }
+          }),
+          ({ id }) => release(sink.name, org, id),
+        );
+
+      /** Whether the sink has everything that was in the log at the start. */
+      const drain = Effect.fn("audit_delivery.drain")(
+        function* (sink: AuditSink) {
+          const behind = yield* sql<{ org_id: string }>`select h.org_id from al_audit_head h
+            left join al_audit_sink s on s.sink = ${sink.name} and s.org_id = h.org_id
+            where h.seq > coalesce(s.seq, 0)`;
+          const [, unfinished] = yield* Effect.partition(
+            behind,
+            ({ org_id }) => catchUp(sink, org_id),
+            { concurrency: ORGANIZATIONS_AT_ONCE },
+          );
+          const failures = unfinished.filter((cause) => !Predicate.isTagged(cause, "SinkBusy"));
+          if (failures.length > 0) {
+            yield* Effect.logError(
+              `The audit sink ${sink.name} did not take the entries of ${failures.length} organizations. The server tries it again.`,
+              failures[0],
+            );
+          }
+          return unfinished.length === 0;
+        },
+        Effect.catch((cause) =>
+          Effect.as(Effect.logError("Reading the audit log for a sink failed", cause), false),
+        ),
+      );
+
+      const workers = yield* Effect.forEach(options.sinks, (sink) =>
+        Effect.gen(function* () {
+          const entries = yield* Latch.make();
+          const turn = yield* Semaphore.make(1);
+          const inTurn = turn.withPermits(1)(drain(sink));
+          yield* entries.await.pipe(
+            // More entries come with the first one, and one request can take them all.
+            Effect.andThen(Effect.sleep("1 second")),
+            Effect.andThen(entries.close),
+            Effect.andThen(Effect.repeat(inTurn, { until: (isDone) => isDone, schedule: retries })),
+            Effect.forever,
+            Effect.forkScoped,
+          );
+          return { wake: entries.open, deliver: inTurn };
+        }),
+      );
+
+      return AuditDelivery.of({
+        wake: Effect.forEach(workers, ({ wake }) => wake, { discard: true }).pipe(
+          Effect.withSpan("audit_delivery.wake"),
+        ),
+        deliver: Effect.forEach(workers, ({ deliver }) => deliver, {
+          concurrency: "unbounded",
+          discard: true,
+        }).pipe(Effect.withSpan("audit_delivery.deliver")),
+      });
+    });
+
+  static readonly layer = (options: { readonly sinks: ReadonlyArray<AuditSink> }) =>
+    Layer.effect(this, this.make(options));
+}
