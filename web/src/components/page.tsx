@@ -1,5 +1,6 @@
-import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
+import { type ErrorComponentProps, Link, type LinkProps, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -10,19 +11,31 @@ export const Page = ({
   title,
   description,
   action,
+  back,
   children,
 }: {
   readonly title: ReactNode;
   readonly description?: ReactNode;
   readonly action?: ReactNode;
+  /** The list that this page belongs to. */
+  readonly back?: { readonly to: NonNullable<LinkProps["to"]>; readonly label: string };
   readonly children: ReactNode;
 }) => (
-  <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-8 sm:py-10">
-    <header className="mb-8 flex flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
+  <main className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-8 sm:py-10">
+    {back ? (
+      <Link
+        to={back.to}
+        className="mb-3 -ml-1 inline-flex items-center gap-1 py-1 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ChevronLeftIcon className="size-4" aria-hidden="true" />
+        {back.label}
+      </Link>
+    ) : null}
+    <header className="mb-6 flex flex-wrap items-start justify-between gap-4 sm:mb-8 sm:flex-nowrap">
       <div className="min-w-0 space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-balance wrap-anywhere">{title}</h1>
         {description ? (
-          <p className="max-w-prose text-sm text-muted-foreground">{description}</p>
+          <p className="max-w-prose wrap-anywhere text-sm text-muted-foreground">{description}</p>
         ) : null}
       </div>
       {action ? <div className="flex shrink-0 gap-2">{action}</div> : null}
@@ -68,6 +81,63 @@ export const Row = ({
 }) => (
   <li className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 py-3 text-sm", className)}>
     {children}
+  </li>
+);
+
+export const ItemRow = ({
+  meta,
+  action,
+  children,
+}: {
+  readonly meta?: ReactNode;
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+}) => (
+  <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+    <div className="space-y-0.5">{children}</div>
+    {meta ? (
+      <div className="col-start-1 row-start-2 text-muted-foreground sm:col-start-2 sm:row-start-1 sm:py-1">
+        {meta}
+      </div>
+    ) : null}
+    {action ? (
+      <div className="col-start-2 row-span-2 row-start-1 -mt-1 -mr-2 sm:col-start-3 sm:row-span-1 sm:mt-0 sm:mr-0">
+        {action}
+      </div>
+    ) : null}
+  </li>
+);
+
+/** A row that opens the page of the item. */
+export const LinkRow = ({
+  title,
+  description,
+  meta,
+  ...link
+}: {
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly meta: ReactNode;
+} & Pick<LinkProps, "to" | "params">) => (
+  <li className="text-sm">
+    <Link
+      {...link}
+      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+    >
+      <span className="min-w-0">
+        <span className="font-medium wrap-anywhere group-hover:underline">{title}</span>
+        {description ? (
+          <span className="block truncate text-muted-foreground">{description}</span>
+        ) : null}
+      </span>
+      <span className="col-start-1 row-start-2 flex flex-wrap items-center gap-x-4 text-muted-foreground sm:col-start-2 sm:row-start-1">
+        {meta}
+      </span>
+      <ChevronRightIcon
+        className="col-start-2 row-span-2 row-start-1 size-4 text-muted-foreground group-hover:text-foreground sm:col-start-3 sm:row-span-1"
+        aria-hidden="true"
+      />
+    </Link>
   </li>
 );
 

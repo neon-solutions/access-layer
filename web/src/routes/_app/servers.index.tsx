@@ -1,14 +1,14 @@
 import { useSuspenseQueries } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Schema } from "effect";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
-import { Empty, Page, Row, Rows } from "@/components/page.tsx";
+import { Empty, LinkRow, Page, Rows } from "@/components/page.tsx";
 import { ServerDialog } from "@/components/server-dialog.tsx";
 import { ServerStatus } from "@/components/server-status.tsx";
 import { Button } from "@/components/ui/button";
-import { plural } from "@/lib/format.ts";
+import { pageTitle, plural } from "@/lib/format.ts";
 import { meQuery, serversQuery } from "@/lib/queries.ts";
 
 const Servers = () => {
@@ -40,24 +40,23 @@ const Servers = () => {
       ) : (
         <Rows>
           {servers.map((server) => (
-            <Row key={server.id}>
-              <Link
-                to="/servers/$id"
-                params={{ id: server.id }}
-                className="group flex w-full flex-wrap items-center gap-x-4 gap-y-1"
-              >
-                <span className="min-w-0 flex-1 basis-56">
-                  <span className="font-medium group-hover:underline">{server.name}</span>
-                  <span className="block truncate text-muted-foreground">{server.url}</span>
-                </span>
-                <span className="text-muted-foreground tabular-nums">
-                  {plural(server.tools.length, "tool")}
-                </span>
-                <span className="w-36">
-                  <ServerStatus server={server} />
-                </span>
-              </Link>
-            </Row>
+            <LinkRow
+              key={server.id}
+              to="/servers/$id"
+              params={{ id: server.id }}
+              title={server.name}
+              description={server.url}
+              meta={
+                <>
+                  <span className="tabular-nums sm:w-20 sm:text-right">
+                    {plural(server.tools.length, "tool")}
+                  </span>
+                  <span className="text-foreground sm:w-36">
+                    <ServerStatus server={server} />
+                  </span>
+                </>
+              }
+            />
           ))}
         </Rows>
       )}
@@ -75,6 +74,7 @@ export const Route = createFileRoute("/_app/servers/")({
   validateSearch: Schema.toStandardSchemaV1(
     Schema.Struct({ error: Schema.optionalKey(Schema.String) }),
   ),
+  head: () => pageTitle("MCP servers"),
   loader: ({ context }) => context.queryClient.ensureQueryData(serversQuery),
   component: Servers,
 });

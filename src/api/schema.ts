@@ -377,6 +377,17 @@ export const NewGrant = Schema.Struct({
 });
 export type NewGrant = typeof NewGrant.Type;
 
+/** The same access to several things. A person confirms it once. */
+/** One transaction holds the audit log of the organization while it saves all of them. */
+export const MAX_GRANTS = 100;
+
+export const NewGrants = Schema.Struct({
+  capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(MAX_GRANTS)),
+  approval: Schema.optionalKey(ApprovalMode),
+  expiresInMinutes: Schema.optionalKey(Minutes),
+  reason: Schema.optionalKey(Reason),
+});
+
 export const AccessRequest = Schema.Struct({
   id: Schema.String,
   agentId: Schema.String,

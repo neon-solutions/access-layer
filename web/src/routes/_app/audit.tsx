@@ -3,11 +3,12 @@ import { useInfiniteQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Schema } from "effect";
 
-import { Choice, Status, type Tone } from "@/components/bits.tsx";
+import { Choice, Disclosure, Status, type Tone } from "@/components/bits.tsx";
 import { Empty, Page } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { callApi } from "@/lib/api.ts";
-import { formatAbsolute } from "@/lib/format.ts";
+import { formatDay, formatTime, pageTitle } from "@/lib/format.ts";
 import { agentsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -28,43 +29,86 @@ const TONES: Readonly<Record<AuditEntry["outcome"], readonly [Tone, string]>> = 
   pending: ["warn", "Waited"],
 };
 
+/** What people look for among many reads and calls. */
+const ACTIONS = [
+  "tool.call",
+  "secret.read",
+  "secret.reveal",
+  "secret.create",
+  "secret.update",
+  "secret.delete",
+  "access.request",
+  "access.approve",
+  "access.deny",
+  "approval.request",
+  "approval.approve",
+  "approval.deny",
+  "grant.create",
+  "grant.revoke",
+  "agent.create",
+  "agent.revoke",
+  "token.create",
+  "token.revoke",
+  "server.update",
+  "member.join",
+] as const;
+
 const Entry = ({ entry }: { readonly entry: AuditEntry }) => {
   const [tone, label] = TONES[entry.outcome];
   return (
     <li>
       <details className="group py-2.5 text-sm">
-        <summary className="grid cursor-pointer list-none grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-0.5 sm:grid-cols-[11rem_1fr_5rem]">
+        <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 sm:grid-cols-[5rem_minmax(0,1fr)_5rem_auto] [&::-webkit-details-marker]:hidden">
           <time
             dateTime={entry.at}
-            className="order-2 text-right text-muted-foreground tabular-nums sm:order-none sm:text-left"
+            className="col-start-1 row-start-2 text-muted-foreground tabular-nums sm:row-start-1"
           >
-            {formatAbsolute(entry.at)}
+            {formatTime(entry.at)}
           </time>
-          <span className="min-w-0">
+          <span className="col-span-2 col-start-1 row-start-1 min-w-0 sm:col-span-1 sm:col-start-2">
             <span className="font-medium">{entry.actorName}</span>{" "}
             <span className="font-mono text-[0.8rem] text-muted-foreground group-hover:underline">
               {entry.action}
             </span>{" "}
-            <span className="font-mono text-[0.8rem] break-all">{entry.target}</span>
+            <span className="font-mono text-[0.8rem] break-all max-sm:block">{entry.target}</span>
           </span>
-          <span className="order-3 col-span-2 sm:col-span-1">
+          <span className="col-start-2 row-start-2 sm:col-start-3 sm:row-start-1">
             <Status tone={tone}>{label}</Status>
+          </span>
+          <span className="col-start-3 row-start-1 sm:col-start-4">
+            <Disclosure />
           </span>
         </summary>
         <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
-          {JSON.stringify({ entry: entry.seq, ...Object(entry.detail), hash: entry.hash }, null, 2)}
+          {JSON.stringify(
+            { entry: entry.seq, at: entry.at, ...Object(entry.detail), hash: entry.hash },
+            null,
+            2,
+          )}
         </pre>
       </details>
     </li>
   );
 };
 
+/** The entries of each day, in the time zone of the browser. */
+const byDay = (entries: ReadonlyArray<AuditEntry>) => {
+  const days: Array<{ readonly day: string; readonly entries: Array<AuditEntry> }> = [];
+  for (const entry of entries) {
+    const day = formatDay(entry.at);
+    const last = days.at(-1);
+    if (last?.day === day) last.entries.push(entry);
+    else days.push({ day, entries: [entry] });
+  }
+  return days;
+};
+
 const Audit = () => {
-  const { outcome = "", agent = "" } = Route.useSearch();
+  const { outcome = "", agent = "", action = "" } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
   const { data: agents } = useSuspenseQuery(agentsQuery);
   const entries = useInfiniteQuery({
-    queryKey: ["audit", outcome, agent],
+    queryKey: ["audit", outcome, agent, action],
     initialPageParam: undefined as number | undefined,
     queryFn: ({ pageParam }) =>
       callApi(({ audit }) =>
@@ -74,6 +118,7 @@ const Audit = () => {
             ...(pageParam === undefined ? {} : { before: pageParam }),
             ...(outcome === "" ? {} : { outcome }),
             ...(agent === "" ? {} : { actorId: agent }),
+            ...(action === "" ? {} : { action }),
           },
         }),
       ),
@@ -87,7 +132,11 @@ const Audit = () => {
         : `Somebody changed the log at entry ${brokenAt}`,
   });
   const all = entries.data?.pages.flat() ?? [];
-  const filter = (changes: { readonly outcome?: string; readonly agent?: string }) =>
+  const filter = (changes: {
+    readonly outcome?: string;
+    readonly agent?: string;
+    readonly action?: string;
+  }) =>
     navigate({
       search: (previous) =>
         Object.fromEntries(
@@ -113,6 +162,23 @@ const Audit = () => {
             options={[
               { value: "", label: "Everybody" },
               ...agents.map(({ id, name }) => ({ value: id, label: name })),
+              // The address can have somebody who is not in the list.
+              ...(agent === "" || agents.some(({ id }) => id === agent)
+                ? []
+                : [{ value: agent, label: agent }]),
+            ]}
+          />
+          <Choice
+            label="Action"
+            value={action}
+            onChange={(value) => filter({ action: value })}
+            options={[
+              { value: "", label: "Every action" },
+              // The address can have an action that is not in the list.
+              ...[...new Set([...ACTIONS, ...(action === "" ? [] : [action])])].map((value) => ({
+                value,
+                label: value,
+              })),
             ]}
           />
           <Choice
@@ -125,12 +191,20 @@ const Audit = () => {
         {entries.error ? <p className="text-sm text-destructive">{entries.error.message}</p> : null}
         {entries.isSuccess && all.length === 0 ? <Empty>No entry matches.</Empty> : null}
         {all.length > 0 ? (
-          <ul className="divide-y border-y">
-            {all.map((entry) => (
-              <Entry key={entry.seq} entry={entry} />
+          <div className="space-y-8">
+            {byDay(all).map(({ day, entries: ofDay }) => (
+              <section key={day}>
+                <h2 className="mb-2 text-sm font-medium">{day}</h2>
+                <ul className="divide-y border-y">
+                  {ofDay.map((entry) => (
+                    <Entry key={entry.seq} entry={entry} />
+                  ))}
+                </ul>
+              </section>
             ))}
-          </ul>
+          </div>
         ) : null}
+        {entries.isPending ? <Skeleton className="h-60 w-full" aria-label="Loading" /> : null}
         {entries.hasNextPage ? (
           <Button
             variant="outline"
@@ -151,8 +225,10 @@ export const Route = createFileRoute("/_app/audit")({
     Schema.Struct({
       outcome: Schema.optionalKey(Schema.String),
       agent: Schema.optionalKey(Schema.String),
+      action: Schema.optionalKey(Schema.String),
     }),
   ),
+  head: () => pageTitle("Audit log"),
   loader: ({ context }) => context.queryClient.ensureQueryData(agentsQuery),
   component: Audit,
 });

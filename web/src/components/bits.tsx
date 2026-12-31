@@ -1,8 +1,9 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, CopyIcon, SearchIcon } from "lucide-react";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -75,6 +76,47 @@ export const Copy = ({
   );
 };
 
+/** Shows that a `<summary>` opens. */
+export const Disclosure = () => (
+  <ChevronDownIcon
+    className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+    aria-hidden="true"
+  />
+);
+
+/** Narrows a long list on the page. It never submits a form around it. */
+export const Filter = ({
+  label,
+  value,
+  onChange,
+  className,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly className?: string;
+}) => (
+  <div className={cn("relative", className)}>
+    <SearchIcon
+      className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+      aria-hidden="true"
+    />
+    <Input
+      type="search"
+      aria-label={label}
+      placeholder={label}
+      autoComplete="off"
+      spellCheck={false}
+      className="pl-8"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.preventDefault();
+      }}
+    />
+  </div>
+);
+
 /** Something to paste elsewhere. */
 export const Snippet = ({ children }: { readonly children: string }) => (
   <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
@@ -97,6 +139,8 @@ export const Choice = <Value extends string>({
   options,
   disabled,
   label,
+  placeholder,
+  className,
 }: {
   readonly id?: string;
   readonly value: Value;
@@ -105,18 +149,29 @@ export const Choice = <Value extends string>({
   readonly disabled?: boolean;
   /** For screen readers, when there is no visible label. */
   readonly label?: string;
+  /** Shown while no option has the value. */
+  readonly placeholder?: string;
+  readonly className?: string;
 }) => (
   <Select
     items={options}
-    value={value}
+    value={options.some((option) => option.value === value) ? value : null}
     disabled={disabled ?? false}
     onValueChange={(next) => {
       const chosen = options.find((option) => option.value === next);
       if (chosen) onChange(chosen.value);
     }}
   >
-    <SelectTrigger id={id} aria-label={label}>
-      <SelectValue />
+    <SelectTrigger
+      id={id}
+      aria-label={label}
+      className={cn(
+        // An option without a value is a choice too.
+        options.some((option) => option.value === value) && "data-placeholder:text-foreground",
+        className,
+      )}
+    >
+      <SelectValue placeholder={placeholder} />
     </SelectTrigger>
     <SelectContent>
       {options.map((option) => (

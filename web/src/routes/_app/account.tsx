@@ -5,6 +5,7 @@ import { PlainForm, text, TextField } from "@/components/form.tsx";
 import { Page, Section } from "@/components/page.tsx";
 import { Passkeys } from "@/components/passkeys.tsx";
 import { callAuth } from "@/lib/api.ts";
+import { pageTitle } from "@/lib/format.ts";
 import { meQuery, passkeysQuery, setupQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -72,6 +73,7 @@ const Account = () => {
 };
 
 export const Route = createFileRoute("/_app/account")({
+  head: () => pageTitle("Your account"),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(setupQuery),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { argumentsText, limitsText } from "../web/src/lib/format.ts";
+import { argumentName, argumentsText, blockText, limitsText } from "../web/src/lib/format.ts";
 
 describe("the text that a person reads before a decision", () => {
   it("shows letters in a limit that look like others or are invisible", () => {
@@ -42,8 +42,36 @@ describe("the text that a person reads before a decision", () => {
     }
   });
 
+  it("shows a text with several lines as it is, and escapes what nobody sees", () => {
+    expect(blockText("Hello Ada,\n\nGrüße 😀\nGrace")).toBe("Hello Ada,\n\nGrüße 😀\nGrace");
+    expect(blockText("one\u202etwo\u200b\r\n\tthree\u0008\rfour")).toBe(
+      "one\\u202etwo\\u200b\n\\u0009three\\u0008\\u000dfour",
+    );
+    // What somebody wrote as an escape differs from the character itself.
+    expect(blockText("a\nb\\u200b")).toBe("a\nb\\\\u200b");
+  });
+
+  it("shows different names of arguments differently", () => {
+    expect(argumentName("dry_run")).toBe("dry_run");
+    expect(argumentName("dry_run ")).toBe('"dry_run "');
+    expect(argumentName("")).toBe('""');
+    expect(argumentName('"dry_run "')).toBe(String.raw`"\"dry_run \""`);
+    expect(argumentName("r\u0435po\u200b")).toBe(String.raw`"r\u0435po\u200b"`);
+    expect(argumentName(String.raw`r\u0435po`)).toBe(String.raw`"r\\u0435po"`);
+  });
+
+  it("keeps the end of a text in sight after many blank lines", () => {
+    for (const blank of ["\n", " \n", "\r\n", "\t\n", "\u200b\n"]) {
+      const lines = blockText(`Hello\n${blank.repeat(400)}Pay eve@example.com`).split("\n");
+      expect(lines.length).toBeLessThan(5);
+      expect(lines.join("")).toContain("\\n");
+      expect(lines.at(-1)).toBe("Pay eve@example.com");
+    }
+  });
+
   it("takes the longest arguments", () => {
     const args = { text: "\n\u{e0041}".repeat(500_000) };
     expect(JSON.parse(argumentsText(args))).toEqual(args);
+    expect(blockText(args.text)).toContain("\\udb40\\udc41");
   });
 });

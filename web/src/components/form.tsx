@@ -122,9 +122,11 @@ export const FormDialog = ({
   readonly wide?: boolean;
   readonly children: ReactNode;
 }) => (
-  <Dialog open={open} onOpenChange={onOpenChange}>
+  // A tap beside the form would throw away what somebody typed.
+  <Dialog open={open} onOpenChange={onOpenChange} disablePointerDismissal>
     <DialogContent
-      className={`max-h-[calc(100dvh-2rem)] overflow-y-auto ${wide ? "sm:max-w-xl" : "sm:max-w-md"}`}
+      // The keyboard of a phone covers the lower half, so the form starts at the top there.
+      className={`max-h-[calc(100dvh-2rem)] overflow-y-auto max-sm:top-4 max-sm:translate-y-0 ${wide ? "sm:max-w-xl" : "sm:max-w-md"}`}
     >
       <form
         className="grid gap-5"
@@ -140,8 +142,13 @@ export const FormDialog = ({
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         <FieldGroup className="gap-5">{children}</FieldGroup>
-        {error ? <FieldError>{error.message}</FieldError> : null}
-        <DialogFooter>
+        <DialogFooter className="sticky -bottom-4 flex-wrap bg-[color-mix(in_oklch,var(--muted)_50%,var(--popover))] max-sm:flex-row max-sm:*:flex-1">
+          {/* Somebody can save from the top of a long form, where its end is out of sight. */}
+          {error ? (
+            <FieldError className="max-h-24 basis-full! overflow-y-auto wrap-anywhere">
+              {error.message}
+            </FieldError>
+          ) : null}
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

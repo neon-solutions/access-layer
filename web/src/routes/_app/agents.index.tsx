@@ -1,15 +1,15 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Time } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
 import { DurationField } from "@/components/grant-options.tsx";
-import { Empty, Page, Row, Rows } from "@/components/page.tsx";
+import { Empty, LinkRow, Page, Rows } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
-import { formatRelative, plural } from "@/lib/format.ts";
+import { formatRelative, pageTitle, plural } from "@/lib/format.ts";
 import { agentsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -56,30 +56,35 @@ const Agents = () => {
       ) : (
         <Rows>
           {agents.map((agent) => (
-            <Row key={agent.id}>
-              <Link
-                to="/agents/$id"
-                params={{ id: agent.id }}
-                className="group flex w-full flex-wrap items-center gap-x-4 gap-y-1"
-              >
-                <span className="min-w-0 flex-1 basis-56">
-                  <span className="font-medium group-hover:underline">{agent.name}</span>
-                  <span className="block truncate text-muted-foreground">
-                    {[
-                      agent.ownerName,
-                      agent.expiresAt && `Expires ${formatRelative(agent.expiresAt)}`,
-                      agent.description,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
+            <LinkRow
+              key={agent.id}
+              to="/agents/$id"
+              params={{ id: agent.id }}
+              title={agent.name}
+              description={[
+                agent.ownerName,
+                agent.expiresAt && `Expires ${formatRelative(agent.expiresAt)}`,
+                agent.description,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              meta={
+                <>
+                  <span className="sm:w-20 sm:text-right">
+                    {plural(agent.activeGrants, "grant")}
                   </span>
-                </span>
-                <span className="text-muted-foreground">{plural(agent.activeGrants, "grant")}</span>
-                <span className="w-32 text-muted-foreground">
-                  {agent.lastUsedAt ? <Time value={agent.lastUsedAt} /> : "Never used"}
-                </span>
-              </Link>
-            </Row>
+                  <span className="sm:w-40 sm:text-right">
+                    {agent.lastUsedAt ? (
+                      <>
+                        Used <Time value={agent.lastUsedAt} />
+                      </>
+                    ) : (
+                      "Never used"
+                    )}
+                  </span>
+                </>
+              }
+            />
           ))}
         </Rows>
       )}
@@ -110,6 +115,7 @@ const Agents = () => {
 };
 
 export const Route = createFileRoute("/_app/agents/")({
+  head: () => pageTitle("Agents"),
   loader: ({ context }) => context.queryClient.ensureQueryData(agentsQuery),
   component: Agents,
 });

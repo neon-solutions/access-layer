@@ -9,6 +9,7 @@ import {
 import {
   ArrowLeftRightIcon,
   BotIcon,
+  ChevronsUpDownIcon,
   CircleCheckBigIcon,
   HouseIcon,
   KeyRoundIcon,
@@ -51,11 +52,25 @@ const ENTRIES: ReadonlyArray<Entry> = [
   { to: "/team", label: "Team", icon: UsersIcon },
 ];
 
-const Navigation = () => {
+/** How many answers agents wait for. Members cannot give one. */
+const useWaiting = () => {
   const { data: me } = useSuspenseQuery(meQuery);
   const { data: overview } = useQuery(overviewQuery);
+  if (!overview || me.organization?.role === "member") return 0;
+  return overview.pendingApprovals + overview.pendingRequests;
+};
+
+const Waiting = ({ count }: { readonly count: number }) => (
+  <span className="rounded-full bg-amber-500 px-1.5 text-xs leading-5 font-medium text-black tabular-nums">
+    {count}
+    <span className="sr-only"> waiting</span>
+  </span>
+);
+
+const Navigation = () => {
+  const { data: me } = useSuspenseQuery(meQuery);
+  const waiting = useWaiting();
   const isAdmin = me.organization?.role !== "member";
-  const waiting = overview ? overview.pendingApprovals + overview.pendingRequests : 0;
   const signOut = useMutation({
     mutationFn: () => callAuth("/sign-out"),
     onSuccess: () => window.location.assign("/sign-in"),
@@ -72,17 +87,12 @@ const Navigation = () => {
             key={to}
             to={to}
             activeOptions={{ exact: to === "/" }}
-            className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground max-md:py-2.5 hover:bg-accent hover:text-foreground"
             activeProps={{ className: "bg-accent font-medium !text-foreground" }}
           >
             <Icon className="size-4" aria-hidden="true" />
             <span className="flex-1">{label}</span>
-            {to === "/approvals" && waiting > 0 ? (
-              <span className="rounded-full bg-amber-500 px-1.5 text-xs leading-5 font-medium text-black tabular-nums">
-                {waiting}
-                <span className="sr-only"> waiting</span>
-              </span>
-            ) : null}
+            {to === "/approvals" && waiting > 0 ? <Waiting count={waiting} /> : null}
           </Link>
         ))}
       </nav>
@@ -96,6 +106,7 @@ const Navigation = () => {
               {me.email}
             </span>
           </span>
+          <ChevronsUpDownIcon className="text-muted-foreground" aria-hidden="true" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" side="top">
           <DropdownMenuItem render={<Link to="/account" />}>
@@ -112,6 +123,7 @@ const Navigation = () => {
 
 const App = () => {
   const { data: me } = useSuspenseQuery(meQuery);
+  const waiting = useWaiting();
   const [menuOpen, setMenuOpen] = useState(false);
   const pathname = useRouterState({ select: ({ location }) => location.pathname });
   useEffect(() => setMenuOpen(false), [pathname]);
@@ -121,7 +133,7 @@ const App = () => {
       <aside className="fixed inset-y-0 left-0 hidden w-56 border-r md:block">
         <Navigation />
       </aside>
-      <div className="flex items-center gap-2 border-b p-2 md:hidden">
+      <div className="sticky top-0 z-40 flex items-center gap-2 border-b bg-background p-2 md:hidden">
         <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
           <SheetTrigger render={<Button variant="ghost" size="icon" aria-label="Menu" />}>
             <MenuIcon />
@@ -131,7 +143,12 @@ const App = () => {
             <Navigation />
           </SheetContent>
         </Sheet>
-        <span className="truncate text-sm font-medium">{me.organization.name}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{me.organization.name}</span>
+        {waiting > 0 ? (
+          <Button variant="ghost" nativeButton={false} render={<Link to="/approvals" />}>
+            Approvals <Waiting count={waiting} />
+          </Button>
+        ) : null}
       </div>
       <Outlet />
     </div>

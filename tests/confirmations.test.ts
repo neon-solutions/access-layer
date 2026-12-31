@@ -128,6 +128,7 @@ describe("with a passkey, the session alone", () => {
 
     const decisions: ReadonlyArray<readonly [string, string, unknown, string]> = [
       ["POST", `${path}/grants`, { capability: "tools.tracker.*" }, "grant.create"],
+      ["POST", `${path}/grants/batch`, { capabilities: ["tools.tracker.add"] }, "grant.create"],
       ["POST", `${path}/tokens`, { name: "more" }, "token.create"],
       ["POST", `/api/v1/requests/${requests[0].id}`, { decision: "approve" }, "request.approve"],
       ["POST", `/api/v1/approvals/${approvals[0].id}`, { decision: "approve" }, "approval.approve"],
@@ -204,6 +205,52 @@ describe("a confirmation", () => {
     }
     expect((await app.owner("GET", path)).body.grants).toEqual([]);
     expect((await send(await proof(), `${path}/grants`, small)).status).toBe(200);
+  });
+
+  it("covers several grants, and only the ones that it asked about", async () => {
+    const { path } = await askingAgent();
+    const capabilities = [CAPABILITY, "secrets.write.default.KEY", CAPABILITY];
+    const wanted = { capabilities, approval: "required", expiresInMinutes: 5, reason: "Both" };
+    const batch = `${path}/grants/batch`;
+    const proof = async () => device.confirm({ challenge: await ask(batch, wanted) });
+    const more = { ...wanted, capabilities: [...capabilities, "secrets.read.default.*"] };
+    expect(await send(await proof(), batch, more)).toMatchObject(REFUSED);
+    expect(await send(await proof(), batch, { ...wanted, approval: "auto" })).toMatchObject(
+      REFUSED,
+    );
+    expect((await app.owner("GET", path)).body.grants).toEqual([]);
+
+    const granted = await send(await proof(), batch, wanted);
+    expect(granted.status).toBe(200);
+    expect(granted.body).toHaveLength(2);
+    const { body: agent } = await app.owner("GET", path);
+    expect(
+      agent.grants.map(({ capability }: { capability: string }) => capability).toSorted(),
+    ).toEqual([CAPABILITY, "secrets.write.default.KEY"]);
+    for (const grant of agent.grants) {
+      expect(grant).toMatchObject({ status: "active", approval: "required", reason: "Both" });
+      expect(grant.expiresAt).not.toBeNull();
+    }
+    const { body: log } = await app.owner("GET", "/api/v1/audit?action=grant.create&limit=2");
+    expect(log.map(({ target }: { target: string }) => target).toSorted()).toEqual([
+      CAPABILITY,
+      "secrets.write.default.KEY",
+    ]);
+  });
+
+  it("saves none of several grants when one of them fails", async () => {
+    const { path } = await askingAgent();
+    const body = { capabilities: ["secrets.read.default.FIRST", "secrets.read.default.SECOND"] };
+    const batch = `${path}/grants/batch`;
+    await database.query(`alter table "agentCapabilityGrant" add constraint no_second
+      check (capability <> 'secrets.read.default.SECOND')`);
+    const proof = device.confirm({ challenge: await ask(batch, body) });
+    const failed = await send(proof, batch, body);
+    await database.query(`alter table "agentCapabilityGrant" drop constraint no_second`);
+    expect(failed.status).toBe(503);
+    expect((await app.owner("GET", path)).body.grants).toEqual([]);
+    const { body: log } = await app.owner("GET", "/api/v1/audit?action=grant.create&limit=50");
+    expect(log.map(({ target }: { target: string }) => target)).not.toContain(body.capabilities[0]);
   });
 
   it("needs the device of this person, their check, and this site", async () => {

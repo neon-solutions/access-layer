@@ -19,8 +19,24 @@ export const formatRelative = (iso: string, now = Date.now()) => {
 
 export const formatAbsolute = (iso: string) => absolute.format(new Date(iso));
 
+const day = new Intl.DateTimeFormat("en", { dateStyle: "full" });
+const time = new Intl.DateTimeFormat("en", { timeStyle: "short" });
+export const formatDay = (iso: string) => day.format(new Date(iso));
+export const formatTime = (iso: string) => time.format(new Date(iso));
+
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
+
+/** Whether one of the texts contains what somebody typed into a search field. */
+export const includes = (query: string, ...texts: ReadonlyArray<string | null | undefined>) => {
+  const wanted = query.trim().toLowerCase();
+  return texts.some((text) => text?.toLowerCase().includes(wanted));
+};
+
+/** For the `head` of a route. Tabs of different pages are easier to tell apart. */
+export const pageTitle = (title: string | undefined) => ({
+  meta: [{ title: title === undefined ? "access-layer" : `${title} · access-layer` }],
+});
 
 export const EXPIRING_SOON_MS = 14 * 24 * 3600 * 1000;
 
@@ -55,6 +71,9 @@ const withEscapes = (json: string, characters: RegExp) =>
 const NOT_ASCII = /[^ -~]/gu;
 const INVISIBLE =
   /(?! )[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\u007f-\u009f\u2800\ufffc]/gu;
+/** `JSON.stringify` escapes the control characters already, and here nothing did. */
+const INVISIBLE_IN_BLOCK =
+  /(?![ \n])[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Z}\p{Cn}\p{Cc}\u2800\ufffc]/gu;
 
 /**
  * The limits of a grant as JSON in ASCII. An agent can ask for a limit on `repo` that is written
@@ -71,3 +90,30 @@ export const argumentsText = (args: unknown) =>
   JSON.stringify(args, null, 2).replace(/"(?:[^"\\]+|\\.)*"(:?)/gu, (string, colon: string) =>
     withEscapes(string, colon === "" ? INVISIBLE : NOT_ASCII),
   );
+
+/**
+ * Text with line breaks, such as an email, as somebody reads it. One blank line stays. More of them
+ * would move the end of the text out of sight, so they appear as `\\n`, like other invisible
+ * characters appear as escapes.
+ */
+export const blockText = (value: string) => {
+  const lines: Array<string> = [];
+  let blank = 0;
+  // Two backslashes, as in JSON, so that a written `\u200b` differs from an escaped character.
+  const text = withEscapes(
+    // The usual line break of an email.
+    value.replaceAll("\r\n", "\n").replaceAll("\\", "\\\\"),
+    INVISIBLE_IN_BLOCK,
+  );
+  for (const line of text.split("\n")) {
+    // A line of invisible characters is blank too.
+    blank = line.replaceAll(/\\u[\da-f]{4}/gu, "").trim() === "" ? blank + 1 : 0;
+    if (blank > 1) lines.push(`${lines.pop() ?? ""}\\n${line}`);
+    else lines.push(line);
+  }
+  return lines.join("\n");
+};
+
+/** The name of an argument. A name with a blank or another unusual character stands in quotes. */
+export const argumentName = (name: string) =>
+  /^[\w$.-]+$/u.test(name) ? name : withEscapes(JSON.stringify(name), NOT_ASCII);

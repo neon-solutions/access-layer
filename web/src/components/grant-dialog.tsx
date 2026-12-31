@@ -1,15 +1,21 @@
-import { Constraints, type McpServer, type Project, type Secret } from "@server/api/schema.ts";
+import {
+  Constraints,
+  MAX_GRANTS,
+  type McpServer,
+  type Project,
+  type Secret,
+} from "@server/api/schema.ts";
 import { useSuspenseQueries } from "@tanstack/react-query";
 import { Schema } from "effect";
 import { useId, useState } from "react";
 
-import { Choice, type Option } from "@/components/bits.tsx";
+import { Choice, Filter, type Option } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
 import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { callApi } from "@/lib/api.ts";
-import { plural } from "@/lib/format.ts";
+import { includes, plural } from "@/lib/format.ts";
 import { projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -29,17 +35,24 @@ interface Item {
 /** Everything in a server or project, or the checked items. */
 const Items = ({
   all,
+  noun,
   items,
   checked,
   onChange,
 }: {
   readonly all: string;
+  readonly noun: string;
   readonly items: ReadonlyArray<Item>;
   readonly checked: ReadonlySet<string>;
   readonly onChange: (checked: ReadonlySet<string>) => void;
 }) => {
   const prefix = useId();
+  const [query, setQuery] = useState("");
   const hasAll = checked.has("*");
+  const shown = [
+    ...(query === "" || hasAll ? [{ name: "*", hint: undefined }] : []),
+    ...items.filter(({ name, hint }) => includes(query, name, hint)),
+  ];
   const toggle = (name: string, on: boolean) => {
     if (name === "*") return onChange(new Set(on ? ["*"] : []));
     const next = new Set(checked);
@@ -48,26 +61,45 @@ const Items = ({
     onChange(next);
   };
   return (
-    <div className="max-h-64 divide-y overflow-y-auto rounded-lg border">
-      {[{ name: "*", hint: undefined }, ...items].map(({ name, hint }) => (
-        <label
-          key={name}
-          htmlFor={`${prefix}-${name}`}
-          className="flex cursor-pointer items-start gap-3 px-3 py-2 text-sm hover:bg-accent/50 has-disabled:cursor-default has-disabled:opacity-50"
-        >
-          <Checkbox
-            id={`${prefix}-${name}`}
-            className="mt-0.5"
-            checked={hasAll || checked.has(name)}
-            disabled={hasAll && name !== "*"}
-            onCheckedChange={(on) => toggle(name, on)}
-          />
-          <span className="min-w-0 flex-1">
-            {name === "*" ? all : <span className="font-mono text-[0.8rem] break-all">{name}</span>}
-            {hint ? <span className="line-clamp-1 text-muted-foreground">{hint}</span> : null}
-          </span>
-        </label>
-      ))}
+    <div className="space-y-2">
+      {items.length > 10 ? (
+        <Filter label={`Search ${plural(items.length, noun)}`} value={query} onChange={setQuery} />
+      ) : null}
+      {shown.length === 0 ? (
+        <p className="text-muted-foreground">{`Nothing matches "${query}".`}</p>
+      ) : null}
+      <div className="max-h-64 divide-y overflow-y-auto rounded-lg border empty:hidden">
+        {shown.map(({ name, hint }) => (
+          <label
+            key={name}
+            htmlFor={`${prefix}-${name}`}
+            className="flex cursor-pointer items-start gap-3 px-3 py-2 text-sm max-md:py-2.5 hover:bg-accent/50 has-disabled:cursor-default has-disabled:opacity-50"
+          >
+            <Checkbox
+              id={`${prefix}-${name}`}
+              className="mt-0.5"
+              checked={hasAll || checked.has(name)}
+              disabled={
+                name !== "*" && (hasAll || (checked.size >= MAX_GRANTS && !checked.has(name)))
+              }
+              onCheckedChange={(on) => toggle(name, on)}
+            />
+            <span className="min-w-0 flex-1">
+              {name === "*" ? (
+                all
+              ) : (
+                <span className="font-mono text-[0.8rem] break-all">{name}</span>
+              )}
+              {hint ? <span className="line-clamp-1 text-muted-foreground">{hint}</span> : null}
+            </span>
+          </label>
+        ))}
+      </div>
+      {checked.size >= MAX_GRANTS ? (
+        <p className="text-muted-foreground">
+          {`You can grant ${MAX_GRANTS} at a time. Grant the others afterwards, or choose all.`}
+        </p>
+      ) : null}
     </div>
   );
 };
@@ -116,23 +148,24 @@ const GrantForm = ({
   const grant = useAction({
     inlineError: true,
     run: async (data: FormData) => {
-      const constraints = limitsArguments ? parseConstraints(text(data, "constraints")) : {};
       const reason = text(data, "reason");
-      await Promise.all(
-        names.map((name) =>
-          callApi(({ agents }) =>
-            agents.grant({
-              params: { id: agent.id },
-              payload: {
-                capability: `${kind}.${scope}.${name}`,
-                approval: options.approval,
-                ...(options.minutes === null ? {} : { expiresInMinutes: options.minutes }),
-                ...constraints,
-                ...(reason === "" ? {} : { reason }),
-              },
-            }),
-          ),
-        ),
+      const params = { id: agent.id };
+      const shared = {
+        approval: options.approval,
+        ...(options.minutes === null ? {} : { expiresInMinutes: options.minutes }),
+        ...(reason === "" ? {} : { reason }),
+      };
+      const [first, ...others] = names.map((name) => `${kind}.${scope}.${name}`);
+      if (first === undefined) return;
+      if (others.length > 0) {
+        await callApi(({ agents }) =>
+          agents.grantMany({ params, payload: { ...shared, capabilities: [first, ...others] } }),
+        );
+        return;
+      }
+      const constraints = limitsArguments ? parseConstraints(text(data, "constraints")) : {};
+      await callApi(({ agents }) =>
+        agents.grant({ params, payload: { ...shared, ...constraints, capability: first } }),
       );
     },
     onDone: onClose,
@@ -188,6 +221,7 @@ const GrantForm = ({
         <Items
           key={`${kind}-${scope}`}
           all={isTools ? "All tools, including new ones" : "All secrets, including new ones"}
+          noun={isTools ? "tool" : "secret"}
           items={items}
           checked={checked}
           onChange={setChecked}

@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { Choice, Copy, type Option, Snippet, Time } from "@/components/bits.tsx";
 import { ConfirmButton, FormDialog, text, TextField } from "@/components/form.tsx";
-import { Page, Row, Rows, Section } from "@/components/page.tsx";
+import { ItemRow, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { callAuth } from "@/lib/api.ts";
+import { pageTitle } from "@/lib/format.ts";
 import { invitationsQuery, membersQuery, meQuery, setupQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -121,23 +122,27 @@ const Team = () => {
         <Section title="Invitations">
           <Rows>
             {invitations.map((invitation) => (
-              <Row key={invitation.id}>
-                <span className="min-w-0 flex-1 basis-56">
-                  <span className="block truncate font-medium">{invitation.email}</span>
-                  <span className="text-muted-foreground">
-                    {ROLES.find(({ value }) => value === invitation.role)?.label} · ends{" "}
-                    <Time value={invitation.expiresAt} />
-                  </span>
+              <ItemRow
+                key={invitation.id}
+                action={
+                  <div className="flex items-center gap-1">
+                    <Copy value={invitation.url} label={`Copy the link for ${invitation.email}`} />
+                    <ConfirmButton
+                      label="Cancel"
+                      title={`Cancel the invitation for ${invitation.email}?`}
+                      description="The link stops working."
+                      pending={cancel.isPending}
+                      onConfirm={() => cancel.mutate(invitation.id)}
+                    />
+                  </div>
+                }
+              >
+                <span className="block truncate font-medium">{invitation.email}</span>
+                <span className="text-muted-foreground">
+                  {ROLES.find(({ value }) => value === invitation.role)?.label} · ends{" "}
+                  <Time value={invitation.expiresAt} />
                 </span>
-                <Copy value={invitation.url} label={`Copy the link for ${invitation.email}`} />
-                <ConfirmButton
-                  label="Cancel"
-                  title={`Cancel the invitation for ${invitation.email}?`}
-                  description="The link stops working."
-                  pending={cancel.isPending}
-                  onConfirm={() => cancel.mutate(invitation.id)}
-                />
-              </Row>
+              </ItemRow>
             ))}
           </Rows>
         </Section>
@@ -188,6 +193,7 @@ const Team = () => {
 };
 
 export const Route = createFileRoute("/_app/team")({
+  head: () => pageTitle("Team"),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(membersQuery),
