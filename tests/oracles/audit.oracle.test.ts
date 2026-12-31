@@ -957,6 +957,15 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         }),
       },
       {
+        name: "another server stopped, and only its end brings the entries",
+        enters: ["a server that stopped while it sent"],
+        build: () => ({
+          ...alone,
+          changes: ["alone"],
+          other: "a server that stopped while it sent",
+        }),
+      },
+      {
         name: "a long log and a slow sink",
         enters: ["is slow", "more than one batch"],
         build: () => ({ ...alone, backlog: 201, changes: ["alone"], sink: "is slow" }),
@@ -1038,7 +1047,12 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         throw signal.reason;
       };
       let clock: Pick<Clock.Clock, "currentTimeMillisUnsafe">;
+      const isEnding = other === "a host that ends each request";
+      let isSending = !isEnding;
       const busy = newOrganization();
+      /** The first sink hangs on their entries, for as many organizations as it gets at once. */
+      const stuck = isEnding ? Array.from({ length: 4 }, newOrganization) : [];
+      let isStuck = true;
       /** Whether these entries are of the other organization, which then writes the next one. */
       const isBusy = async (events: ReadonlyArray<AuditEvent>) => {
         if (events[0]?.organizationId !== busy) return false;
@@ -1051,7 +1065,12 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         return true;
       };
       sinks.first = async (events, { signal }) => {
+        // The host ended the changes before the server sent something.
+        if (!isSending) throw new Error("It is down");
         if (await isBusy(events)) return undefined;
+        if (events.some((entry) => stuck.includes(entry.organizationId))) {
+          return isStuck ? hang(signal) : undefined;
+        }
         attempts += 1;
         batches.push(events.length);
         if (isDown || (sink === "fails" && attempts === 1)) throw new Error("It is down");
@@ -1077,7 +1096,9 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         return sink === "refuses one" ? { rejected: 1, reason: "It is too old" } : undefined;
       };
       sinks.second = async (events) => {
+        if (!isSending) throw new Error("It is down");
         if (await isBusy(events)) return;
+        if (events.some((entry) => stuck.includes(entry.organizationId))) return;
         batches.push(events.length);
         second.push(...events);
       };
@@ -1097,7 +1118,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       const isStoring = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const leases = yield* sql`select 1 from al_audit_sink
-          where org_id = ${organizationId} and lease like 'lease%'`;
+          where ${sql.in("org_id", [organizationId, ...stuck])} and lease like 'lease%'`;
         return leases.length > hanging;
       });
 
@@ -1108,8 +1129,8 @@ oracleProperty<Copies, ReadonlyArray<string>>({
           clock = yield* Clock.Clock;
           if (other === "a server that stopped while it sent") {
             const until = new Date((yield* Clock.currentTimeMillis) + 3 * 60_000);
-            yield* sql`insert into al_audit_sink (sink, org_id, seq, lease, leased_until)
-              select sink, ${organizationId}, 0, 'stopped', ${until}
+            yield* sql`insert into al_audit_sink (sink, org_id, seq, lease, leased_until, timeouts)
+              select sink, ${organizationId}, 0, 'stopped', ${until}, 2000
               from (values ('first'), ('second')) s (sink)`;
           }
           const record = (target: string) =>
@@ -1153,6 +1174,9 @@ oracleProperty<Copies, ReadonlyArray<string>>({
                 );
             }
           };
+          for (const id of stuck) {
+            yield* audit.record({ ...plain, detail: {}, organizationId: id, target: "" });
+          }
           if (other === "an organization that never stops") {
             yield* audit.record({ ...plain, detail: {}, organizationId: busy, target: "" });
             yield* TestClock.adjust("2 seconds");
@@ -1190,10 +1214,11 @@ oracleProperty<Copies, ReadonlyArray<string>>({
             yield* onAnotherServer(Effect.flatMap(AuditDelivery, ({ deliver }) => deliver));
           }
           entries = saved.length;
-          if (other !== "a host that ends each request") yield* waitUntil(isEverywhere);
+          if (!isEnding) yield* waitUntil(isEverywhere);
           while (yield* isStoring) yield* live("3 millis");
         }),
       );
+      isSending = true;
       const request = Effect.gen(function* () {
         const { deliver } = yield* AuditDelivery;
         clock = yield* Clock.Clock;
@@ -1204,11 +1229,12 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         }
       });
       for (let requests = 0; requests < 20 && !isEverywhere(); requests += 1) {
-        if (other === "a host that ends each request") await run(request);
+        if (isEnding) await run(request);
       }
       // Without another change, and without a restart when the host does not end requests.
       observe("received in time", [first.length, second.length]);
       isDown = false;
+      isStuck = false;
       await run(
         Effect.gen(function* () {
           const audit = yield* Audit;

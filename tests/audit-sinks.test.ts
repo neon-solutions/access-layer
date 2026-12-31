@@ -159,12 +159,13 @@ describe("the audit log at an OTLP endpoint", () => {
       await vi.waitFor(() => expect(taken.length).toBeGreaterThan(0), 10_000);
     }
     const { storage } = await emptyDatabase();
-    // As JavaScript allows it.
+    // As JavaScript allows them.
     const nameless = JSON.parse(JSON.stringify({ ...otlp({ url: first.url }), name: undefined }));
     for (const unnamed of [
       [otlp({ url: first.url }), otlp({ url: second.url })],
       [otlp({ url: first.url, name: "" })],
       [nameless],
+      [otlp({ url: first.url, name: "1" }), JSON.parse('{ "name": 1 }')],
     ]) {
       expect(() =>
         createAccessLayer({

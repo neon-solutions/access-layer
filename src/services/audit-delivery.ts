@@ -111,7 +111,7 @@ export class AuditDelivery extends Context.Service<
           lease(sink.name, org),
           Effect.fnUntraced(function* ({ id, ...held }) {
             let { position } = held;
-            const batch = Math.ceil(BATCH / 2 ** (held.timeouts - 1));
+            const batch = Math.max(1, Math.ceil(BATCH / 2 ** (held.timeouts - 1)));
             for (;;) {
               const rows = yield* sql<AuditRow>`select * from al_audit
                 where org_id = ${org} and seq > ${position} and seq <= ${newest}
@@ -138,6 +138,8 @@ export class AuditDelivery extends Context.Service<
                 );
               }
               position = last.seq;
+              // When the host ends the next write, that one had only the rest of the time. It comes
+              // first the next time, and counts then.
               yield* sql`update al_audit_sink
                 set seq = ${position}, leased_until = ${yield* leaseEnd},
                   timeouts = ${held.timeouts - 1}
@@ -159,7 +161,9 @@ export class AuditDelivery extends Context.Service<
           const behind = yield* sql<{ org_id: string; newest: number }>`
             select h.org_id, h.seq as newest from al_audit_head h
             left join al_audit_sink s on s.sink = ${sink.name} and s.org_id = h.org_id
-            where h.seq > coalesce(s.seq, 0)`;
+            where h.seq > coalesce(s.seq, 0)
+            -- A host that ends each request would get no further than the ones that hang.
+            order by s.leased_until nulls first`;
           const [, unfinished] = yield* Effect.partition(
             behind,
             ({ org_id, newest }) => catchUp(sink, org_id, newest),

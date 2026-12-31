@@ -113,8 +113,10 @@ export const resolveOptions = (options: AccessLayerOptions): ResolvedOptions => 
     }
   }
   const sinks = options.audit?.sinks ?? [];
-  // JavaScript callers can leave the name out.
-  const names = new Set(sinks.map(({ name }) => name).filter(Boolean));
+  // JavaScript callers can leave the name out, and the database cannot tell `1` from `"1"`.
+  const names = new Set(
+    sinks.map(({ name }) => name).filter((name) => typeof name === "string" && name !== ""),
+  );
   if (names.size < sinks.length) {
     throw new Error("Every audit sink needs a name of its own");
   }
