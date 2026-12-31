@@ -1,9 +1,12 @@
 import type { Project, Secret } from "@server/api/schema.ts";
-import { useState } from "react";
+import { cn } from "cn";
+import { useId, useState } from "react";
 
 import { Choice } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
 import { callApi } from "@/lib/api.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -26,11 +29,19 @@ export const SecretDialog = ({
   readonly onClose: () => void;
 }) => {
   const [project, setProject] = useState(
-    secret?.project ?? initialProject ?? projects[0]?.slug ?? "default",
+    secret?.project ??
+      initialProject ??
+      (projects.length === 1 ? projects : projects.filter(({ slug }) => slug === "default"))[0]
+        ?.slug ??
+      "",
   );
+  const valueId = useId();
+  const [isVisible, setIsVisible] = useState(false);
+  const [hasBlankEnd, setHasBlankEnd] = useState(false);
   const save = useAction({
     inlineError: true,
-    run: (data: FormData) => {
+    run: async (data: FormData) => {
+      if (project === "") throw new Error("Choose a project");
       const value = data.get("value");
       const expires = text(data, "expires");
       const details = {
@@ -85,21 +96,43 @@ export const SecretDialog = ({
               id="project"
               value={project}
               onChange={setProject}
+              placeholder="Choose a project"
               options={projects.map(({ slug, name }) => ({ value: slug, label: name }))}
             />
           </Field>
         </>
       )}
-      <TextField
-        label={secret ? "New value" : "Value"}
-        name="value"
-        multiline
-        required={!secret}
-        spellCheck={false}
-        autoComplete="off"
-        className="masked max-h-40 font-mono"
-        placeholder={secret ? "Leave empty to keep the current value" : ""}
-      />
+      <Field>
+        <div className="flex items-center justify-between">
+          <FieldLabel htmlFor={valueId}>{secret ? "New value" : "Value"}</FieldLabel>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="-my-1 text-muted-foreground max-md:h-9 max-md:px-3 max-md:text-sm"
+            aria-pressed={isVisible}
+            onClick={() => setIsVisible(!isVisible)}
+          >
+            {isVisible ? "Hide" : "Show"}
+          </Button>
+        </div>
+        <Textarea
+          id={valueId}
+          name="value"
+          required={!secret}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="none"
+          className={cn("max-h-40 font-mono", !isVisible && "masked")}
+          placeholder={secret ? "Leave empty to keep the current value" : ""}
+          onChange={({ target: { value } }) => setHasBlankEnd(value !== value.trim())}
+        />
+        {hasBlankEnd ? (
+          <FieldDescription>
+            It starts or ends with a space or a line break. That becomes part of the value.
+          </FieldDescription>
+        ) : null}
+      </Field>
       <TextField
         label="Note"
         name="note"

@@ -7,10 +7,10 @@ import { ApprovalButtons, ApprovalCall, ApprovalStatus } from "@/components/appr
 import { Code, Time } from "@/components/bits.tsx";
 import { FormDialog } from "@/components/form.tsx";
 import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
-import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
+import { Empty, LinkRow, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
-import { formatMinutes, limitsText } from "@/lib/format.ts";
+import { formatMinutes, limitsText, pageTitle } from "@/lib/format.ts";
 import { approvalsQuery, passkeysQuery, requestsQuery, setupQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -63,10 +63,8 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
         </p>
       </div>
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => setGranting(true)}>
-          Grant
-        </Button>
-        <Button size="sm" variant="ghost" disabled={deny.isPending} onClick={() => deny.mutate()}>
+        <Button onClick={() => setGranting(true)}>Grant</Button>
+        <Button variant="ghost" disabled={deny.isPending} onClick={() => deny.mutate()}>
           Deny
         </Button>
       </div>
@@ -146,26 +144,27 @@ const Approvals = () => {
         <Section title="Answered calls">
           <Rows>
             {answered.map((approval) => (
-              <Row key={approval.id}>
-                <Link
-                  to="/approvals/$id"
-                  params={{ id: approval.id }}
-                  className="group flex w-full flex-wrap items-center gap-x-4 gap-y-1"
-                >
-                  <span className="min-w-0 flex-1 basis-56">
-                    <span className="font-mono text-[0.8rem] break-all group-hover:underline">
-                      {approval.capability}
+              <LinkRow
+                key={approval.id}
+                to="/approvals/$id"
+                params={{ id: approval.id }}
+                title={
+                  <span className="font-mono text-[0.8rem] font-normal break-all">
+                    {approval.capability}
+                  </span>
+                }
+                description={approval.agentName}
+                meta={
+                  <>
+                    <span className="text-foreground sm:w-40">
+                      <ApprovalStatus status={approval.status} />
                     </span>
-                    <span className="block text-muted-foreground">{approval.agentName}</span>
-                  </span>
-                  <span className="w-44">
-                    <ApprovalStatus status={approval.status} />
-                  </span>
-                  <span className="w-28 text-muted-foreground">
-                    <Time value={approval.decidedAt ?? approval.createdAt} />
-                  </span>
-                </Link>
-              </Row>
+                    <span className="sm:w-28 sm:text-right">
+                      <Time value={approval.decidedAt ?? approval.createdAt} />
+                    </span>
+                  </>
+                }
+              />
             ))}
           </Rows>
         </Section>
@@ -175,6 +174,7 @@ const Approvals = () => {
 };
 
 export const Route = createFileRoute("/_app/approvals/")({
+  head: () => pageTitle("Approvals"),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(approvalsQuery("all")),

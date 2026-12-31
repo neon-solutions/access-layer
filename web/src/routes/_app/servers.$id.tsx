@@ -4,7 +4,7 @@ import { useSuspenseQueries } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { Code, Time } from "@/components/bits.tsx";
+import { Code, Disclosure, Filter, Time } from "@/components/bits.tsx";
 import { ConfirmButton } from "@/components/form.tsx";
 import { Empty, Page, Section } from "@/components/page.tsx";
 import { ServerDialog } from "@/components/server-dialog.tsx";
@@ -12,21 +12,26 @@ import { ServerStatus } from "@/components/server-status.tsx";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { callApi } from "@/lib/api.ts";
-import { plural } from "@/lib/format.ts";
+import { includes, pageTitle, plural } from "@/lib/format.ts";
 import { meQuery, serverQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const Tool = ({ tool }: { readonly tool: ServerTool }) => (
   <li>
     <details className="group py-3 text-sm">
-      <summary className="flex cursor-pointer list-none flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="font-mono text-[0.8rem] font-medium group-hover:underline">
-          {tool.name}
+      <summary className="flex cursor-pointer list-none items-center gap-4 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-mono text-[0.8rem] font-medium break-all group-hover:underline">
+              {tool.name}
+            </span>
+            {tool.readOnly ? <Badge variant="secondary">Read-only</Badge> : null}
+          </span>
+          <span className="line-clamp-1 text-muted-foreground group-open:line-clamp-none">
+            {tool.description}
+          </span>
         </span>
-        {tool.readOnly ? <Badge variant="secondary">Read-only</Badge> : null}
-        <span className="line-clamp-1 w-full text-muted-foreground group-open:line-clamp-none">
-          {tool.description}
-        </span>
+        <Disclosure />
       </summary>
       <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed">
         {JSON.stringify(tool.inputSchema, null, 2)}
@@ -42,6 +47,8 @@ const Server = () => {
   });
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
+  const [query, setQuery] = useState("");
+  const found = server.tools.filter((tool) => includes(query, tool.name, tool.description));
   const isAdmin = me.organization?.role !== "member";
   const params = { id };
   const check = useAction({ run: () => callApi(({ servers }) => servers.check({ params })) });
@@ -66,6 +73,7 @@ const Server = () => {
   return (
     <Page
       title={server.name}
+      back={{ to: "/servers", label: "MCP servers" }}
       description={
         <>
           {server.url} · <Code>{memberAccess("tools", server.slug)}</Code> in code
@@ -114,46 +122,60 @@ const Server = () => {
             <p className="max-w-prose text-muted-foreground">{server.statusMessage}</p>
           ) : null}
         </div>
+        {isAdmin ? (
+          <div className="mt-2 -ml-2.5 flex flex-wrap gap-2">
+            {isSignedIn ? (
+              <ConfirmButton
+                label="Sign out"
+                title={`Sign out of ${server.name}?`}
+                description="Agents cannot use its tools until somebody signs in again."
+                onConfirm={() => signOut.mutate()}
+              />
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={toggle.isPending}
+              onClick={() => toggle.mutate()}
+            >
+              {server.enabled ? "Pause" : "Resume"}
+            </Button>
+            <ConfirmButton
+              label="Delete"
+              title={`Delete ${server.name}?`}
+              description="Agents lose its tools. Grants for them stop working."
+              onConfirm={() => remove.mutate()}
+            />
+          </div>
+        ) : null}
       </Section>
 
       <Section title={server.tools.length === 0 ? "Tools" : plural(server.tools.length, "tool")}>
         {server.tools.length === 0 ? (
           <Empty>The tools appear here once the connection works.</Empty>
         ) : (
-          <ul className="divide-y border-y">
-            {server.tools.map((tool) => (
-              <Tool key={tool.name} tool={tool} />
-            ))}
-          </ul>
+          <>
+            {server.tools.length > 10 ? (
+              <Filter
+                label="Search tools"
+                value={query}
+                onChange={setQuery}
+                className="mb-4 sm:max-w-sm"
+              />
+            ) : null}
+            {found.length === 0 ? (
+              <Empty>{`No tool matches "${query}".`}</Empty>
+            ) : (
+              <ul className="divide-y border-y">
+                {found.map((tool) => (
+                  <Tool key={tool.name} tool={tool} />
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </Section>
 
-      {isAdmin ? (
-        <div className="flex flex-wrap gap-2">
-          {isSignedIn ? (
-            <ConfirmButton
-              label="Sign out"
-              title={`Sign out of ${server.name}?`}
-              description="Agents cannot use its tools until somebody signs in again."
-              onConfirm={() => signOut.mutate()}
-            />
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={toggle.isPending}
-            onClick={() => toggle.mutate()}
-          >
-            {server.enabled ? "Pause" : "Resume"}
-          </Button>
-          <ConfirmButton
-            label="Delete"
-            title={`Delete ${server.name}?`}
-            description="Agents lose its tools. Grants for them stop working."
-            onConfirm={() => remove.mutate()}
-          />
-        </div>
-      ) : null}
       {editing ? <ServerDialog server={server} onClose={() => setEditing(false)} /> : null}
     </Page>
   );
@@ -161,5 +183,6 @@ const Server = () => {
 
 export const Route = createFileRoute("/_app/servers/$id")({
   loader: ({ context, params }) => context.queryClient.ensureQueryData(serverQuery(params.id)),
+  head: ({ loaderData }) => pageTitle(loaderData?.name),
   component: Server,
 });

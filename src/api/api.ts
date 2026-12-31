@@ -31,6 +31,7 @@ import {
   Minutes,
   Name,
   NewGrant,
+  NewGrants,
   NewPasskey,
   Note,
   Overview,
@@ -306,6 +307,12 @@ class AgentsGroup extends HttpApiGroup.make("agents")
       params: byId,
       payload: NewGrant,
       success: Grant,
+      error: [NotFound, Unavailable],
+    }),
+    HttpApiEndpoint.post("grantMany", "/agents/:id/grants/batch", {
+      params: byId,
+      payload: NewGrants,
+      success: Schema.Array(Grant),
       error: [NotFound, Unavailable],
     }),
     HttpApiEndpoint.delete("revokeGrant", "/agents/:id/grants/:grantId", {

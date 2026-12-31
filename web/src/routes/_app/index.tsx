@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import { Status, type Tone } from "@/components/bits.tsx";
 import { Page, Row, Rows, Section } from "@/components/page.tsx";
-import { plural } from "@/lib/format.ts";
+import { pageTitle, plural } from "@/lib/format.ts";
 import { meQuery, overviewQuery } from "@/lib/queries.ts";
 
 const Step = ({
@@ -40,15 +40,14 @@ const Step = ({
 
 const Attention = ({
   tone,
-  to,
   children,
+  ...link
 }: {
   readonly tone: Tone;
-  readonly to: LinkProps["to"];
   readonly children: ReactNode;
-}) => (
+} & Pick<LinkProps, "to" | "search">) => (
   <Row>
-    <Link to={to} className="flex w-full items-center justify-between gap-4 hover:underline">
+    <Link {...link} className="flex w-full items-center justify-between gap-4 hover:underline">
       <Status tone={tone}>{children}</Status>
       <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden="true" />
     </Link>
@@ -64,11 +63,11 @@ const Overview = () => {
   const needsAttention =
     (isAdmin && waiting > 0) || data.serversNeedingAttention > 0 || data.secretsExpiring > 0;
   const facts = [
-    { label: "Secrets", value: data.secrets },
-    { label: "MCP servers", value: data.servers },
-    { label: "Agents", value: data.agents },
-    { label: "Calls in 24 hours", value: data.callsLastDay },
-  ];
+    { label: "Secrets", value: data.secrets, to: "/secrets" },
+    { label: "MCP servers", value: data.servers, to: "/servers" },
+    { label: "Agents", value: data.agents, to: "/agents" },
+    { label: "Calls in 24 hours", value: data.callsLastDay, to: isAdmin ? "/audit" : undefined },
+  ] as const;
   return (
     <Page title={isReady ? "Overview" : `Welcome, ${me.name}`}>
       {isReady ? null : (
@@ -120,7 +119,7 @@ const Overview = () => {
               </Attention>
             ) : null}
             {data.secretsExpiring > 0 ? (
-              <Attention tone="warn" to="/secrets">
+              <Attention tone="warn" to="/secrets" search={{ expiring: true }}>
                 {plural(data.secretsExpiring, "secret")} expired or{" "}
                 {data.secretsExpiring === 1 ? "expires" : "expire"} within 14 days
               </Attention>
@@ -130,9 +129,17 @@ const Overview = () => {
       ) : null}
       {isReady ? (
         <dl className="grid grid-cols-2 gap-6 sm:grid-cols-4">
-          {facts.map(({ label, value }) => (
-            <div key={label}>
-              <dt className="text-sm text-muted-foreground">{label}</dt>
+          {facts.map(({ label, value, to }) => (
+            <div key={label} className="group relative">
+              <dt className="text-sm text-muted-foreground group-hover:has-[a]:underline">
+                {to ? (
+                  <Link to={to} className="after:absolute after:inset-0">
+                    {label}
+                  </Link>
+                ) : (
+                  label
+                )}
+              </dt>
               <dd className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{value}</dd>
             </div>
           ))}
@@ -143,6 +150,7 @@ const Overview = () => {
 };
 
 export const Route = createFileRoute("/_app/")({
+  head: () => pageTitle("Overview"),
   loader: ({ context }) => context.queryClient.ensureQueryData(overviewQuery),
   component: Overview,
 });

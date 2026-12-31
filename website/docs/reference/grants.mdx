@@ -26,6 +26,18 @@ To apply the example in the web app, open **Agents**, select your agent and clic
 | `expiresInMinutes` | An integer from 1 to 525600. Omit for a grant that lasts until revoked or replaced.                                               |
 | `reason`           | An optional explanation for the grant.                                                                                            |
 
+## Grant several capabilities
+
+Send `POST /api/v1/agents/{id}/grants/batch` to give an agent the same access to up to 500 capabilities. It takes `capabilities`, a list, with `approval`, `expiresInMinutes` and `reason`. One passkey confirmation covers all of them, and access-layer saves either every grant or none. Use the single request for `constraints`.
+
+```json
+{
+  "capabilities": ["tools.github.issue_read", "tools.github.issue_write"],
+  "approval": "auto",
+  "expiresInMinutes": 60
+}
+```
+
 ## Argument operators
 
 | Rule                        | Allows                                |

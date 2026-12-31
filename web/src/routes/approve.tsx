@@ -38,7 +38,11 @@ const Approve = () => {
         title={`${claim.name} is connected`}
         description="Go back to where you started. The agent has no access until somebody grants it."
       >
-        <Button size="lg" render={<Link to="/agents/$id" params={{ id: agentId }} />}>
+        <Button
+          size="lg"
+          nativeButton={false}
+          render={<Link to="/agents/$id" params={{ id: agentId }} />}
+        >
           Open the agent
         </Button>
       </Centered>

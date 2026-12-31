@@ -1,12 +1,13 @@
 import type { Project, Secret } from "@server/api/schema.ts";
 import { useSuspenseQueries } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Schema } from "effect";
 import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { Code, Copy, Status, Time } from "@/components/bits.tsx";
+import { Choice, Code, Copy, Filter, Status, Time } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
-import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
+import { Empty, ItemRow, Page, Rows, Section } from "@/components/page.tsx";
 import { SecretDialog } from "@/components/secret-dialog.tsx";
 import {
   AlertDialog,
@@ -27,13 +28,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import { callApi } from "@/lib/api.ts";
-import { EXPIRING_SOON_MS, toSlug } from "@/lib/format.ts";
+import { EXPIRING_SOON_MS, includes, pageTitle, toSlug } from "@/lib/format.ts";
 import { meQuery, projectsQuery, secretsQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const REVEAL_MS = 30_000;
+/** Not a possible name of a project. */
+const EXPIRING = "?expiring";
 
 type Open =
   | { readonly type: "secret"; readonly secret?: Secret; readonly project?: string }
@@ -172,32 +174,18 @@ const SecretRow = ({
   readonly onReveal: () => void;
   readonly onOpen: (open: Open) => void;
 }) => (
-  <Row className="items-start">
-    <div className="min-w-0 flex-1 basis-64 space-y-0.5">
-      <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="font-mono text-[0.8rem] font-medium break-all">{secret.name}</span>
-        {secret.tags.map((tag) => (
-          <Badge key={tag} variant="secondary">
-            {tag}
-          </Badge>
-        ))}
-      </div>
-      {secret.note ? (
-        <p className="line-clamp-2 max-w-prose text-muted-foreground">{secret.note}</p>
-      ) : null}
-      {secret.usedBy.length > 0 ? (
-        <p className="text-muted-foreground">Used by {secret.usedBy.join(", ")}</p>
-      ) : null}
-    </div>
-    <div className="flex min-h-7 items-center gap-3 text-muted-foreground">
-      {secret.expiresAt ? (
+  <ItemRow
+    meta={
+      secret.expiresAt ? (
         <Expiry value={secret.expiresAt} />
       ) : (
         <span>
           Changed <Time value={secret.updatedAt} />
         </span>
-      )}
-      {isAdmin ? (
+      )
+    }
+    action={
+      isAdmin ? (
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -219,16 +207,31 @@ const SecretRow = ({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : null}
+      ) : null
+    }
+  >
+    <div className="flex min-h-7 flex-wrap items-center gap-2">
+      <span className="font-mono text-[0.8rem] font-medium break-all">{secret.name}</span>
+      {secret.tags.map((tag) => (
+        <Badge key={tag} variant="secondary">
+          {tag}
+        </Badge>
+      ))}
     </div>
-  </Row>
+    {secret.note ? (
+      <p className="line-clamp-2 max-w-prose wrap-anywhere text-muted-foreground">{secret.note}</p>
+    ) : null}
+    {secret.usedBy.length > 0 ? (
+      <p className="text-muted-foreground">Used by {secret.usedBy.join(", ")}</p>
+    ) : null}
+  </ItemRow>
 );
 
-const matches = (secret: Secret, query: string) =>
-  [secret.project, secret.name, secret.note, ...secret.tags]
-    .join(" ")
-    .toLowerCase()
-    .includes(query.toLowerCase());
+/** `LOG_2` before `LOG_10`. */
+const byName = new Intl.Collator("en", { numeric: true });
+
+const expiresSoon = ({ expiresAt }: Secret) =>
+  expiresAt !== null && Date.parse(expiresAt) - Date.now() < EXPIRING_SOON_MS;
 
 const Secrets = () => {
   const [{ data: me }, { data: projects }, { data: secrets }] = useSuspenseQueries({
@@ -249,9 +252,22 @@ const Secrets = () => {
   });
   const close = () => setOpen(undefined);
   const isAdmin = me.organization?.role !== "member";
-  const found = secrets.filter((secret) => matches(secret, query));
+  const { project: only = "", expiring = false } = Route.useSearch();
+  const navigate = useNavigate({ from: Route.fullPath });
+  const narrow = (search: { readonly project?: string; readonly expiring?: true }) =>
+    navigate({ search, replace: true });
+  const found = secrets
+    .filter(
+      (secret) =>
+        includes(query, secret.project, secret.name, secret.note, ...secret.tags) &&
+        (!expiring || expiresSoon(secret)),
+    )
+    .toSorted((left, right) => byName.compare(left.name, right.name));
+  const isNarrowed = query !== "" || expiring;
   const shown = projects.filter(
-    ({ slug }) => query === "" || found.some((secret) => secret.project === slug),
+    ({ slug }) =>
+      (only === "" || slug === only) &&
+      (!isNarrowed || found.some((secret) => secret.project === slug)),
   );
   return (
     <Page
@@ -263,7 +279,14 @@ const Secrets = () => {
             <Button variant="outline" onClick={() => setOpen({ type: "project" })}>
               Add project
             </Button>
-            <Button onClick={() => setOpen({ type: "secret" })}>
+            <Button
+              onClick={() =>
+                setOpen({
+                  type: "secret",
+                  ...(projects.some(({ slug }) => slug === only) ? { project: only } : {}),
+                })
+              }
+            >
               <PlusIcon /> Add secret
             </Button>
           </>
@@ -271,14 +294,24 @@ const Secrets = () => {
       }
     >
       {secrets.length > 5 ? (
-        <Input
-          type="search"
-          aria-label="Search secrets"
-          placeholder="Search by name, project, tag or note"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          className="max-w-sm"
-        />
+        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]">
+          <Filter label="Search by name, project, tag or note" value={query} onChange={setQuery} />
+          <Choice
+            label="Which secrets"
+            className="w-full"
+            value={expiring ? EXPIRING : only}
+            onChange={(value) =>
+              narrow(
+                value === EXPIRING ? { expiring: true } : value === "" ? {} : { project: value },
+              )
+            }
+            options={[
+              { value: "", label: "All projects" },
+              { value: EXPIRING, label: "Expired or expiring soon" },
+              ...projects.map(({ slug, name }) => ({ value: slug, label: name })),
+            ]}
+          />
+        </div>
       ) : null}
       {shown.map((project) => {
         const mine = found.filter((secret) => secret.project === project.slug);
@@ -346,7 +379,15 @@ const Secrets = () => {
         );
       })}
       {shown.length === 0 ? (
-        <Empty>{query === "" ? "There are no secrets yet." : `Nothing matches "${query}".`}</Empty>
+        <Empty>
+          {query !== ""
+            ? `Nothing matches "${query}".`
+            : expiring
+              ? "No secret expires within 14 days."
+              : only === ""
+                ? "There are no secrets yet."
+                : "There is no such project."}
+        </Empty>
       ) : null}
 
       {revealed ? <Revealed secret={revealed} onClose={closeReveal} /> : null}
@@ -388,6 +429,13 @@ const Secrets = () => {
 };
 
 export const Route = createFileRoute("/_app/secrets")({
+  validateSearch: Schema.toStandardSchemaV1(
+    Schema.Struct({
+      project: Schema.optionalKey(Schema.String),
+      expiring: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  head: () => pageTitle("Secrets"),
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(projectsQuery),

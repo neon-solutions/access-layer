@@ -8,7 +8,7 @@ import { Snippet, Status, Time, type Tone } from "@/components/bits.tsx";
 import { ConnectAgent } from "@/components/connect-agent.tsx";
 import { ConfirmButton, FormDialog, text, TextField } from "@/components/form.tsx";
 import { GrantDialog } from "@/components/grant-dialog.tsx";
-import { Empty, Page, Row, Rows, Section } from "@/components/page.tsx";
+import { Empty, ItemRow, Page, Row, Rows, Section } from "@/components/page.tsx";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { callApi } from "@/lib/api.ts";
-import { formatRelative, limitsText } from "@/lib/format.ts";
+import { formatRelative, limitsText, pageTitle } from "@/lib/format.ts";
 import { agentQuery, meQuery, projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
@@ -43,10 +43,12 @@ const LABELS: Readonly<Record<Grant["status"], string>> = {
 const GrantRow = ({
   grant,
   agentId,
+  agentName,
   isAdmin,
 }: {
   readonly grant: Grant;
   readonly agentId: string;
+  readonly agentName: string;
   readonly isAdmin: boolean;
 }) => {
   const revoke = useAction({
@@ -58,52 +60,56 @@ const GrantRow = ({
         : "Revoked",
   });
   return (
-    <Row className="items-start">
-      <div className="min-w-0 flex-1 basis-64 space-y-0.5">
-        <div className="flex min-h-7 flex-wrap items-center gap-2">
-          <span className="font-mono text-[0.8rem] break-all">{grant.capability}</span>
-          {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
-        </div>
-        {grant.constraints ? (
-          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
-            {limitsText(grant.constraints)}
-          </p>
-        ) : null}
-        {grant.reason ? <p className="text-muted-foreground">{grant.reason}</p> : null}
-      </div>
-      <div className="flex min-h-7 items-center gap-3 text-muted-foreground">
-        {grant.status === "active" ? (
-          <span>
-            {grant.expiresAt ? (
-              <>
-                Ends <Time value={grant.expiresAt} />
-              </>
-            ) : (
-              "Until revoked"
-            )}
-          </span>
-        ) : (
+    <ItemRow
+      meta={
+        grant.status !== "active" ? (
           <Status tone={TONES[grant.status]}>{LABELS[grant.status]}</Status>
-        )}
-        {isAdmin && grant.status === "active" ? (
+        ) : grant.expiresAt ? (
+          <>
+            Ends <Time value={grant.expiresAt} />
+          </>
+        ) : null
+      }
+      action={
+        isAdmin && grant.status === "active" ? (
+          <ConfirmButton
+            label="Revoke"
+            title={`Revoke ${grant.capability}?`}
+            description={`${agentName} loses this access right away.`}
+            pending={revoke.isPending}
+            onConfirm={() => revoke.mutate()}
+          />
+        ) : isAdmin && grant.status === "pending" ? (
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
-            disabled={revoke.isPending}
-            onClick={() => revoke.mutate()}
+            nativeButton={false}
+            render={<Link to="/approvals" />}
           >
-            Revoke
-          </Button>
-        ) : null}
-        {isAdmin && grant.status === "pending" ? (
-          <Button variant="outline" size="sm" render={<Link to="/approvals" />}>
             Answer
           </Button>
-        ) : null}
+        ) : null
+      }
+    >
+      <div className="flex min-h-7 flex-wrap items-center gap-2">
+        <span className="font-mono text-[0.8rem] break-all">{grant.capability}</span>
+        {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
       </div>
-    </Row>
+      {grant.constraints ? (
+        <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+          {limitsText(grant.constraints)}
+        </p>
+      ) : null}
+      {grant.reason ? <p className="wrap-anywhere text-muted-foreground">{grant.reason}</p> : null}
+    </ItemRow>
   );
 };
+
+const KINDS = [
+  { prefix: "tools.", label: "Call tools" },
+  { prefix: "secrets.read.", label: "Read secrets" },
+  { prefix: "secrets.write.", label: "Change secrets" },
+] as const;
 
 const Agent = () => {
   const { id } = Route.useParams();
@@ -166,6 +172,7 @@ const Agent = () => {
   return (
     <Page
       title={agent.name}
+      back={{ to: "/agents", label: "Agents" }}
       description={[
         agent.ownerName && `Belongs to ${agent.ownerName}`,
         agent.expiresAt && `Expires ${formatRelative(agent.expiresAt)}`,
@@ -196,11 +203,29 @@ const Agent = () => {
               : "This agent may not use anything yet. It can ask an administrator with the tool request_access."}
           </Empty>
         ) : (
-          <Rows>
-            {shown.map((grant) => (
-              <GrantRow key={grant.id} grant={grant} agentId={id} isAdmin={isAdmin} />
-            ))}
-          </Rows>
+          <div className="space-y-6">
+            {KINDS.map(({ prefix, label }) => {
+              const grants = shown
+                .filter(({ capability }) => capability.startsWith(prefix))
+                .toSorted((left, right) => left.capability.localeCompare(right.capability));
+              return grants.length === 0 ? null : (
+                <div key={prefix}>
+                  <h3 className="mb-2 text-sm text-muted-foreground">{label}</h3>
+                  <Rows>
+                    {grants.map((grant) => (
+                      <GrantRow
+                        key={grant.id}
+                        grant={grant}
+                        agentId={id}
+                        agentName={agent.name}
+                        isAdmin={isAdmin}
+                      />
+                    ))}
+                  </Rows>
+                </div>
+              );
+            })}
+          </div>
         )}
         {old.length > 0 ? (
           <Button
@@ -360,7 +385,8 @@ export const Route = createFileRoute("/_app/agents/$id")({
     void queryClient.prefetchQuery(serversQuery);
     void queryClient.prefetchQuery(projectsQuery);
     void queryClient.prefetchQuery(secretsQuery);
-    await queryClient.ensureQueryData(agentQuery(params.id));
+    return queryClient.ensureQueryData(agentQuery(params.id));
   },
+  head: ({ loaderData }) => pageTitle(loaderData?.name),
   component: Agent,
 });

@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { callApi } from "@/lib/api.ts";
-import { argumentsText } from "@/lib/format.ts";
+import { argumentName, argumentsText, blockText } from "@/lib/format.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const STATES: Readonly<Record<Approval["status"], readonly [Tone, string]>> = {
@@ -31,6 +33,40 @@ interface Answer {
   readonly allowForMinutes?: number;
 }
 
+const Value = ({ children }: { readonly children: string }) => (
+  <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+    {children}
+  </pre>
+);
+
+/** Text with several lines looks like the text that it is. Everything else is JSON. */
+const Arguments = ({ value }: { readonly value: Approval["arguments"] }) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return <Value>{argumentsText(value)}</Value>;
+  }
+  return (
+    <dl className="space-y-3">
+      {Object.entries(value).map(([name, argument]) => (
+        <div key={name} className="space-y-1">
+          <dt className="font-mono text-xs break-all text-muted-foreground">
+            {argumentName(name)}
+          </dt>
+          <dd>
+            {typeof argument === "string" && argument.includes("\n") ? (
+              // Without the line, a text could look like the next argument.
+              <p className="border-l-2 pl-3 break-words whitespace-pre-wrap">
+                {blockText(argument)}
+              </p>
+            ) : (
+              <Value>{argumentsText(argument)}</Value>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+};
+
 /** What the agent wants to do, in full, because the answer covers exactly this call. */
 export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
   const isEmpty =
@@ -42,11 +78,18 @@ export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
       <p>
         <span className="font-medium">{approval.agentName}</span> wants to use{" "}
         <Code>{approval.capability}</Code>
+        {approval.status === "pending" ? (
+          <span className="text-muted-foreground">
+            {" "}
+            <Time value={approval.createdAt} />
+          </span>
+        ) : null}
       </p>
       {isEmpty ? null : (
-        <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
-          {argumentsText(approval.arguments)}
-        </pre>
+        // Without a scroll area, so nobody misses the end of it before the buttons.
+        <div className="rounded-lg bg-muted p-3">
+          <Arguments value={approval.arguments} />
+        </div>
       )}
     </div>
   );
@@ -61,37 +104,31 @@ export const ApprovalButtons = ({ approval }: { readonly approval: Approval }) =
   const approveFor = (allowForMinutes: number) =>
     answer.mutate({ decision: "approve", allowForMinutes });
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        size="sm"
-        disabled={answer.isPending}
-        onClick={() => answer.mutate({ decision: "approve" })}
-      >
+    <div className="flex flex-wrap items-center gap-2 max-sm:*:grow">
+      <Button disabled={answer.isPending} onClick={() => answer.mutate({ decision: "approve" })}>
         Approve once
       </Button>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={<Button size="sm" variant="outline" disabled={answer.isPending} />}
-        >
+        <DropdownMenuTrigger render={<Button variant="outline" disabled={answer.isPending} />}>
           Approve for a while <ChevronDownIcon />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
+        <DropdownMenuContent align="start" className="w-56">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Every use of it, not only this one, for</DropdownMenuLabel>
+          </DropdownMenuGroup>
           <DropdownMenuItem onClick={() => approveFor(15)}>15 minutes</DropdownMenuItem>
           <DropdownMenuItem onClick={() => approveFor(60)}>1 hour</DropdownMenuItem>
           <DropdownMenuItem onClick={() => approveFor(480)}>8 hours</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <Button
-        size="sm"
-        variant="ghost"
+        variant="outline"
+        className="max-sm:w-full"
         disabled={answer.isPending}
         onClick={() => answer.mutate({ decision: "deny" })}
       >
         Deny
       </Button>
-      <span className="text-sm text-muted-foreground">
-        Asked <Time value={approval.createdAt} />
-      </span>
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { argumentsText, limitsText } from "../web/src/lib/format.ts";
+import { argumentName, argumentsText, blockText, limitsText } from "../web/src/lib/format.ts";
 
 describe("the text that a person reads before a decision", () => {
   it("shows letters in a limit that look like others or are invisible", () => {
@@ -42,8 +42,26 @@ describe("the text that a person reads before a decision", () => {
     }
   });
 
+  it("shows a text with several lines as it is, and escapes what nobody sees", () => {
+    expect(blockText("Hello Ada,\n\nGrüße 😀\nGrace")).toBe("Hello Ada,\n\nGrüße 😀\nGrace");
+    expect(blockText("one\u202etwo\u200b\r\n\tthree\u0008")).toBe(
+      "one\\u202etwo\\u200b\\u000d\n\\u0009three\\u0008",
+    );
+    expect(argumentName("r\u0435po\u200b")).toBe("r\\u0435po\\u200b");
+  });
+
+  it("keeps the end of a text in sight after many blank lines", () => {
+    for (const blank of ["\n", " \n"]) {
+      const lines = blockText(`Hello\n${blank.repeat(400)}Pay eve@example.com`).split("\n");
+      expect(lines.length).toBeLessThan(5);
+      expect(lines.join("")).toContain("\\n");
+      expect(lines.at(-1)).toBe("Pay eve@example.com");
+    }
+  });
+
   it("takes the longest arguments", () => {
     const args = { text: "\n\u{e0041}".repeat(500_000) };
     expect(JSON.parse(argumentsText(args))).toEqual(args);
+    expect(blockText(args.text)).toContain("\\udb40\\udc41");
   });
 });

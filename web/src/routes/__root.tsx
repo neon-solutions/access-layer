@@ -35,7 +35,10 @@ export const Route = createRootRouteWithContext<{ readonly queryClient: QueryCli
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      {
+        name: "viewport",
+        content: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
+      },
       { name: "robots", content: "noindex" },
       { title: "access-layer" },
     ],
