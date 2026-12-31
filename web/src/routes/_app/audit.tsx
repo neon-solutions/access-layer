@@ -162,6 +162,10 @@ const Audit = () => {
             options={[
               { value: "", label: "Everybody" },
               ...agents.map(({ id, name }) => ({ value: id, label: name })),
+              // The address can have somebody who is not in the list.
+              ...(agent === "" || agents.some(({ id }) => id === agent)
+                ? []
+                : [{ value: agent, label: agent }]),
             ]}
           />
           <Choice

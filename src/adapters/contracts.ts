@@ -111,7 +111,11 @@ export interface DecisionToConfirm {
   readonly user: { readonly id: string; readonly name: string; readonly email: string };
   /** Such as `approval.approve`, `grant.create` or `secret.reveal`. */
   readonly action: string;
-  /** What it is about: a capability, an agent, a secret, a server or an email address. */
+  /**
+   * What it is about: a capability, an agent, a secret, a server or an email address. For
+   * `grant.create` it can be up to 100 capabilities, separated by commas. A display that shows
+   * only the start of it hides the others.
+   */
   readonly target: string;
   readonly detail: Readonly<Record<string, unknown>>;
 }

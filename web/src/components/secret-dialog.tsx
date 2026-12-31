@@ -125,6 +125,7 @@ export const SecretDialog = ({
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="none"
+          autoCorrect="off"
           className={cn("max-h-40 font-mono", !isVisible && "masked")}
           placeholder={secret ? "Leave empty to keep the current value" : ""}
           onChange={({ target: { value } }) => setHasBlankEnd(value !== value.trim())}
