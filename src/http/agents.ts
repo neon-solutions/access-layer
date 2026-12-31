@@ -154,6 +154,7 @@ export const agentsHandlers = HttpApiBuilder.group(
           request: { ...params, ...payload, capabilities: EVERYTHING },
         });
         return yield* Effect.gen(function* () {
+          yield* grants.lock([agent.id]);
           const current = (yield* grants.list(target)).filter(
             ({ status, capability }) =>
               (status === "active" || status === "pending") &&

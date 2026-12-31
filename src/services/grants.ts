@@ -89,6 +89,10 @@ export interface RequestDecision {
 export class Grants extends Context.Service<
   Grants,
   {
+    /** Nobody else changes the access of these agents until the open transaction ends. */
+    readonly lock: (
+      agentIds: readonly [string, ...Array<string>],
+    ) => Effect.Effect<void, Unavailable>;
     /** Grants that count right now. */
     readonly active: (input: {
       readonly agentId: string;
@@ -224,6 +228,11 @@ export class Grants extends Context.Service<
     });
 
     return Grants.of({
+      lock: Effect.fn("grants.lock")(function* (agentIds) {
+        // The order keeps two agents that give each other access from waiting for each other.
+        yield* sql`select id from agent where id in ${sql.in(agentIds)}
+          order by id for no key update`;
+      }, orUnavailable("Locking the agents")),
       active,
       list: Effect.fn("grants.list")(function* ({ agentId }) {
         const now = yield* Clock.currentTimeMillis;
@@ -279,6 +288,11 @@ export class Grants extends Context.Service<
         return toGrant(row, now);
       }, audit.together),
       revoke: Effect.fn("grants.revoke")(function* (input) {
+        yield* lockAgent(
+          sql,
+          sql`(select id from agent where id = ${input.agentId}
+            and "organizationId" = ${input.organizationId})`,
+        ).pipe(orUnavailable("Revoking the grant"));
         const now = new Date(yield* Clock.currentTimeMillis);
         const revoked = yield* sql<{ capability: string }>`update "agentCapabilityGrant"
           set status = 'revoked', "updatedAt" = ${now}

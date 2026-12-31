@@ -2,19 +2,22 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createAgentClient } from "../src/api/client.ts";
 import { startApp, type TestApp } from "./support/app.ts";
+import { emptyDatabase, type TestDatabase } from "./support/database.ts";
 import { listen, startTracker } from "./support/downstream.ts";
 
 const RIGHT = { capability: "agents.grant" };
 const KEY = "secrets.read.default.KEY";
 
 let app: TestApp;
+let database: TestDatabase;
 let server: Awaited<ReturnType<typeof listen>>;
 let tracker: Awaited<ReturnType<typeof startTracker>>;
 
 beforeAll(async () => {
   let handle: (request: Request) => Promise<Response> = async () => new Response(null);
   server = await listen((request) => handle(request));
-  app = await startApp({ baseUrl: server.url });
+  database = await emptyDatabase();
+  app = await startApp({ baseUrl: server.url, storage: database.storage });
   handle = app.fetch;
   tracker = await startTracker();
   tracker.state.apiKey = "";
@@ -205,5 +208,62 @@ describe("an agent that gives access to other agents", () => {
     await app.owner("POST", approval, { decision: "approve" });
     expect((await lead.call("POST", "/grants", body)).status).toBe(200);
     expect(await activeGrants(target.id)).toMatchObject([{ capability: KEY }]);
+  });
+
+  it.each([KEY, RIGHT.capability])("waits for an open change that ends its %s", async (lost) => {
+    const target = await app.createAgent([], `Without ${lost}`);
+    const lead = await giver([{ capability: KEY }], `Losing ${lost}`);
+    const own = (await activeGrants(lead.id)).find(
+      ({ capability }: { capability: string }) => capability === lost,
+    );
+    const [{ org_id }] = await database.query("select org_id from al_audit_head");
+    // The first call of an agent writes when it was last used, which would already wait.
+    await lead.call("GET", "/access");
+    const answers = await database.overlap(org_id, [
+      () => app.owner("DELETE", `/api/v1/agents/${lead.id}/grants/${own.id}`),
+      () =>
+        lead.call("POST", "/grants", {
+          agent: `Without ${lost}`,
+          capabilities: [KEY],
+          reason: "Why",
+        }),
+    ]);
+    const { body: entries } = await app.owner("GET", "/api/v1/audit?limit=2");
+    const log = entries.map(({ action }: { action: string }) => action).toReversed();
+    // PGlite can finish the second change first. Then the agent still had its access.
+    expect([
+      [200, 403, "grant.revoke", "agent.grant", 0],
+      [200, 200, "grant.create", "grant.revoke", 1],
+    ]).toContainEqual([
+      ...answers.map(({ status }) => status),
+      ...log,
+      (await activeGrants(target.id)).length,
+    ]);
+  });
+
+  it("logs a refusal after the answer of a person", async () => {
+    const lead = await app.createAgent(
+      [{ ...RIGHT, approval: "required" }, { capability: KEY }],
+      "Changed",
+    );
+    await app.createAgent([], "Unlucky");
+    const body = { agent: "Unlucky", capabilities: [KEY], reason: "Why" };
+    const pending = await lead.call("POST", "/grants", body);
+    await app.owner("POST", `/api/v1/approvals/${pending.body.approvalId}`, {
+      decision: "approve",
+    });
+    await app.owner("POST", `/api/v1/agents/${lead.id}/grants`, {
+      capability: KEY,
+      approval: "required",
+    });
+    expect((await lead.call("POST", "/grants", body)).status).toBe(403);
+    const { body: entries } = await app.owner("GET", "/api/v1/audit?action=agent.grant&limit=1");
+    expect(entries).toMatchObject([
+      {
+        outcome: "denied",
+        actorName: "Changed",
+        detail: { agent: "Unlucky", capabilities: [KEY] },
+      },
+    ]);
   });
 });
