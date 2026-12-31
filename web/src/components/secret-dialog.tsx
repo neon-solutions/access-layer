@@ -38,8 +38,6 @@ export const SecretDialog = ({
       name,
     ]),
   );
-  const isShared = (label: string) =>
-    [...names.values()].filter((name) => name === label).length > 1;
   const [isAddingProject, setIsAddingProject] = useState(false);
   const valueId = useId();
   const [isVisible, setIsVisible] = useState(false);
@@ -112,9 +110,9 @@ export const SecretDialog = ({
               id="project"
               value={project}
               onChange={setProject}
-              options={[...names].map(([value, label]) => ({
-                value,
-                label: isShared(label) ? `${label} (${value})` : label,
+              options={[...names].map(([slug, name]) => ({
+                value: slug,
+                label: slug === name ? name : `${name} (${slug})`,
               }))}
             />
           </Field>
