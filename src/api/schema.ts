@@ -379,7 +379,7 @@ export type NewGrant = typeof NewGrant.Type;
 
 /** The same access to several things. A person confirms it once. */
 export const NewGrants = Schema.Struct({
-  capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(500)),
+  capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(100)),
   approval: Schema.optionalKey(ApprovalMode),
   expiresInMinutes: Schema.optionalKey(Minutes),
   reason: Schema.optionalKey(Reason),

@@ -28,7 +28,7 @@ To apply the example in the web app, open **Agents**, select your agent and clic
 
 ## Grant several capabilities
 
-Send `POST /api/v1/agents/{id}/grants/batch` to give an agent the same access to up to 500 capabilities. It takes `capabilities`, a list, with `approval`, `expiresInMinutes` and `reason`. One passkey confirmation covers all of them, and access-layer saves either every grant or none. Use the single request for `constraints`.
+Send `POST /api/v1/agents/{id}/grants/batch` to give an agent the same access to up to 100 capabilities. It takes `capabilities`, a list, with `approval`, `expiresInMinutes` and `reason`. One passkey confirmation covers all of them, and access-layer saves either every grant or none. Use the single request for `constraints`.
 
 ```json
 {
