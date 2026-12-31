@@ -25,7 +25,7 @@ export const checkCapabilities = (capabilities: ReadonlyArray<string>) => {
     ? Effect.void
     : Effect.fail(
         new CliFailure({
-          message: `Not a capability: ${wrong}. Use secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>. The last part can be *, such as secrets.read.billing.*`,
+          message: `Not a capability: ${wrong}. Use secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>. The end can be *, such as secrets.read.billing.* or tools.*`,
         }),
       );
 };

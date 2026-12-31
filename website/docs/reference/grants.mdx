@@ -55,7 +55,7 @@ An agent with the capability `agents.grant` sends `POST /api/v1/agent/grants` wi
 }
 ```
 
-The answer is the list of grants. When the agent has no `agents.grant`, or cannot [pass on](/grants#let-an-agent-give-access-to-others) a capability, the status is 403 and the message says which. When its `agents.grant` asks for approval, the status is 409 with an `approvalUrl`. Send the same request again after the approval.
+The answer is the list of grants. When the agent has no `agents.grant`, or cannot [pass on](/grants#let-an-agent-give-access-to-others) a capability, the status is 403 and the message says which. When its `agents.grant` asks for approval, the status is 409 with an `approvalUrl`. Send the same request again after the approval. When no other agent has the name, or several have it, the status is 404.
 
 ## Argument operators
 

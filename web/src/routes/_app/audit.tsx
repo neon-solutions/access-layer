@@ -45,6 +45,7 @@ const ACTIONS = [
   "approval.deny",
   "grant.create",
   "grant.revoke",
+  "agent.grant",
   "agent.create",
   "agent.revoke",
   "token.create",

@@ -7,7 +7,7 @@ import { formatMinutes } from "@/lib/format.ts";
 
 const APPROVAL: ReadonlyArray<Option<ApprovalMode>> = [
   { value: "auto", label: "Not needed" },
-  { value: "required", label: "For each call" },
+  { value: "required", label: "Each time" },
 ];
 
 const HOUR = 60;

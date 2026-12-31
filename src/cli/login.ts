@@ -102,7 +102,7 @@ export const whoami = Command.make(
 
 const capabilities = Argument.String("capability").pipe(
   Argument.withDescription(
-    "secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
+    "secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>. The end can be *, in quotes.",
   ),
   Argument.atLeast(1),
 );
