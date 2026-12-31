@@ -61,7 +61,7 @@ describe("the text that a person reads before a decision", () => {
   });
 
   it("keeps the end of a text in sight after many blank lines", () => {
-    for (const blank of ["\n", " \n"]) {
+    for (const blank of ["\n", " \n", "\r\n", "\t\n", "\u200b\n"]) {
       const lines = blockText(`Hello\n${blank.repeat(400)}Pay eve@example.com`).split("\n");
       expect(lines.length).toBeLessThan(5);
       expect(lines.join("")).toContain("\\n");

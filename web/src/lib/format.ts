@@ -106,7 +106,8 @@ export const blockText = (value: string) => {
     INVISIBLE_IN_BLOCK,
   );
   for (const line of text.split("\n")) {
-    blank = line.trim() === "" ? blank + 1 : 0;
+    // A line of invisible characters is blank too.
+    blank = line.replaceAll(/\\u[\da-f]{4}/gu, "").trim() === "" ? blank + 1 : 0;
     if (blank > 1) lines.push(`${lines.pop() ?? ""}\\n${line}`);
     else lines.push(line);
   }

@@ -155,7 +155,7 @@ const Server = () => {
           <Empty>The tools appear here once the connection works.</Empty>
         ) : (
           <>
-            {server.tools.length > 10 ? (
+            {server.tools.length > 10 || query !== "" ? (
               <Filter
                 label="Search tools"
                 value={query}
