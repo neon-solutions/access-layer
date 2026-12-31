@@ -456,6 +456,18 @@ describe("otlp()", () => {
     }
   });
 
+  it("removes its credentials from JSON inside of JSON", async () => {
+    const { url } = await startCollector((_, request) => {
+      const message = `Invalid: ${request.headers.get("authorization")}`;
+      const json = JSON.stringify({ message }).replaceAll("/", "\\/").replaceAll("+", "\\u002B");
+      return Response.json({ upstream: json }, { status: 502 });
+    });
+    const headers = { authorization: String.raw`Basic a/b+c"d\e==` };
+    await expect(otlp({ url, headers }).write([event(1)], { signal })).rejects.toThrow(
+      'answered 502: {"upstream":"{"message":"Invalid: *** ***"}"}',
+    );
+  });
+
   it("refuses options that cannot work, without repeating a credential", () => {
     expect(() => otlp({ url: "collector:4318" })).toThrow("http(s) address");
     expect(() => otlp({ url: "https://me:s3cret@example.com/v1/logs" })).toThrow(/^(?!.*s3cret)/u);
