@@ -288,6 +288,16 @@ describe("otlp()", () => {
     }
   });
 
+  it("asks for fewer entries when a rate limit refuses several of them", async () => {
+    const { url } = await startCollector(() => new Response("Slow down", { status: 429 }));
+    const sink = otlp({ url });
+    const message = "The OTLP endpoint answered 429: Slow down";
+    const several = sink.write([event(1), event(2)], { signal });
+    await expect(several).rejects.toMatchObject({ name: "TimeoutError", message });
+    const one = sink.write([event(1)], { signal });
+    await expect(one).rejects.toMatchObject({ name: "Error", message });
+  });
+
   it("asks for fewer entries when the endpoint took only the first of them", async () => {
     const { url, taken } = await startCollector((records) => {
       if (records.length > 1) return new Response("Too large", { status: 413 });
@@ -338,6 +348,7 @@ describe("otlp()", () => {
     const failures = [
       [() => new Response("Who are you?", { status: 401 }), "answered 401: Who are you?"],
       [() => new Response("Slow down", { status: 429 }), "answered 429"],
+      [() => new Response("Ingestion blocked", { status: 260 }), "answered 260: Ingestion blocked"],
       [
         () => new Response("<h1>Sign in</h1>", { headers: { "content-type": "Text/HTML" } }),
         "answered 200: <h1>Sign in",
@@ -377,6 +388,18 @@ describe("otlp()", () => {
       expect(failure).toContain("Invalid: *** ***, ***");
       expect(failure).not.toContain(token);
     }
+  });
+
+  it("removes its credentials from an answer that escapes them as JSON", async () => {
+    const { url } = await startCollector((_, request) => {
+      const message = `Invalid: ${request.headers.get("authorization")}`;
+      const body = JSON.stringify({ message }).replaceAll("/", "\\/").replaceAll("+", "\\u002B");
+      return new Response(body, { status: 401 });
+    });
+    const sink = otlp({ url, headers: { authorization: String.raw`Basic a/b+c"d\e==` } });
+    await expect(sink.write([event(1)], { signal })).rejects.toThrow(
+      'answered 401: {"message":"Invalid: *** ***"}',
+    );
   });
 
   it("refuses options that cannot work, without repeating a credential", () => {

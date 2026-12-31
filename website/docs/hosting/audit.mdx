@@ -36,7 +36,7 @@ const audit = {
 
 Each entry is one log record. `audit.organization.id` and `audit.seq` identify it, and the record also has `audit.action`, `audit.target`, `audit.outcome`, `audit.actor.type`, `audit.actor.id`, `audit.actor.name`, `audit.detail` and `audit.hash`.
 
-Entries arrive at least once and in order, after the commit. A failing endpoint never blocks a change. The server remembers how far each sink is and sends the entries again, also after a restart. A new sink first gets the whole log. An entry that the endpoint refuses for its content goes to the server log as an error, and delivery continues with the next one.
+Entries arrive at least once and in order, after the commit. A failing endpoint never blocks a change. The server remembers how far each sink is and sends the entries again, also after a restart. A sink with a new name first gets the whole log. `ACCESS_LAYER_AUDIT_OTLP_URL` always has the name `otlp`, so a new URL gets only the entries that the old one didn't have yet. When the endpoint answers `400` or `413` for a single entry, the server logs an error and never sends that entry again. A proxy with a low size limit can also answer `413`.
 
 ## Write your own sink
 

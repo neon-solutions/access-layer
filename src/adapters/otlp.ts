@@ -65,15 +65,26 @@ const parse = (json: string): unknown => {
   }
 };
 
+/** JSON can write a character of a credential as `\/` or `\u002B`. */
+const withoutJsonEscapes = (json: string) =>
+  json.replaceAll(/\\(?:u[\da-f]{4}|["\\/])/giu, (escape) =>
+    escape.length > 2
+      ? String.fromCodePoint(Number.parseInt(escape.slice(2), 16))
+      : escape.slice(1),
+  );
+
 /** Removes the credentials from an answer that repeats them. */
-const withoutCredentials = (answer: string, headers: Readonly<Record<string, string>>) =>
-  Object.values(headers)
+const withoutCredentials = (answer: string, headers: Readonly<Record<string, string>>) => {
+  const secrets = Object.values(headers)
     // The endpoint can repeat the token without the word `Bearer`.
     .flatMap((value) => value.split(/\s+/u))
     .filter((part) => part !== "")
     // One can be a part of another.
-    .toSorted((a, b) => b.length - a.length)
-    .reduce((shown, part) => shown.replaceAll(part, "***"), answer);
+    .toSorted((a, b) => b.length - a.length);
+  const mask = (content: string) =>
+    secrets.reduce((shown, secret) => shown.replaceAll(secret, "***"), content);
+  return mask(withoutJsonEscapes(mask(answer)));
+};
 
 /** An endpoint can take a request and still refuse some of its entries. */
 const partialRejection = (
@@ -138,10 +149,15 @@ export const otlp = (options: OtlpOptions): AuditSink => {
     const answer = await response.text();
     // A page for people means that the address is wrong, whatever its status says.
     const isPage = /text\/html/iu.test(response.headers.get("content-type") ?? "");
-    if (response.ok && !isPage) return partialRejection(answer, credentials);
+    // Loki answers 260 when it takes no entries at all.
+    const isTaken = response.ok && response.status !== 260 && !isPage;
+    if (isTaken) return partialRejection(answer, credentials);
     const reason = `The OTLP endpoint answered ${response.status}: ${withoutCredentials(answer, credentials).slice(0, 500)}`;
     // Another attempt with the same content gets the same answer. Proxies send a 413 as a page.
     const isRefused = response.status === 413 || (response.status === 400 && !isPage);
+    // A rate limit can be lower than the size of the batch.
+    if (response.status === 429 && events.length > 1)
+      throw new DOMException(reason, "TimeoutError");
     if (!isRefused) throw new Error(reason);
     return events.length === 1 ? { rejected: 1, reason } : sendHalves(events, signal);
   };
