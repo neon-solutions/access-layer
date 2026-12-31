@@ -69,7 +69,7 @@ const newQuickJs = async (memoryBytes: number) => {
   const quickjs = await newQuickJSWASMModuleFromVariant(
     newVariant(checkedVariant, { wasmMemory: memory }),
   );
-  return { quickjs, memory, isFull: () => refused };
+  return { quickjs, memory, wasRefused: () => refused };
 };
 
 export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
@@ -114,8 +114,9 @@ const prelude = (run: Program) => `
     if (typeof value === "string") return value;
     if (value instanceof Error) return value.stack ? value.name + ": " + value.message : String(value);
     try { return JSON.stringify(value) ?? String(value); } catch (error) {
-      if (error === null || error?.message === "out of memory") throw error;
-      return String(value);
+      if (error?.message === "out of memory") throw error;
+      // Without memory for the error, QuickJS throws one that has no message, or \`null\`.
+      return error?.message ? String(value) : "(a value that could not be logged)";
     }
   };
   const write = (...values) => log(values.map(show).join(" "));
@@ -155,6 +156,16 @@ const describeError = (value: unknown): string => {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "The program failed");
 };
 
+/**
+ * Without memory for an error, QuickJS throws `null`, an error that has no message, or an object
+ * that it cannot write as JSON.
+ */
+const isLost = (dumped: unknown, type: string) => {
+  if (typeof dumped === "string") return type === "object";
+  if (typeof dumped !== "object" || dumped === null) return dumped === null;
+  return "stack" in dumped && !hasMessage(dumped);
+};
+
 /** The arguments of one call, and of all calls that are on their way. */
 export const MAX_ARGUMENT_CHARACTERS = 2_000_000;
 
@@ -176,7 +187,7 @@ export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
 export const runProgram = async (
   run: Program,
 ): Promise<{ readonly result: CodeResult; readonly reusable: boolean }> => {
-  const { quickjs, memory, isFull } = await newQuickJs(run.limits.memoryBytes);
+  const { quickjs, memory, wasRefused } = await newQuickJs(run.limits.memoryBytes);
   const runtime = quickjs.newRuntime();
   const logs: Array<string> = [];
   let logged = 0;
@@ -302,10 +313,8 @@ export const runProgram = async (
     /** The program can put code into what it throws, so reading an error counts as computing. */
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
       const dumped: unknown = slice(() => context.dump(thrown));
-      // Without memory, QuickJS throws `null`, or an error that has no message.
-      const full =
-        isFull() && !hasMessage(dumped) ? "The program has no memory left. It threw " : "";
-      const reason = `${full}${describeError(dumped)}`;
+      const lost = wasRefused() && isLost(dumped, context.typeof(thrown));
+      const reason = `${lost ? "The program was refused more memory, and then threw " : ""}${describeError(dumped)}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
@@ -328,7 +337,7 @@ export const runProgram = async (
         const written = slice(() => context.callFunction(stringify, context.undefined, value));
         if (value !== promise) value.dispose();
         if (written.error) {
-          return failed(written.error, "Return a value that JSON can represent. ");
+          return failed(written.error, "The result could not be written as JSON. ");
         }
         // JSON has no text for `undefined` and for functions.
         const isText = context.typeof(written.value) === "string";
@@ -372,7 +381,7 @@ export const runProgram = async (
   const result = await compute().catch((cause: unknown): CodeResult => {
     // QuickJS does not check every allocation of its own, and then ends with a trap.
     const outOfMemory =
-      cause instanceof OutOfMemory || (cause instanceof WebAssembly.RuntimeError && isFull());
+      cause instanceof OutOfMemory || (cause instanceof WebAssembly.RuntimeError && wasRefused());
     if (!outOfMemory) throw cause;
     return { type: "failed", error: describeError(new OutOfMemory()), logs };
   });

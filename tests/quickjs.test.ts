@@ -186,7 +186,7 @@ test("a program gets no more memory than its limit, whatever it fills", async ()
   for (const fill of programs) {
     expect(await run(`const all = []; ${fill} return all.length;`, undefined, { limits })).toEqual({
       type: "failed",
-      error: expect.stringMatching(/out of memory|no memory left/u),
+      error: expect.stringMatching(/out of memory|refused more memory/u),
       logs: [],
     });
   }
@@ -214,6 +214,21 @@ test("a program can catch that its memory is full", async () => {
     );
     expect(result).toEqual({ type: "completed", value: "out of memory", logs: [] });
   }
+});
+
+test("a refused request for memory does not change what later errors say", async () => {
+  const refused = "try { new Uint8Array(100_000_000); } catch {}";
+  expect(await run(`${refused} throw "bad input";`)).toMatchObject({ error: "bad input" });
+  expect(await run(`${refused} throw { code: 5 };`)).toMatchObject({ error: '{"code":5}' });
+  expect(await run(`${refused} throw new Error();`)).toMatchObject({ error: "Error: " });
+});
+
+test("a value whose toJSON throws null does not end the program", async () => {
+  expect(await run("console.log({ toJSON() { throw null; } }); return 42;")).toEqual({
+    type: "completed",
+    value: 42,
+    logs: ["(a value that could not be logged)"],
+  });
 });
 
 test("a limit below what QuickJS needs to start is an error", async () => {
@@ -253,9 +268,13 @@ test("a program can catch that a tool answer does not fit, and keeps its logs", 
 test("a text that a program hands out is whole, or the program hears that memory is full", async () => {
   const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 100_000 };
   const text = "界".repeat(10_000);
-  const full = expect.stringMatching(/out of memory|no memory left/u);
-  const outcomes = new Set<string>();
-  for (let held = 61_300_000; held <= 61_700_000; held += 25_000) {
+  const full = expect.stringMatching(/out of memory|refused more memory/u);
+  const seen = {
+    logged: new Set<string>(),
+    returned: new Set<string>(),
+    called: new Set<string>(),
+  };
+  for (let held = 58_000_000; held <= 61_700_000; held += 100_000) {
     const sent = new Array<unknown>();
     const start = `const text = "界".repeat(10000); console.log("before");
       globalThis.held = new Uint8Array(${held});`;
@@ -280,16 +299,20 @@ test("a text that a program hands out is whole, or the program hears that memory
     for (const call of sent) {
       expect(call).toEqual({ server: "math", name: "add", arguments: { text } });
     }
-    outcomes.add(logged.type).add(returned.type);
+    seen.logged.add(logged.type);
+    seen.returned.add(returned.type);
+    seen.called.add(called.type);
   }
   // Otherwise the sizes above miss the point where memory ends.
-  expect([...outcomes].toSorted()).toEqual(["completed", "failed"]);
+  for (const types of Object.values(seen)) {
+    expect([...types].toSorted()).toEqual(["completed", "failed"]);
+  }
 });
 
 test("a program that fills the last bytes ends with an error about memory and keeps its logs", async () => {
   const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 100_000 };
   const text = "界".repeat(10_000);
-  const full = expect.stringMatching(/out of memory|no memory left/u);
+  const full = expect.stringMatching(/out of memory|refused more memory/u);
   const failed = { type: "failed", error: full, logs: ["before"] };
   const seen = new Set<string>();
   for (let held = 58_000_000; held <= 61_700_000; held += 100_000) {
@@ -532,11 +555,11 @@ test("the sandbox has no network, file system or host process", async () => {
 test("a result that is not JSON is an error with a reason", async () => {
   expect(await run(`return { id: 10n };`)).toMatchObject({
     type: "failed",
-    error: expect.stringMatching(/JSON can represent.*bigint/iu),
+    error: expect.stringMatching(/not be written as JSON.*bigint/iu),
   });
   expect(await run(`const all = {}; all.self = all; return all;`)).toMatchObject({
     type: "failed",
-    error: expect.stringMatching(/JSON can represent.*circular/iu),
+    error: expect.stringMatching(/not be written as JSON.*circular/iu),
   });
 });
 
