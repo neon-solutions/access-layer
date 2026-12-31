@@ -829,6 +829,7 @@ const changes = Object.keys(CHANGES).filter((name): name is Change => name in CH
 const SINKS = {
   "takes them": "It has them.",
   fails: "It fails once.",
+  breaks: "It fails once, with an answer that nobody can read.",
   hangs: "It does not answer once.",
   "is down": "It fails until the server starts again.",
   "refuses one": "It will never take one of them, and says so.",
@@ -1074,6 +1075,14 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         attempts += 1;
         batches.push(events.length);
         if (isDown || (sink === "fails" && attempts === 1)) throw new Error("It is down");
+        if (sink === "breaks" && attempts === 1) {
+          return {
+            rejected: 1,
+            get reason(): string {
+              throw new Error("It is broken");
+            },
+          };
+        }
         if (sink === "hangs" && attempts === 1) await hang(signal);
         if (sink === "is slow" && events.length > capacity) {
           // It has a shorter limit of its own, which it does not always keep.
