@@ -150,6 +150,8 @@ describe("with a passkey, the session alone", () => {
         },
         "agent.connect_client",
       ],
+      // It ends the open requests, so it comes last.
+      ["POST", `${path}/grants/everything`, {}, "grant.create"],
     ];
     for (const [method, route, body, action] of decisions) {
       expect([action, await app.owner(method, route, body)]).toMatchObject([action, ASKED]);

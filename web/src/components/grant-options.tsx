@@ -54,6 +54,19 @@ export interface GrantOptions {
   readonly minutes: number | null;
 }
 
+export const ApprovalField = ({
+  value,
+  onChange,
+}: {
+  readonly value: ApprovalMode;
+  readonly onChange: (value: ApprovalMode) => void;
+}) => (
+  <Field>
+    <FieldLabel htmlFor="grant-approval">Approval</FieldLabel>
+    <Choice id="grant-approval" value={value} onChange={onChange} options={APPROVAL} />
+  </Field>
+);
+
 export const GrantOptionFields = ({
   value,
   onChange,
@@ -65,15 +78,10 @@ export const GrantOptionFields = ({
   readonly asked?: number | null;
 }) => (
   <div className="grid gap-5 sm:grid-cols-2">
-    <Field>
-      <FieldLabel htmlFor="grant-approval">Approval</FieldLabel>
-      <Choice
-        id="grant-approval"
-        value={value.approval}
-        onChange={(approval) => onChange({ ...value, approval })}
-        options={APPROVAL}
-      />
-    </Field>
+    <ApprovalField
+      value={value.approval}
+      onChange={(approval) => onChange({ ...value, approval })}
+    />
     <DurationField
       forever="Until revoked"
       value={value.minutes}

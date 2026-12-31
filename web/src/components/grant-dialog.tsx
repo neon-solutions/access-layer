@@ -11,7 +11,11 @@ import { useId, useState } from "react";
 
 import { Choice, Filter, type Option } from "@/components/bits.tsx";
 import { FormDialog, text, TextField } from "@/components/form.tsx";
-import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
+import {
+  ApprovalField,
+  GrantOptionFields,
+  type GrantOptions,
+} from "@/components/grant-options.tsx";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { callApi } from "@/lib/api.ts";
@@ -19,18 +23,28 @@ import { includes, plural } from "@/lib/format.ts";
 import { projectsQuery, secretsQuery, serversQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
-type Kind = "tools" | "secrets.read" | "secrets.write";
+type Kind = "tools" | "secrets.read" | "secrets.write" | "everything" | "agents.grant";
 
 const KINDS: ReadonlyArray<Option<Kind>> = [
   { value: "tools", label: "Call tools" },
   { value: "secrets.read", label: "Read secrets" },
   { value: "secrets.write", label: "Change secrets" },
+  { value: "everything", label: "Use everything" },
+  { value: "agents.grant", label: "Give access to other agents" },
 ];
 
 interface Item {
   readonly name: string;
   readonly hint?: string | undefined;
 }
+
+/** These need no choice of a server, project or item. */
+const WIDE: Readonly<Partial<Record<Kind, string>>> = {
+  everything:
+    "All tools and secrets, including the ones that you add later. This replaces the other grants for tools and secrets of this agent, also the ones that ask for approval or limit arguments.",
+  "agents.grant":
+    "It can give other agents the tools and secrets that it may use itself without approval and without limits. The audit log shows each time.",
+};
 
 /** Everything in a server or project, or the checked items. */
 const Items = ({
@@ -144,6 +158,7 @@ const GrantForm = ({
         .filter((secret) => secret.project === project)
         .map(({ name, note }) => ({ name, hint: note }));
   const names = [...checked];
+  const wide = WIDE[kind];
   const limitsArguments = isTools && names.length === 1 && !checked.has("*");
   const grant = useAction({
     inlineError: true,
@@ -155,6 +170,17 @@ const GrantForm = ({
         ...(options.minutes === null ? {} : { expiresInMinutes: options.minutes }),
         ...(reason === "" ? {} : { reason }),
       };
+      if (kind === "everything") {
+        const { expiresInMinutes: _, ...payload } = shared;
+        await callApi(({ agents }) => agents.grantEverything({ params, payload }));
+        return;
+      }
+      if (kind === "agents.grant") {
+        await callApi(({ agents }) =>
+          agents.grant({ params, payload: { ...shared, capability: kind } }),
+        );
+        return;
+      }
       const [first, ...others] = names.map((name) => `${kind}.${scope}.${name}`);
       if (first === undefined) return;
       if (others.length > 0) {
@@ -183,11 +209,11 @@ const GrantForm = ({
       onOpenChange={(open) => (open ? undefined : onClose())}
       title={`Grant access to ${agent.name}`}
       submit={
-        names.length === 0 || checked.has("*")
+        wide !== undefined || names.length === 0 || checked.has("*")
           ? "Grant"
           : `Grant ${plural(names.length, isTools ? "tool" : "secret")}`
       }
-      pending={grant.isPending || names.length === 0}
+      pending={grant.isPending || (wide === undefined && names.length === 0)}
       error={grant.error}
       onSubmit={grant.mutate}
     >
@@ -196,26 +222,30 @@ const GrantForm = ({
           <FieldLabel htmlFor="grant-kind">Access</FieldLabel>
           <Choice id="grant-kind" value={kind} onChange={restart(setKind)} options={KINDS} />
         </Field>
-        <Field>
-          <FieldLabel htmlFor="grant-scope">{isTools ? "Server" : "Project"}</FieldLabel>
-          {isTools ? (
-            <Choice
-              id="grant-scope"
-              value={server}
-              onChange={restart(setServer)}
-              options={servers.map(({ slug, name }) => ({ value: slug, label: name }))}
-            />
-          ) : (
-            <Choice
-              id="grant-scope"
-              value={project}
-              onChange={restart(setProject)}
-              options={projects.map(({ slug, name }) => ({ value: slug, label: name }))}
-            />
-          )}
-        </Field>
+        {wide === undefined ? (
+          <Field>
+            <FieldLabel htmlFor="grant-scope">{isTools ? "Server" : "Project"}</FieldLabel>
+            {isTools ? (
+              <Choice
+                id="grant-scope"
+                value={server}
+                onChange={restart(setServer)}
+                options={servers.map(({ slug, name }) => ({ value: slug, label: name }))}
+              />
+            ) : (
+              <Choice
+                id="grant-scope"
+                value={project}
+                onChange={restart(setProject)}
+                options={projects.map(({ slug, name }) => ({ value: slug, label: name }))}
+              />
+            )}
+          </Field>
+        ) : null}
       </div>
-      {isTools && servers.length === 0 ? (
+      {wide !== undefined ? (
+        <p className="text-muted-foreground">{wide}</p>
+      ) : isTools && servers.length === 0 ? (
         <p className="text-muted-foreground">Add an MCP server first.</p>
       ) : (
         <Items
@@ -227,7 +257,14 @@ const GrantForm = ({
           onChange={setChecked}
         />
       )}
-      <GrantOptionFields value={options} onChange={setOptions} />
+      {kind === "everything" ? (
+        <ApprovalField
+          value={options.approval}
+          onChange={(approval) => setOptions({ ...options, approval })}
+        />
+      ) : (
+        <GrantOptionFields value={options} onChange={setOptions} />
+      )}
       {limitsArguments ? (
         <TextField
           label="Argument limits"

@@ -22,6 +22,14 @@ access-layer secrets list --project billing --json
 
 An administrator answers under **Approvals**. You can also repeat `--request` during login to ask for several grants.
 
+## Give access to another agent
+
+An agent with the grant [`agents.grant`](/grants#let-an-agent-give-access-to-others) passes on access that it has itself.
+
+```bash
+access-layer grant reports secrets.read.billing.API_KEY --reason "Monthly report" --for 8h
+```
+
 ## Run a program
 
 ```bash

@@ -109,6 +109,7 @@ const KINDS = [
   { prefix: "tools.", label: "Call tools" },
   { prefix: "secrets.read.", label: "Read secrets" },
   { prefix: "secrets.write.", label: "Change secrets" },
+  { prefix: "agents.", label: "Give access to other agents" },
 ] as const;
 
 const Agent = () => {

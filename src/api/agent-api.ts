@@ -6,7 +6,7 @@ import { parseSecretPath } from "../core/references.ts";
 import { AccessLayerApi } from "./api.ts";
 import type { ApprovalPending, Unauthorized } from "./errors.ts";
 import { AgentCredential } from "./middleware.ts";
-import type { UpdateSecret } from "./schema.ts";
+import type { PassedOnAccess, UpdateSecret } from "./schema.ts";
 
 /** Seconds that one request waits for an approval. Serverless hosts end longer ones. */
 const WAIT_SECONDS = 25;
@@ -88,5 +88,7 @@ export const agentCalls = Effect.fn("client.make_agent_calls")(function* (option
         api.callTool({ params: { server, tool }, query, payload: { arguments: args } }),
       ).pipe(Effect.map(({ result }) => result)),
     requestAccess: (payload: AccessInput) => api.request({ payload }),
+    grantAccess: (payload: PassedOnAccess) =>
+      withApproval((query) => api.grant({ query, payload })),
   };
 });

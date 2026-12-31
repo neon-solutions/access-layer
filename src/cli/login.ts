@@ -100,15 +100,17 @@ export const whoami = Command.make(
   }),
 ).pipe(Command.withDescription("Show which agent this machine is"));
 
+const capabilities = Argument.String("capability").pipe(
+  Argument.withDescription(
+    "secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
+  ),
+  Argument.atLeast(1),
+);
+
 export const request = Command.make(
   "request",
   {
-    capability: Argument.String("capability").pipe(
-      Argument.withDescription(
-        "secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
-      ),
-      Argument.atLeast(1),
-    ),
+    capability: capabilities,
     reason: Flag.String("reason").pipe(
       Flag.withDescription("What you need it for. The administrator reads this. Required."),
     ),
@@ -143,6 +145,56 @@ export const request = Command.make(
     {
       command:
         'access-layer request secrets.read.billing.STRIPE_KEY --reason "Test the webhook" --for 1h',
+    },
+  ]),
+);
+
+export const grant = Command.make(
+  "grant",
+  {
+    agent: Argument.String("agent").pipe(Argument.withDescription("The name of the other agent")),
+    capability: capabilities,
+    reason: Flag.String("reason").pipe(
+      Flag.withDescription("What the agent needs it for. People read this. Required."),
+    ),
+    for: Flag.String("for").pipe(
+      Flag.withDescription(
+        "How long the agent gets it, such as 1h or 7d. Without it, access stays until revoked.",
+      ),
+      Flag.optional,
+    ),
+  },
+  Effect.fn("cli.grant")(function* ({ agent, capability, reason, for: duration }) {
+    yield* checkCapabilities(capability);
+    const { callWithApproval } = yield* Connection;
+    const [first = "", ...others] = capability;
+    const minutes = Option.isSome(duration) ? yield* parseMinutes(duration.value) : undefined;
+    const created = yield* callWithApproval((api, query) =>
+      api.grant({
+        query,
+        payload: {
+          agent,
+          capabilities: [first, ...others],
+          reason,
+          ...(minutes === undefined ? {} : { expiresInMinutes: minutes }),
+        },
+      }),
+    );
+    yield* Console.log(
+      created
+        .map(
+          (item) =>
+            `${agent} may use ${item.capability} ${item.expiresAt ? `until ${item.expiresAt}` : "until somebody revokes it"}`,
+        )
+        .join("\n"),
+    );
+  }),
+).pipe(
+  Command.withDescription("Give another agent access that you have yourself"),
+  Command.withExamples([
+    {
+      command:
+        'access-layer grant reports secrets.read.billing.STRIPE_KEY --reason "Monthly report" --for 8h',
     },
   ]),
 );

@@ -18,13 +18,13 @@ To apply the example in the web app, open **Agents**, select your agent and clic
 
 ## Fields
 
-| Field              | Meaning                                                                                                                           |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `capability`       | Required. Use `tools.server.tool`, `secrets.read.project.NAME` or `secrets.write.project.NAME`. A trailing `.*` covers the group. |
-| `approval`         | `auto` allows matching calls immediately. `required` asks a person for each call.                                                 |
-| `constraints`      | A map of top-level tool arguments to rules.                                                                                       |
-| `expiresInMinutes` | An integer from 1 to 525600. Omit for a grant that lasts until revoked or replaced.                                               |
-| `reason`           | An optional explanation for the grant.                                                                                            |
+| Field              | Meaning                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capability`       | Required. Use `tools.server.tool`, `secrets.read.project.NAME`, `secrets.write.project.NAME` or `agents.grant`. A trailing `.*` covers the group. |
+| `approval`         | `auto` allows matching calls immediately. `required` asks a person for each call.                                                                 |
+| `constraints`      | A map of top-level tool arguments to rules.                                                                                                       |
+| `expiresInMinutes` | An integer from 1 to 525600. Omit for a grant that lasts until revoked or replaced.                                                               |
+| `reason`           | An optional explanation for the grant.                                                                                                            |
 
 ## Grant several capabilities
 
@@ -37,6 +37,25 @@ Send `POST /api/v1/agents/{id}/grants/batch` to give an agent the same access to
   "expiresInMinutes": 60
 }
 ```
+
+## Grant everything
+
+Send `POST /api/v1/agents/{id}/grants/everything` to give an agent `tools.*`, `secrets.read.*` and `secrets.write.*`, and to revoke its other grants for tools and secrets. The body takes `approval` and `reason`, and can be `{}`.
+
+## Grant as an agent
+
+An agent with the capability `agents.grant` sends `POST /api/v1/agent/grants` with its own token. `agent` is the name of the other agent. `reason` is required, and `approval` and `expiresInMinutes` are optional.
+
+```json
+{
+  "agent": "reports",
+  "capabilities": ["secrets.read.billing.API_KEY"],
+  "reason": "Monthly report",
+  "expiresInMinutes": 480
+}
+```
+
+The answer is the list of grants. A status of 403 names each capability that the agent cannot [pass on](/grants#let-an-agent-give-access-to-others).
 
 ## Argument operators
 

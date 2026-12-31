@@ -103,7 +103,8 @@ export class Grants extends Context.Service<
         readonly grant: NewGrant;
         /** An approval can only last until the original grant ends, even mid-minute. */
         readonly expiresBy?: number;
-        readonly userId: string;
+        /** `null` when an agent passes its access on. */
+        readonly userId: string | null;
         readonly actor: Actor;
       },
     ) => Effect.Effect<Grant, InvalidRequest | Unavailable>;

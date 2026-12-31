@@ -5,7 +5,9 @@ import { SqlClient } from "effect/sql";
 import { AccessLayerApi } from "../api/api.ts";
 import { InvalidRequest, NotFound } from "../api/errors.ts";
 import { CurrentViewer } from "../api/middleware.ts";
+import { EVERYTHING } from "../api/schema.ts";
 import { oauthRequestOf } from "../auth/plugin.ts";
+import { covers } from "../core/capability.ts";
 import { orUnavailable } from "../db/helpers.ts";
 import { Agents } from "../services/agents.ts";
 import { Audit } from "../services/audit.ts";
@@ -138,6 +140,44 @@ export const agentsHandlers = HttpApiBuilder.group(
             }),
           ),
         );
+      }),
+      grantEverything: Effect.fn("http.grant_everything")(function* ({ params, payload }) {
+        const by = yield* admin;
+        const { organizationId, userId, actor } = by;
+        const agent = yield* agents.get({ organizationId, agentId: params.id });
+        const target = { organizationId, agentId: agent.id };
+        yield* confirmations.confirm({
+          by,
+          action: "grant.create",
+          target: EVERYTHING.join(", "),
+          detail: { agent: agent.name, ...payload, capabilities: EVERYTHING },
+          request: { ...params, ...payload, capabilities: EVERYTHING },
+        });
+        return yield* Effect.gen(function* () {
+          const current = (yield* grants.list(target)).filter(
+            ({ status, capability }) =>
+              (status === "active" || status === "pending") &&
+              EVERYTHING.some((each) => covers(each, capability)),
+          );
+          yield* Effect.forEach(
+            current,
+            ({ id }) =>
+              grants.revoke({ ...target, grantId: id, actor }).pipe(
+                // It ended between the two statements.
+                Effect.catchTag("NotFound", () => Effect.void),
+              ),
+            { discard: true },
+          );
+          return yield* Effect.forEach(EVERYTHING, (capability) =>
+            grants.add({
+              ...target,
+              agentName: agent.name,
+              grant: { ...payload, capability },
+              userId,
+              actor,
+            }),
+          );
+        }).pipe(audit.together);
       }),
       revokeGrant: Effect.fn("http.revoke_grant")(function* ({ params }) {
         const { organizationId, actor } = yield* admin;

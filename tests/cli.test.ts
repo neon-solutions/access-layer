@@ -172,6 +172,27 @@ describe("messages", () => {
 });
 
 describe("an agent at the command line", () => {
+  it("gives another agent access", async () => {
+    const [lead, helper] = await Promise.all(
+      ["Lead", "Helper"].map((name) => owner("POST", "/api/v1/agents", { name })),
+    );
+    const agent = `/api/v1/agents/${lead?.body.id}`;
+    const capability = "secrets.read.default.*";
+    await owner("POST", `${agent}/grants`, { capability });
+    await owner("POST", `${agent}/grants`, { capability: "agents.grant" });
+    const { body } = await owner("POST", `${agent}/tokens`, { name: "cli" });
+    const env = { ACCESS_LAYER_URL: url, ACCESS_LAYER_TOKEN: body.token };
+    const give = (...args: ReadonlyArray<string>) =>
+      cli(["grant", "Helper", ...args, "--reason", "Report", "--for", "8h"], { env });
+    const given = await give(capability);
+    expect(given.stdout).toMatch(/^Helper may use secrets\.read\.default\.\* until \d{4}-/u);
+    const refused = await give("tools.tracker.*");
+    expect(refused).toMatchObject({ code: 1, stdout: "" });
+    expect(refused.stderr).toContain("Not possible: tools.tracker.*");
+    const { body: other } = await owner("GET", `/api/v1/agents/${helper?.body.id}`);
+    expect(other.grants).toMatchObject([{ capability, reason: "From Lead: Report" }]);
+  });
+
   it("shows how to sign in again when the stored key cannot sign a request", async () => {
     const directory = join(home, "incomplete-key");
     await mkdir(join(directory, "access-layer"), { recursive: true });
