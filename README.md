@@ -261,7 +261,7 @@ createAccessLayer({
 });
 ```
 
-Without code, set `ACCESS_LAYER_AUDIT_OTLP_URL` and `ACCESS_LAYER_AUDIT_OTLP_HEADERS`. An entry that the endpoint did not take comes again until it does. [Audit log](docs/security.md#audit-log) has the fields.
+Without code, set `ACCESS_LAYER_AUDIT_OTLP_URL` and `ACCESS_LAYER_AUDIT_OTLP_HEADERS`. When the endpoint fails, the same entries come again until it takes them. An entry that it refuses for its content is logged as an error and skipped. [Audit log](docs/security.md#audit-log) has the fields.
 
 ## Documentation
 

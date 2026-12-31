@@ -65,8 +65,21 @@ const parse = (json: string): unknown => {
   }
 };
 
+/** Removes the credentials from an answer that repeats them. */
+const withoutCredentials = (answer: string, headers: Readonly<Record<string, string>>) =>
+  Object.values(headers)
+    // The endpoint can repeat the token without the word `Bearer`.
+    .flatMap((value) => value.split(/\s+/u))
+    .filter((part) => part !== "")
+    // One can be a part of another.
+    .toSorted((a, b) => b.length - a.length)
+    .reduce((shown, part) => shown.replaceAll(part, "***"), answer);
+
 /** An endpoint can take a request and still refuse some of its entries. */
-const partialRejection = (answer: string): AuditRejection | undefined => {
+const partialRejection = (
+  answer: string,
+  credentials: Readonly<Record<string, string>>,
+): AuditRejection | undefined => {
   const body = parse(answer);
   if (!Predicate.hasProperty(body, "partialSuccess")) return undefined;
   const { partialSuccess } = body;
@@ -74,7 +87,7 @@ const partialRejection = (answer: string): AuditRejection | undefined => {
   const rejected = Number(partialSuccess.rejectedLogRecords);
   if (!(rejected > 0)) return undefined;
   const reason = Predicate.hasProperty(partialSuccess, "errorMessage")
-    ? String(partialSuccess.errorMessage).slice(0, 500)
+    ? withoutCredentials(String(partialSuccess.errorMessage), credentials).slice(0, 500)
     : "The endpoint gave no reason";
   return { rejected, reason };
 };
@@ -104,18 +117,10 @@ const checkedHeaders = (headers: Readonly<Record<string, string>>) => {
   return checked;
 };
 
-/** Removes the credentials from an answer that repeats them. */
-const withoutCredentials = (answer: string, headers: Readonly<Record<string, string>>) =>
-  Object.values(headers)
-    // The endpoint can repeat the token without the word `Bearer`.
-    .flatMap((value) => value.split(/\s+/u))
-    .filter((part) => part.length >= 6)
-    .reduce((shown, part) => shown.replaceAll(part, "***"), answer);
-
 /** Sends the audit log to an OpenTelemetry endpoint, with OTLP as JSON over HTTP. */
 export const otlp = (options: OtlpOptions): AuditSink => {
   const url = checkedUrl(options.url);
-  const credentials = options.headers ?? {};
+  const credentials = { ...options.headers };
   const headers = checkedHeaders(credentials);
 
   const send = async (
@@ -130,13 +135,13 @@ export const otlp = (options: OtlpOptions): AuditSink => {
       redirect: "error",
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     });
-    const answer = withoutCredentials(await response.text(), credentials);
+    const answer = await response.text();
     // A page for people means that the address is wrong, whatever its status says.
     const isPage = /text\/html/iu.test(response.headers.get("content-type") ?? "");
-    if (response.ok && !isPage) return partialRejection(answer);
-    const reason = `The OTLP endpoint answered ${response.status}: ${answer.slice(0, 500)}`;
-    // Another attempt with the same content gets the same answer.
-    const isRefused = response.status === 400 || response.status === 413;
+    if (response.ok && !isPage) return partialRejection(answer, credentials);
+    const reason = `The OTLP endpoint answered ${response.status}: ${withoutCredentials(answer, credentials).slice(0, 500)}`;
+    // Another attempt with the same content gets the same answer. Proxies send a 413 as a page.
+    const isRefused = response.status === 413 || (response.status === 400 && !isPage);
     if (!isRefused) throw new Error(reason);
     return events.length === 1 ? { rejected: 1, reason } : sendHalves(events, signal);
   };

@@ -1147,6 +1147,12 @@ oracleProperty<Copies, ReadonlyArray<string>>({
           const isEverywhere = () =>
             (isDown || first.length >= saved.length) && second.length >= saved.length;
           yield* waitUntil(isEverywhere);
+          // A server that ends before it stored the position sends the same entries again.
+          const sending = sql`select 1 from al_audit_sink
+            where org_id = ${organizationId} and lease like 'lease%'`;
+          for (let waits = 0; (yield* sending).length > 0 && waits < 1000; waits += 1) {
+            yield* live("3 millis");
+          }
           // Without another change and without a restart.
           observe("received in time", [first.length, second.length]);
         }),

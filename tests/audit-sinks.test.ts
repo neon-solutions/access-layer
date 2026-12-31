@@ -248,7 +248,9 @@ describe("otlp()", () => {
 
   it("keeps the order when all entries together are too large", async () => {
     const collector = await startCollector(async (records) => {
-      if (records.length > 1) return new Response("Too large", { status: 413 });
+      // As nginx answers.
+      const headers = { "content-type": "text/html" };
+      if (records.length > 1) return new Response("Too large", { status: 413, headers });
       // The first entries take the longest.
       await setTimeout(20 / Number(records.map((record) => attributesOf(record)["audit.seq"])[0]));
       return undefined;
@@ -268,6 +270,10 @@ describe("otlp()", () => {
       [
         () => new Response("<h1>Sign in</h1>", { headers: { "content-type": "Text/HTML" } }),
         "answered 200: <h1>Sign in",
+      ],
+      [
+        () => new Response("<h1>Wrong", { status: 400, headers: { "content-type": "text/html" } }),
+        "answered 400: <h1>Wrong",
       ],
       [
         () => new Response(null, { status: 307, headers: { location: elsewhere.url } }),
@@ -292,10 +298,14 @@ describe("otlp()", () => {
       const text = `Invalid: ${request.headers.get("authorization")}`;
       return new Response(`${text}, ${text.split(" ").at(-1)}`, { status: 401 });
     });
-    const sink = otlp({ url, headers: { authorization: "Bearer s3cret-token" } });
-    const failure = await Promise.resolve(sink.write([event(1)], { signal })).catch(String);
-    expect(failure).toContain("Invalid: ***");
-    expect(failure).not.toContain("s3cret-token");
+    for (const token of ["s3cret-token", "k3y"]) {
+      const headers = { "x-part": token.slice(0, 2), authorization: `Bearer ${token}` };
+      const sink = otlp({ url, headers });
+      headers.authorization = "Bearer changed";
+      const failure = await Promise.resolve(sink.write([event(1)], { signal })).catch(String);
+      expect(failure).toContain("Invalid: *** ***, ***");
+      expect(failure).not.toContain(token);
+    }
   });
 
   it("refuses options that cannot work, without repeating a credential", () => {
