@@ -223,6 +223,8 @@ const auditSinks = Effect.gen(function* () {
     seq bigint not null,
     lease text,
     leased_until timestamptz,
+    -- Writes in a row that took too long. Each one halves the next batch.
+    timeouts integer not null default 0,
     primary key (sink, org_id)
   )`;
 });

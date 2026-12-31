@@ -832,7 +832,7 @@ const SINKS = {
   hangs: "It does not answer once.",
   "is down": "It fails until the server starts again.",
   "refuses one": "It will never take one of them, and says so.",
-  "is slow": "It takes too long for more than ten entries at once.",
+  "is slow": "It takes too long for more entries at once than it can.",
 } as const;
 type Sink = keyof typeof SINKS;
 const sinkKinds = Object.keys(SINKS).filter((name): name is Sink => name in SINKS);
@@ -842,13 +842,16 @@ interface Copies {
   readonly backlog: number;
   readonly changes: ReadonlyArray<Change>;
   readonly sink: Sink;
+  /** How many entries a slow sink can take at once. */
+  readonly capacity: number;
   /** What else there is on the same database. */
   readonly other:
     | "nothing"
     | "a server that sends too"
     | "a server that stopped while it sent"
     | "a server that takes over"
-    | "an organization that never stops";
+    | "an organization that never stops"
+    | "a host that ends each request";
 }
 
 const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
@@ -868,7 +871,12 @@ const namesOf = (change: Change, index: number): ReadonlyArray<string> => {
   }
 };
 
-const alone: Omit<Copies, "changes"> = { backlog: 0, sink: "takes them", other: "nothing" };
+const alone: Omit<Copies, "changes"> = {
+  backlog: 0,
+  sink: "takes them",
+  capacity: 9,
+  other: "nothing",
+};
 
 oracleProperty<Copies, ReadonlyArray<string>>({
   id: "audit/copies",
@@ -886,12 +894,14 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       backlog: fc.constantFrom(0, 0, 0, 0, 0, 0, 0, 100, 101, 201),
       changes: fc.array(fc.constantFrom(...changes), { minLength: 1, maxLength: 7 }),
       sink: fc.constantFrom(...sinkKinds),
+      capacity: fc.constantFrom(1, 9, 40),
       other: fc.constantFrom<Copies["other"]>(
         "nothing",
         "a server that sends too",
         "a server that stopped while it sent",
         "a server that takes over",
         "an organization that never stops",
+        "a host that ends each request",
       ),
     }),
     runs: 30,
@@ -904,6 +914,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       "a server that stopped while it sent",
       "a server that takes over",
       "an organization that never stops",
+      "a host that ends each request",
     ],
     constructed: [
       {
@@ -951,6 +962,22 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         build: () => ({ ...alone, backlog: 201, changes: ["alone"], sink: "is slow" }),
       },
       {
+        name: "a sink that takes one entry at a time",
+        enters: ["is slow"],
+        build: () => ({ ...alone, changes: ["saved", "saved"], sink: "is slow", capacity: 1 }),
+      },
+      {
+        name: "a slow sink of a host that ends each request",
+        enters: ["is slow", "a host that ends each request"],
+        build: () => ({
+          ...alone,
+          backlog: 201,
+          changes: ["alone"],
+          sink: "is slow",
+          other: "a host that ends each request",
+        }),
+      },
+      {
         name: "another organization writes whenever a sink takes its entries",
         enters: ["an organization that never stops"],
         build: () => ({ ...alone, changes: ["saved"], other: "an organization that never stops" }),
@@ -959,6 +986,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         name: "another server takes over from one that starts again",
         enters: ["a server that takes over"],
         build: () => ({
+          ...alone,
           backlog: 201,
           changes: ["alone"],
           sink: "is down",
@@ -987,7 +1015,7 @@ oracleProperty<Copies, ReadonlyArray<string>>({
     ...Array.from({ length: backlog }, (_, index) => `before ${index}`),
     ...made.flatMap(namesOf),
   ],
-  driver: ({ backlog, changes: made, sink, other }, observe) =>
+  driver: ({ backlog, changes: made, sink, capacity, other }, observe) =>
     attemptAsync(observe, async () => {
       const { run, query, sinks, onAnotherServer, Audit, AuditDelivery } = await services.get();
       const organizationId = newOrganization();
@@ -1002,6 +1030,13 @@ oracleProperty<Copies, ReadonlyArray<string>>({
       const batches: Array<number> = [];
       let attempts = 0;
       let isDown = sink === "is down";
+      let hanging = 0;
+      const hang = async (signal: AbortSignal) => {
+        hanging += 1;
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        hanging -= 1;
+        throw signal.reason;
+      };
       let clock: Pick<Clock.Clock, "currentTimeMillisUnsafe">;
       const busy = newOrganization();
       /** Whether these entries are of the other organization, which then writes the next one. */
@@ -1015,16 +1050,16 @@ oracleProperty<Copies, ReadonlyArray<string>>({
         );
         return true;
       };
-      sinks.first = async (events) => {
+      sinks.first = async (events, { signal }) => {
         if (await isBusy(events)) return undefined;
         attempts += 1;
         batches.push(events.length);
         if (isDown || (sink === "fails" && attempts === 1)) throw new Error("It is down");
-        if (sink === "hangs" && attempts === 1) await new Promise(() => {});
-        if (sink === "is slow" && events.length > 10) {
+        if (sink === "hangs" && attempts === 1) await hang(signal);
+        if (sink === "is slow" && events.length > capacity) {
           // It has a shorter limit of its own, which it does not always keep.
-          if (events.length < 50) throw new DOMException("Too slow", "TimeoutError");
-          await new Promise(() => {});
+          if (attempts % 2 === 0) throw new DOMException("Too slow", "TimeoutError");
+          await hang(signal);
         }
         if (other === "a server that takes over" && first.length === 0) {
           // The host stopped this server for so long that another one sent the same entries.
@@ -1055,6 +1090,16 @@ oracleProperty<Copies, ReadonlyArray<string>>({
             yield* live("3 millis");
           }
         });
+
+      let entries = 0;
+      const isEverywhere = () => (isDown || first.length >= entries) && second.length >= entries;
+      /** A server that ends before it stored the position sends the same entries again. */
+      const isStoring = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const leases = yield* sql`select 1 from al_audit_sink
+          where org_id = ${organizationId} and lease like 'lease%'`;
+        return leases.length > hanging;
+      });
 
       await run(
         Effect.gen(function* () {
@@ -1144,19 +1189,25 @@ oracleProperty<Copies, ReadonlyArray<string>>({
           if (other === "a server that sends too") {
             yield* onAnotherServer(Effect.flatMap(AuditDelivery, ({ deliver }) => deliver));
           }
-          const isEverywhere = () =>
-            (isDown || first.length >= saved.length) && second.length >= saved.length;
-          yield* waitUntil(isEverywhere);
-          // A server that ends before it stored the position sends the same entries again.
-          const sending = sql`select 1 from al_audit_sink
-            where org_id = ${organizationId} and lease like 'lease%'`;
-          for (let waits = 0; (yield* sending).length > 0 && waits < 1000; waits += 1) {
-            yield* live("3 millis");
-          }
-          // Without another change and without a restart.
-          observe("received in time", [first.length, second.length]);
+          entries = saved.length;
+          if (other !== "a host that ends each request") yield* waitUntil(isEverywhere);
+          while (yield* isStoring) yield* live("3 millis");
         }),
       );
+      const request = Effect.gen(function* () {
+        const { deliver } = yield* AuditDelivery;
+        clock = yield* Clock.Clock;
+        const fiber = yield* Effect.forkChild(deliver.pipe(Effect.timeoutOption("45 seconds")));
+        while (fiber.pollUnsafe() === undefined) {
+          yield* live("3 millis");
+          if (hanging > 0 && !(yield* isStoring)) yield* TestClock.adjust("45 seconds");
+        }
+      });
+      for (let requests = 0; requests < 20 && !isEverywhere(); requests += 1) {
+        if (other === "a host that ends each request") await run(request);
+      }
+      // Without another change, and without a restart when the host does not end requests.
+      observe("received in time", [first.length, second.length]);
       isDown = false;
       await run(
         Effect.gen(function* () {

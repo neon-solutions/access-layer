@@ -40,7 +40,7 @@ Entries arrive at least once and in order, after the commit. A failing endpoint 
 
 ## Write your own sink
 
-An `AuditSink` has a `name` and a `write` function that gets up to 100 entries of one organization. Throw to get the same entries again. The name identifies the stored position, so keep it.
+An `AuditSink` has a `name` and a `write` function that gets up to 100 entries of one organization. Throw to get the same entries again. After two minutes, or when you throw a `TimeoutError`, they come again in smaller batches. In `/internal/maintain`, `signal` aborts after 45 seconds. The name identifies the stored position, so keep it.
 
 ```ts
 import type { AuditSink } from "access-layer";
