@@ -42,14 +42,14 @@ When a call needs an approval that nobody gives in time, the program is put asid
 
 ## Agents that give access to others
 
-An agent with the grant `agents.grant` decides about the access of other agents. A person allows this once, like any other grant. When that grant asks for approval, a person also confirms each time that the agent gives access. These rules hold for every grant that the agent makes:
+An agent with the grant `agents.grant` decides about the access of other agents. A person allows this once, like any other grant. When that grant asks for approval, a person also confirms each time that the agent gives access, unless they approve every use for a while. These rules hold for every grant that the agent makes:
 
 - It has the access itself, no part of it asks for approval or limits arguments, and its credential is not restricted to less.
-- The grant ends no later than its own access, its right to give access, and the agent itself.
+- The grant gets the earliest end that its own access, its right to give access, and the agent itself have at that moment. Revoking one of them later does not end the grants that it gave. Find those in the audit log under this agent, and revoke them on the pages of the other agents.
 - It cannot give `agents.grant` to another agent, or change its own access.
 - The audit log has an entry with the agent as the one who acted, also when it tried to pass on what it may not.
 
-It can replace a grant of another agent that asks for approval with one that does not, when it has that access itself. A text that tricks this agent can therefore give access to other agents. Grant `agents.grant` only to an agent that you would trust with everything it can use.
+A lasting grant replaces the one that the other agent has for the same capability. So it can remove an approval or a limit, or add an approval. A text that tricks this agent can give access to other agents, and the member who owns this agent can use it to give its access to their own other agents. Grant `agents.grant` only to an agent that you would trust with everything it can use.
 
 ## Approvals
 

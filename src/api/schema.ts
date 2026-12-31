@@ -400,7 +400,7 @@ export const FullAccess = Schema.Struct({
 /** What an agent passes on to another agent. */
 export const PassedOnAccess = Schema.Struct({
   /** The name of the other agent. */
-  agent: Schema.NonEmptyString,
+  agent: Name,
   capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(20)),
   approval: Schema.optionalKey(ApprovalMode),
   expiresInMinutes: Schema.optionalKey(Minutes),
