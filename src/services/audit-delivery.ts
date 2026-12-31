@@ -190,6 +190,10 @@ export class AuditDelivery extends Context.Service<
         Effect.catch((cause) =>
           Effect.as(Effect.logError("Reading the audit log for a sink failed", cause), false),
         ),
+        // It would end the worker, and nothing would show that.
+        Effect.catchDefect((defect) =>
+          Effect.as(Effect.logError("Sending the audit log to a sink broke", defect), false),
+        ),
       );
 
       const workers = yield* Effect.forEach(options.sinks, (sink) =>

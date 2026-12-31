@@ -131,6 +131,26 @@ describe("the audit log at an OTLP endpoint", () => {
     await vi.waitFor(() => expect(collector.taken).toHaveLength(body.length), 10_000);
   });
 
+  it("gets the entries again after an answer that access-layer cannot read", async () => {
+    const batches: Array<ReadonlyArray<AuditEvent>> = [];
+    const sink = {
+      name: "broken",
+      write: async (events: ReadonlyArray<AuditEvent>) => {
+        batches.push(events);
+        if (batches.length > 1) return undefined;
+        return {
+          rejected: 1,
+          get reason(): string {
+            throw new Error("It has no reason");
+          },
+        };
+      },
+    };
+    open.push(await startApp({ audit: { sinks: [sink] } }));
+    await vi.waitFor(() => expect(batches.length).toBeGreaterThan(1), 10_000);
+    expect(batches[1]).toEqual(batches[0]);
+  });
+
   it("gets what another server wrote before it stopped, with the next maintenance", async () => {
     const { storage } = await emptyDatabase();
     const before = await startApp({ storage });
@@ -396,7 +416,10 @@ describe("otlp()", () => {
       const body = JSON.stringify({ message }).replaceAll("/", "\\/").replaceAll("+", "\\u002B");
       return new Response(body, { status: 401 });
     });
-    const sink = otlp({ url, headers: { authorization: String.raw`Basic a/b+c"d\e==` } });
+    const sink = otlp({
+      url,
+      headers: { "x-tenant": "2", authorization: String.raw`Basic a/b+c"d\e==` },
+    });
     await expect(sink.write([event(1)], { signal })).rejects.toThrow(
       'answered 401: {"message":"Invalid: *** ***"}',
     );
