@@ -91,6 +91,7 @@ These limits protect the memory of the server:
 | A request, or an answer of an MCP server               | 2 MB                                                             |
 | A request to `/api/auth`                               | 64 KB                                                            |
 | Programs at the same time on one server                | 8 for an agent, 16 for an organization                           |
+| Memory of a program and the answers that it holds      | 64 MB inside QuickJS, about 180 MB of the server                 |
 | Open calls of a program, others wait                   | 50, with 2 million characters of arguments                       |
 | Arguments of all open calls of an organization         | 16 million characters                                            |
 | Arguments of a call that a person has to approve       | 50,000 characters                                                |

@@ -203,6 +203,11 @@ const checkSize = (args: string) => {
   }
 };
 
+const OUT_OF_MEMORY = describeError(new OutOfMemory());
+
+const outOfMemory = ({ memoryBytes }: CodeRun["limits"]) =>
+  `${OUT_OF_MEMORY}. A program and the tool answers that it holds may use ${Math.floor(memoryBytes / 2 ** 20)} MB. Keep only the parts of each answer that you need.`;
+
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
@@ -278,7 +283,8 @@ export const runProgram = async (
       return newText(text);
     } catch (cause) {
       if (!(cause instanceof OutOfMemory)) throw cause;
-      const error = "The tool answered, and the program has no memory left for the answer";
+      const error =
+        "The tool answered, and the program has no memory left for the answer. Keep only the parts of earlier answers that you need, and wait for fewer calls at once.";
       return newText(JSON.stringify({ error }));
     }
   };
@@ -355,7 +361,11 @@ export const runProgram = async (
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
       const dumped: unknown = slice(() => context.dump(thrown));
       const lost = isLost(dumped, context.typeof(thrown));
-      const reason = `${describeError(dumped)}${lost ? refusal() : ""}`;
+      const described = describeError(dumped);
+      const reason =
+        described === OUT_OF_MEMORY
+          ? outOfMemory(run.limits)
+          : `${described}${lost ? refusal() : ""}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
@@ -422,10 +432,10 @@ export const runProgram = async (
   };
   const result = await compute().catch((cause: unknown): CodeResult => {
     // QuickJS does not check every allocation of its own, and then ends with a trap.
-    const outOfMemory =
+    const isAboutMemory =
       cause instanceof OutOfMemory || (cause instanceof WebAssembly.RuntimeError && wasRefused());
-    if (!outOfMemory) throw cause;
-    return { type: "failed", error: describeError(new OutOfMemory()), logs };
+    if (!isAboutMemory) throw cause;
+    return { type: "failed", error: outOfMemory(run.limits), logs };
   });
   return { result, reusable: memory.buffer.byteLength <= REUSABLE_PAGES * WASM_PAGE_BYTES };
 };

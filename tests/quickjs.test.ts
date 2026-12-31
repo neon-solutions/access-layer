@@ -301,7 +301,8 @@ test("a program can catch that a tool answer does not fit, and keeps its logs", 
       answer,
       { limits },
     );
-    const noMemory = "The tool answered, and the program has no memory left for the answer";
+    const noMemory =
+      "The tool answered, and the program has no memory left for the answer. Keep only the parts of earlier answers that you need, and wait for fewer calls at once.";
     const got = megabytes <= 52 ? 1_900_000 : megabytes === 55 ? "out of memory" : noMemory;
     expect(result).toEqual({
       type: "completed",
@@ -395,7 +396,11 @@ test("tool answers that do not fit together end the program with an error", asyn
     async () => ({ type: "result", json }),
     { limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 } },
   );
-  expect(result).toMatchObject({ type: "failed", error: "InternalError: out of memory" });
+  expect(result).toMatchObject({
+    type: "failed",
+    error:
+      "InternalError: out of memory. A program and the tool answers that it holds may use 64 MB. Keep only the parts of each answer that you need.",
+  });
 });
 
 test("a built-in function that never returns ends too, and blocks nobody", async () => {
