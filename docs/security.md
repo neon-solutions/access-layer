@@ -36,7 +36,7 @@ Some services do not name themselves in that answer. A hostile server can then s
 
 ## Code mode
 
-Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again. A program that is not done after five minutes ends with an error. When the runtime itself fails, the agent gets an error without the cause, and the server log has it.
+Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory and output. A program and the tool answers that it holds get 64 MB of memory inside QuickJS. Taking more is an error, which ends the program unless it catches it. The server also needs memory for the thread and for texts on their way in and out, so plan about 180 MB for a program at its limit. A program may compute for ten seconds, and waiting for tools does not count. Each program has a thread of its own, which access-layer ends when the program does not stop. Programs have no network, files or imports, and they reach only the tools that the agent may call. Each call checks the grants again. A program that is not done after five minutes ends with an error. When the runtime itself fails, the agent gets an error without the cause, and the server log has it.
 
 When a call needs an approval that nobody gives in time, the program is put aside. `resume` starts it again from the top, with the same tools, time and random numbers, and gives it the answers of its finished calls in the same order as before. So it takes the same path, and no call goes out twice. When the server stopped during a call, nobody knows if that call took effect. The program gets an error for it, and access-layer does not repeat it. Only the agent that started a program can resume it, for 24 hours.
 
@@ -91,6 +91,7 @@ These limits protect the memory of the server:
 | A request, or an answer of an MCP server               | 2 MB                                                             |
 | A request to `/api/auth`                               | 64 KB                                                            |
 | Programs at the same time on one server                | 8 for an agent, 16 for an organization                           |
+| Memory of a program and the answers that it holds      | 64 MB inside QuickJS, about 180 MB of the server                 |
 | Open calls of a program, others wait                   | 50, with 2 million characters of arguments                       |
 | Arguments of all open calls of an organization         | 16 million characters                                            |
 | Arguments of a call that a person has to approve       | 50,000 characters                                                |

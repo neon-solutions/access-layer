@@ -1,15 +1,101 @@
 import variant from "@jitl/quickjs-singlefile-mjs-release-sync";
 import {
   newQuickJSWASMModuleFromVariant,
-  Scope,
+  newVariant,
   type QuickJSHandle,
-  type QuickJSWASMModule,
 } from "quickjs-emscripten-core";
 
 import type { CodeResult, CodeRun, ToolOutcome } from "./contracts.ts";
 
-let loading: Promise<QuickJSWASMModule> | undefined;
-const loadModule = () => (loading ??= newQuickJSWASMModuleFromVariant(variant));
+const WASM_PAGE_BYTES = 65_536;
+/** What this build of QuickJS asks for when it starts. */
+const INITIAL_PAGES = 256;
+/** A thread that ends costs the next program about 50 ms, so most programs keep theirs. */
+const REUSABLE_PAGES = 512;
+
+class OutOfMemory extends Error {
+  override readonly name = "InternalError";
+  constructor() {
+    super("out of memory");
+  }
+}
+
+/**
+ * Without memory for a text, the library writes the text to address 0, or reads an empty one from
+ * there. So both throw here.
+ */
+const checkedVariant: typeof variant = {
+  ...variant,
+  importModuleLoader: async () => {
+    let load = await variant.importModuleLoader();
+    while ("default" in load) load = load.default;
+    const loadModule = load;
+    return async (options) => {
+      const module = await loadModule(options);
+      const malloc = module._malloc.bind(module);
+      module._malloc = (size) => {
+        const address = malloc(size);
+        if (address === 0) throw new OutOfMemory();
+        return address;
+      };
+      const read = module.UTF8ToString.bind(module);
+      module.UTF8ToString = (address, maximum) => {
+        if (address === 0) throw new OutOfMemory();
+        return read(address, maximum);
+      };
+      return module;
+    };
+  },
+};
+
+let compiled: WebAssembly.Module | undefined;
+
+/**
+ * The library compiles QuickJS for every load and hands out no module, and compiling takes more CPU
+ * than a small program. So the first load of a thread keeps its module for the others.
+ */
+const loadQuickJs = async (wasmMemory: WebAssembly.Memory) => {
+  if (compiled) {
+    const options = { wasmMemory, wasmModule: compiled };
+    return newQuickJSWASMModuleFromVariant(newVariant(checkedVariant, options));
+  }
+  const { instantiate } = WebAssembly;
+  const keepModule = async (source: BufferSource, imports?: WebAssembly.Imports) => {
+    const loaded = await instantiate(source, imports);
+    compiled = loaded.module;
+    return loaded;
+  };
+  Object.assign(WebAssembly, { instantiate: keepModule });
+  try {
+    return await newQuickJSWASMModuleFromVariant(newVariant(checkedVariant, { wasmMemory }));
+  } finally {
+    Object.assign(WebAssembly, { instantiate });
+  }
+};
+
+/**
+ * Each program gets a QuickJS of its own, so nothing that an earlier program did changes how much
+ * memory it has. The size of the WebAssembly memory is the limit, because this build of QuickJS
+ * does not enforce `setMemoryLimit`.
+ */
+const newQuickJs = async (memoryBytes: number) => {
+  const maximum = Math.floor(memoryBytes / WASM_PAGE_BYTES);
+  if (maximum < INITIAL_PAGES) {
+    throw new Error(`QuickJS needs 16 MB of memory, and the limit is ${memoryBytes} bytes`);
+  }
+  const memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum });
+  // Only the last request counts. QuickJS first asks for more than it needs, and then for less.
+  let refused = false;
+  const grow = memory.grow.bind(memory);
+  memory.grow = (pages) => {
+    refused = true;
+    const before = grow(pages);
+    refused = false;
+    return before;
+  };
+  const quickjs = await loadQuickJs(memory);
+  return { quickjs, memory, wasRefused: () => refused };
+};
 
 export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
   /** `json` has at most `MAX_ARGUMENT_CHARACTERS`. */
@@ -21,6 +107,8 @@ export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
   /** Runs before and after the program computes. It gets the time that is left. */
   readonly onCompute: (leftMs: number | undefined) => void;
 };
+
+const NOT_LOGGED = "(a value that could not be logged)";
 
 /**
  * Runs inside the sandbox before the program. The time and the random numbers repeat, because a
@@ -52,7 +140,10 @@ const prelude = (run: Program) => `
   const show = (value) => {
     if (typeof value === "string") return value;
     if (value instanceof Error) return value.stack ? value.name + ": " + value.message : String(value);
-    try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+    try { return JSON.stringify(value) ?? String(value); } catch (error) {
+      // JSON has no text for a cycle or a BigInt. Any other error can be about memory.
+      return error instanceof TypeError ? String(value) : ${JSON.stringify(NOT_LOGGED)};
+    }
   };
   const write = (...values) => log(values.map(show).join(" "));
   globalThis.console = { log: write, info: write, warn: write, error: write, debug: write };
@@ -80,12 +171,25 @@ const prelude = (run: Program) => `
 })();
 `;
 
+const hasMessage = (value: unknown): value is { readonly message: unknown } =>
+  typeof value === "object" && value !== null && "message" in value;
+
 const describeError = (value: unknown): string => {
-  if (typeof value === "object" && value !== null && "message" in value) {
+  if (hasMessage(value)) {
     const name = "name" in value && typeof value.name === "string" ? value.name : "Error";
     return `${name}: ${String(value.message)}`;
   }
   return typeof value === "string" ? value : (JSON.stringify(value) ?? "The program failed");
+};
+
+/**
+ * Without memory for an error, QuickJS throws `null`, an error that has no message, or an object
+ * that it cannot write as JSON.
+ */
+const isLost = (dumped: unknown, type: string) => {
+  if (typeof dumped === "string") return type === "object";
+  if (typeof dumped !== "object" || dumped === null) return dumped === null;
+  return "stack" in dumped && dumped.stack === null && !hasMessage(dumped);
 };
 
 /** The arguments of one call, and of all calls that are on their way. */
@@ -99,21 +203,25 @@ const checkSize = (args: string) => {
   }
 };
 
+const OUT_OF_MEMORY = describeError(new OutOfMemory());
+
+const outOfMemory = ({ memoryBytes }: CodeRun["limits"]) =>
+  `${OUT_OF_MEMORY}. A program and the tool answers that it holds may use ${Math.floor(memoryBytes / 2 ** 20)} MB. Keep only the parts of each answer that you need.`;
+
 export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
 /**
- * Runs one program in a new QuickJS runtime with its own memory limit. `intact` is false when
- * QuickJS broke during the cleanup, which happens after programs that needed a lot of memory.
+ * Runs one program. `reusable` is false when its memory grew above 32 MB. The thread then ends,
+ * because an idle one would keep that memory.
  */
 export const runProgram = async (
   run: Program,
-): Promise<{ readonly result: CodeResult; readonly intact: boolean }> => {
-  const quickjs = await loadModule();
+): Promise<{ readonly result: CodeResult; readonly reusable: boolean }> => {
+  const { quickjs, memory, wasRefused } = await newQuickJs(run.limits.memoryBytes);
   const runtime = quickjs.newRuntime();
   const logs: Array<string> = [];
   let logged = 0;
-  runtime.setMemoryLimit(run.limits.memoryBytes);
   runtime.setMaxStackSize(512 * 1024);
   // Only the time that the program itself computes counts. Waiting for a tool does not.
   let sliceEnds = Date.now() + run.limits.timeoutMs;
@@ -132,16 +240,20 @@ export const runProgram = async (
     }
   };
 
-  // In quickjs-emscripten 0.32, growing WebAssembly memory during executePendingJobs
-  // detaches its context pointer view. It then creates another context on this runtime.
-  const contexts = new Scope();
-  const createContext = runtime.newContext.bind(runtime);
-  runtime.newContext = (options) => contexts.manage(createContext(options));
   const context = runtime.newContext();
-  const waiting = new Set<QuickJSHandle>();
   let running = 0;
   let suspended = false;
   let wake: (() => void) | undefined;
+
+  /** An error from here could get lost, because QuickJS needs memory for it too. */
+  const readLine = (line: QuickJSHandle) => {
+    try {
+      return context.getString(line);
+    } catch (cause) {
+      if (!(cause instanceof OutOfMemory)) throw cause;
+      return NOT_LOGGED;
+    }
+  };
 
   /** Answers that the program did not get yet. */
   const inOrder = new Map<number, () => void>();
@@ -159,13 +271,29 @@ export const runProgram = async (
     return answer;
   };
 
-  const settle = (resolve: QuickJSHandle, text: string) => {
-    if (!context.alive || !resolve.alive) return;
+  const newText = (text: string) => {
     const handle = context.newString(text);
+    // The text was copied in, and QuickJS had no memory for a string of its own.
+    if (context.typeof(handle) !== "string") throw new OutOfMemory();
+    return handle;
+  };
+
+  const newAnswer = (text: string) => {
+    try {
+      return newText(text);
+    } catch (cause) {
+      if (!(cause instanceof OutOfMemory)) throw cause;
+      const error =
+        "The tool answered, and the program has no memory left for the answer. Keep only the parts of earlier answers that you need, and wait for fewer calls at once.";
+      return newText(JSON.stringify({ error }));
+    }
+  };
+
+  const settle = (resolve: QuickJSHandle, text: string) => {
+    const handle = newAnswer(text);
     context.unwrapResult(context.callFunction(resolve, context.undefined, handle)).dispose();
     handle.dispose();
     resolve.dispose();
-    waiting.delete(resolve);
   };
 
   const callTool = (server: string, name: string, args: string, resolver: QuickJSHandle) => {
@@ -177,7 +305,6 @@ export const runProgram = async (
     // newPromise() in 0.32 can lose its handles when WebAssembly memory grows. The
     // guest creates the promise and lends us its resolver for the duration of this call.
     const resolve = resolver.dup();
-    waiting.add(resolve);
     running += 1;
     void run
       .callTool({ server, name, json })
@@ -204,7 +331,6 @@ export const runProgram = async (
       });
   };
 
-  const handles: Array<QuickJSHandle> = [];
   const compute = async (): Promise<CodeResult> => {
     const callHandle = context.newFunction("__callTool", (server, name, args, resolve) =>
       callTool(
@@ -215,13 +341,12 @@ export const runProgram = async (
       ),
     );
     const logHandle = context.newFunction("__log", (line) => {
-      const text = context.getString(line);
+      const text = readLine(line);
       // An empty line counts too, because each one takes memory.
       logged += Buffer.byteLength(text) + 1;
       if (logged <= run.limits.outputBytes) logs.push(text);
       else if (logs.at(-1) !== "(more output was cut)") logs.push("(more output was cut)");
     });
-    handles.push(callHandle, logHandle);
     context.setProp(context.global, "__callTool", callHandle);
     context.setProp(context.global, "__log", logHandle);
     context.unwrapResult(context.evalCode(prelude(run), "prelude.js")).dispose();
@@ -229,12 +354,18 @@ export const runProgram = async (
     // Taken before the program can replace it.
     const json = context.getProp(context.global, "JSON");
     const stringify = context.getProp(json, "stringify");
-    handles.push(json, stringify);
 
+    const refusal = () => (wasRefused() ? " (the program was refused more memory)" : "");
     const outOfTime = () => computed >= run.limits.timeoutMs;
     /** The program can put code into what it throws, so reading an error counts as computing. */
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
-      const reason = slice(() => describeError(context.dump(thrown)));
+      const dumped: unknown = slice(() => context.dump(thrown));
+      const lost = isLost(dumped, context.typeof(thrown));
+      const described = describeError(dumped);
+      const reason =
+        described === OUT_OF_MEMORY
+          ? outOfMemory(run.limits)
+          : `${described}${lost ? refusal() : ""}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
@@ -247,7 +378,6 @@ export const runProgram = async (
     );
     if (started.error) return failed(started.error);
     const promise = started.value;
-    handles.push(promise);
 
     for (;;) {
       const jobs = slice(() => runtime.executePendingJobs());
@@ -258,7 +388,7 @@ export const runProgram = async (
         const written = slice(() => context.callFunction(stringify, context.undefined, value));
         if (value !== promise) value.dispose();
         if (written.error) {
-          return failed(written.error, "Return a value that JSON can represent. ");
+          return failed(written.error, "The result could not be written as JSON. ");
         }
         // JSON has no text for `undefined` and for functions.
         const isText = context.typeof(written.value) === "string";
@@ -289,7 +419,8 @@ export const runProgram = async (
         if (suspended) return { type: "suspended", logs };
         return {
           type: "failed",
-          error: "The program waits for something that never happens",
+          // Without memory, QuickJS can also drop the step that continues the program.
+          error: `The program waits for something that never happens${refusal()}`,
           logs,
         };
       }
@@ -299,16 +430,12 @@ export const runProgram = async (
       wake = undefined;
     }
   };
-  // A WebAssembly trap rejects compute itself. Let the worker exit in that case.
-  // Calling back into a broken runtime to free it can trigger a second trap.
-  const result = await compute();
-  try {
-    for (const resolve of waiting) if (resolve.alive) resolve.dispose();
-    for (const handle of handles) if (handle.alive) handle.dispose();
-    contexts.dispose();
-    runtime.dispose();
-    return { result, intact: true };
-  } catch {
-    return { result, intact: false };
-  }
+  const result = await compute().catch((cause: unknown): CodeResult => {
+    // QuickJS does not check every allocation of its own, and then ends with a trap.
+    const isAboutMemory =
+      cause instanceof OutOfMemory || (cause instanceof WebAssembly.RuntimeError && wasRefused());
+    if (!isAboutMemory) throw cause;
+    return { type: "failed", error: outOfMemory(run.limits), logs };
+  });
+  return { result, reusable: memory.buffer.byteLength <= REUSABLE_PAGES * WASM_PAGE_BYTES };
 };
