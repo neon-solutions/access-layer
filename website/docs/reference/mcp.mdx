@@ -23,7 +23,7 @@ Pass the body of an async JavaScript function as `code`. This example counts ope
 }
 ```
 
-Use `return` for the result. Failed tool calls throw an error. The default QuickJS runtime provides access to granted tools, with no direct network, filesystem or imports. The code limit is 100,000 characters. Computation has a ten-second budget, excluding time waiting for tools. The program has a five-minute overall limit.
+Use `return` for the result. Failed tool calls throw an error. The default QuickJS runtime provides access to granted tools, with no direct network, filesystem or imports. The code limit is 100,000 characters. Computation has a ten-second budget, excluding time waiting for tools. The program and the tool answers that it holds share 64 MB of memory. The program has a five-minute overall limit.
 
 ## resume
 

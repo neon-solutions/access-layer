@@ -173,6 +173,54 @@ test("limits end a program that loops, waits forever, or uses too much memory", 
   expect(await run(`return 1`)).toMatchObject({ type: "completed", value: 1 });
 });
 
+test("a program gets no more memory than its limit, whatever it fills", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
+  // Each one ends by itself above the limit.
+  const programs = [
+    "for (let i = 0; i < 100; i += 1) all.push(new Uint8Array(1_000_000).fill(1));",
+    "for (let i = 0; i < 1000; i += 1) all.push('x'.repeat(100_000) + i);",
+    "for (let i = 0; i < 20; i += 1) all.push(new Array(1_000_000).fill(1));",
+    "for (let i = 0; i < 2_000_000; i += 1) all.push({ i });",
+    "all.push(new Uint8Array(100_000_000));",
+  ];
+  for (const fill of programs) {
+    expect(await run(`const all = []; ${fill} return all.length;`, undefined, { limits })).toEqual({
+      type: "failed",
+      error: "InternalError: out of memory",
+      logs: [],
+    });
+  }
+  const below = "return new Uint8Array(30_000_000).fill(1).length;";
+  expect(await run(below, undefined, { limits })).toMatchObject({ value: 30_000_000 });
+});
+
+test("a program can catch that its memory is full, and then nothing else runs in that thread", async () => {
+  const start = (code: string) =>
+    runProgram({
+      code,
+      tools: [],
+      callTool: async () => ({ type: "result", json: "null" }),
+      seed: { now: 1, random: 1 },
+      limits: { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, outputBytes: 10_000 },
+      onCompute: () => {},
+    });
+  expect(await start("return 1;")).toMatchObject({ intact: true });
+  expect(
+    await start("try { new Uint8Array(40_000_000); } catch (error) { return error.message; }"),
+  ).toEqual({ result: { type: "completed", value: "out of memory", logs: [] }, intact: false });
+});
+
+test("tool answers that do not fit together end the program with an error", async () => {
+  const json = JSON.stringify("x".repeat(1_900_000));
+  const result = await run(
+    `const all = await Promise.all(Array.from({ length: 50 }, () => tools.math.add({})));
+     return all.length;`,
+    async () => ({ type: "result", json }),
+    { limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 } },
+  );
+  expect(result).toMatchObject({ type: "failed", error: "InternalError: out of memory" });
+});
+
 test("a built-in function that never returns ends too, and blocks nobody", async () => {
   let ticks = 0;
   const timer = setInterval(() => (ticks += 1), 10);
@@ -298,7 +346,7 @@ test("calls that still wait when a program ends never run for the next one", asy
       `for (let a = 0; a < 5000; a += 1) tools.math.add({ a, b: 1 }); throw new Error("Stop");`,
       quick,
       // The calls take a slow machine more than the usual half second.
-      { limits: { timeoutMs: 5000, memoryBytes: 16 * 1024 * 1024, outputBytes: 10_000 } },
+      { limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 } },
     );
     expect(stopped).toMatchObject({ type: "failed", error: "Error: Stop" });
     const next = await run(`return await tools.math["slow-sum"]({ a: 1, b: 1 });`, async (call) => {

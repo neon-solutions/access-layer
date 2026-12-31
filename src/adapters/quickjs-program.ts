@@ -1,6 +1,7 @@
 import variant from "@jitl/quickjs-singlefile-mjs-release-sync";
 import {
   newQuickJSWASMModuleFromVariant,
+  newVariant,
   Scope,
   type QuickJSHandle,
   type QuickJSWASMModule,
@@ -8,8 +9,48 @@ import {
 
 import type { CodeResult, CodeRun, ToolOutcome } from "./contracts.ts";
 
-let loading: Promise<QuickJSWASMModule> | undefined;
-const loadModule = () => (loading ??= newQuickJSWASMModuleFromVariant(variant));
+const WASM_PAGE_BYTES = 65_536;
+/** What this build of QuickJS asks for when it starts. */
+const INITIAL_PAGES = 256;
+
+interface Sandbox {
+  readonly memoryBytes: number;
+  readonly quickjs: Promise<QuickJSWASMModule>;
+  /** The memory could not grow. QuickJS writes to a wrong address when it then copies a text. */
+  full: boolean;
+}
+
+/**
+ * The size of the WebAssembly memory is the limit, because this build of QuickJS does not enforce
+ * `setMemoryLimit`.
+ */
+const newSandbox = (memoryBytes: number): Sandbox => {
+  const wasmMemory = new WebAssembly.Memory({
+    initial: INITIAL_PAGES,
+    maximum: Math.floor(memoryBytes / WASM_PAGE_BYTES),
+  });
+  const grow = wasmMemory.grow.bind(wasmMemory);
+  wasmMemory.grow = (pages) => {
+    try {
+      return grow(pages);
+    } catch (cause) {
+      sandbox.full = true;
+      throw cause;
+    }
+  };
+  const quickjs = newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }));
+  const sandbox: Sandbox = { memoryBytes, quickjs, full: false };
+  return sandbox;
+};
+
+/** One for all programs of a thread, until one of them fills it. */
+let current: Sandbox | undefined;
+const sandboxFor = (memoryBytes: number) => {
+  if (!current || current.full || current.memoryBytes !== memoryBytes) {
+    current = newSandbox(memoryBytes);
+  }
+  return current;
+};
 
 export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
   /** `json` has at most `MAX_ARGUMENT_CHARACTERS`. */
@@ -103,17 +144,17 @@ export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
   `The program computed for more than ${timeoutMs / 1000} seconds`;
 
 /**
- * Runs one program in a new QuickJS runtime with its own memory limit. `intact` is false when
- * QuickJS broke during the cleanup, which happens after programs that needed a lot of memory.
+ * Runs one program in a new QuickJS runtime. `intact` is false when the program filled the memory
+ * or QuickJS broke during the cleanup, so that nothing else runs in this thread.
  */
 export const runProgram = async (
   run: Program,
 ): Promise<{ readonly result: CodeResult; readonly intact: boolean }> => {
-  const quickjs = await loadModule();
+  const sandbox = sandboxFor(run.limits.memoryBytes);
+  const quickjs = await sandbox.quickjs;
   const runtime = quickjs.newRuntime();
   const logs: Array<string> = [];
   let logged = 0;
-  runtime.setMemoryLimit(run.limits.memoryBytes);
   runtime.setMaxStackSize(512 * 1024);
   // Only the time that the program itself computes counts. Waiting for a tool does not.
   let sliceEnds = Date.now() + run.limits.timeoutMs;
@@ -234,8 +275,11 @@ export const runProgram = async (
     const outOfTime = () => computed >= run.limits.timeoutMs;
     /** The program can put code into what it throws, so reading an error counts as computing. */
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
-      const reason = slice(() => describeError(context.dump(thrown)));
+      const thrownText = slice(() => describeError(context.dump(thrown)));
       thrown.dispose();
+      // Without memory for an error object, QuickJS throws `null`.
+      const reason =
+        sandbox.full && thrownText === "null" ? "InternalError: out of memory" : thrownText;
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
       // `stream` leaves out a character that the limit cuts in two.
@@ -307,7 +351,7 @@ export const runProgram = async (
     for (const handle of handles) if (handle.alive) handle.dispose();
     contexts.dispose();
     runtime.dispose();
-    return { result, intact: true };
+    return { result, intact: !sandbox.full };
   } catch {
     return { result, intact: false };
   }
