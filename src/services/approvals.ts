@@ -43,7 +43,10 @@ export interface CallToApprove {
   readonly grantId: string;
   readonly capability: string;
   readonly arguments: Readonly<Record<string, unknown>>;
-  /** Names one call of one execution, so that an approval can't serve another call. */
+  /**
+   * Names one call of one execution, or the agent that gets access, so that an approval can't
+   * serve another one.
+   */
   readonly callRef: string;
 }
 

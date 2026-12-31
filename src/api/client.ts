@@ -2,7 +2,7 @@ import { Effect, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 
 import { agentCalls } from "./agent-api.ts";
-import type { AccessRequest, AgentAccess, Secret, UpdateSecret } from "./schema.ts";
+import type { AccessRequest, AgentAccess, Grant, Secret, UpdateSecret } from "./schema.ts";
 
 export { agentApi, waitForApproval } from "./agent-api.ts";
 
@@ -32,6 +32,20 @@ export interface AgentClient {
     /** Leave it out to ask for access until somebody revokes it. */
     readonly expiresInMinutes?: number;
   }) => Promise<ReadonlyArray<AccessRequest>>;
+  /**
+   * Gives another agent access that this agent may use itself without approval and without limits.
+   * This agent needs the grant `agents.grant`.
+   */
+  readonly grantAccess: (input: {
+    /** The name of the other agent. */
+    readonly agent: string;
+    readonly capabilities: readonly [string, ...Array<string>];
+    readonly reason: string;
+    /** `required` asks a person before each use. Default `auto`. */
+    readonly approval?: "auto" | "required";
+    /** Without it, the access lasts as long as your own, or until somebody revokes it. */
+    readonly expiresInMinutes?: number;
+  }) => Promise<ReadonlyArray<Grant>>;
 }
 
 /** Lets a program read its own secrets at runtime. */
@@ -51,5 +65,6 @@ export const createAgentClient = (options: AgentClientOptions): AgentClient => {
     callTool: (server, tool, args = {}) =>
       run((agent) => agent.callTool(server, tool, JSON.parse(JSON.stringify(args)))),
     requestAccess: (input) => run((agent) => agent.requestAccess(input)),
+    grantAccess: (input) => run((agent) => agent.grantAccess(input)),
   };
 };

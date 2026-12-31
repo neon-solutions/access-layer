@@ -38,14 +38,15 @@ export const MAX_CAPABILITY = 300;
 
 /**
  * `secrets.read.<project>.<NAME>`, `secrets.write.<project>.<NAME>` or `tools.<server>.<tool>`.
- * The last segment may be `*`, and `secrets.read.*` covers every project.
+ * The last segment may be `*`. `secrets.read.*` covers every project, and `tools.*` every server.
+ * An agent with `agents.grant` can pass its own access on to other agents.
  */
 export const Capability = Schema.String.check(
   Schema.isPattern(
-    /^(?:secrets\.(?:read|write)\.(?:\*|[a-z][a-z0-9_-]*\.(?:\*|[A-Za-z_][A-Za-z0-9_]*))|tools\.[a-z][a-z0-9_-]*\.(?:\*|[^\s*]+))$/u,
+    /^(?:secrets\.(?:read|write)\.(?:\*|[a-z][a-z0-9_-]*\.(?:\*|[A-Za-z_][A-Za-z0-9_]*))|tools\.(?:\*|[a-z][a-z0-9_-]*\.(?:\*|[^\s*]+))|agents\.grant)$/u,
     {
       message:
-        "Expected secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME> or tools.<server>.<tool>",
+        "Expected secrets.read.<project>.<NAME>, secrets.write.<project>.<NAME>, tools.<server>.<tool> or agents.grant",
     },
   ),
   Schema.isMaxLength(MAX_CAPABILITY),
@@ -377,16 +378,35 @@ export const NewGrant = Schema.Struct({
 });
 export type NewGrant = typeof NewGrant.Type;
 
-/** The same access to several things. A person confirms it once. */
 /** One transaction holds the audit log of the organization while it saves all of them. */
 export const MAX_GRANTS = 100;
 
+/** The same access to several things. A person confirms it once. */
 export const NewGrants = Schema.Struct({
   capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(MAX_GRANTS)),
   approval: Schema.optionalKey(ApprovalMode),
   expiresInMinutes: Schema.optionalKey(Minutes),
   reason: Schema.optionalKey(Reason),
 });
+
+/** Every tool and secret, also the ones that somebody adds later. */
+export const EVERYTHING = ["tools.*", "secrets.read.*", "secrets.write.*"] as const;
+
+export const FullAccess = Schema.Struct({
+  approval: Schema.optionalKey(ApprovalMode),
+  reason: Schema.optionalKey(Reason),
+});
+
+/** What an agent passes on to another agent. */
+export const PassedOnAccess = Schema.Struct({
+  /** The name of the other agent. An agent that registered itself can have a longer one. */
+  agent: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
+  capabilities: Schema.NonEmptyArray(Capability).check(Schema.isMaxLength(20)),
+  approval: Schema.optionalKey(ApprovalMode),
+  expiresInMinutes: Schema.optionalKey(Minutes),
+  reason: Schema.NonEmptyString.check(Schema.isMaxLength(1000)),
+});
+export type PassedOnAccess = typeof PassedOnAccess.Type;
 
 export const AccessRequest = Schema.Struct({
   id: Schema.String,

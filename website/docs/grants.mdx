@@ -13,6 +13,25 @@ A new agent starts with no grants. Open **Agents**, select an agent and click **
 | `tools.github.*`               | Every tool on that server               |
 | `secrets.read.billing.API_KEY` | Read one value                          |
 | `secrets.write.billing.*`      | Create or change secrets in one project |
+| `tools.*`, `secrets.read.*`    | Every server, every project             |
+| `agents.grant`                 | Give access to other agents             |
+
+## Give an agent everything
+
+Choose **Use everything** under **Grant access**. The agent gets all tools and secrets, including the ones that you add later. This replaces its other grants for tools and secrets, also the ones that ask for approval or limit arguments.
+
+## Let an agent give access to others
+
+Choose **Give access to other agents** for an agent that directs others. It can then give them access without a request to you:
+
+```bash
+access-layer grant reports secrets.read.billing.API_KEY --reason "Monthly report" --for 8h
+```
+
+- It can pass on only what it may use itself, without approval and without limits on arguments, and never for longer than it has it.
+- It cannot pass on `agents.grant`, and it cannot change its own access.
+- The other agent keeps the access when you end the access of the agent that gave it. The agent's page and the audit log show where it came from.
+- With approval **Each time**, you confirm every grant that it makes.
 
 ## Limit arguments
 

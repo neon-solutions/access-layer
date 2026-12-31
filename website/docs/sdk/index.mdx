@@ -44,6 +44,19 @@ await agent.requestAccess({
 });
 ```
 
+## Give access to another agent
+
+An agent with the grant [`agents.grant`](/grants#let-an-agent-give-access-to-others) passes on access that it has itself. `agent` is the name of the other agent.
+
+```js
+await agent.grantAccess({
+  agent: "reports",
+  capabilities: ["secrets.read.billing.API_KEY"],
+  reason: "Monthly report",
+  expiresInMinutes: 480,
+});
+```
+
 ## Call a tool
 
 After you [connect the GitHub server](/gateway) and receive the grant, replace the repository and issue with yours.

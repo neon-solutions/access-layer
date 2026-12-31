@@ -5,12 +5,19 @@ import {
   Conflict,
   Forbidden,
   type InvalidRequest,
-  type NotFound,
+  NotFound,
   type SecretExpired,
   Unavailable,
   UpstreamError,
 } from "../api/errors.ts";
-import type { AgentAccess, ApprovalMode, Secret, UpdateSecret } from "../api/schema.ts";
+import type {
+  AgentAccess,
+  ApprovalMode,
+  Grant,
+  PassedOnAccess,
+  Secret,
+  UpdateSecret,
+} from "../api/schema.ts";
 import { Settings } from "../config.ts";
 import {
   covers,
@@ -21,11 +28,12 @@ import {
   secretCapability,
   toolCapability,
 } from "../core/capability.ts";
+import { passOnUntil } from "../core/delegation.ts";
 import { canonicalJson, mapStrings, truncate } from "../core/json.ts";
 import { redactor, secretPath } from "../core/references.ts";
 import { Connections, type ToolFailed } from "../downstream/connections.ts";
 import type { ServerRow, StoredTool } from "../downstream/server-row.ts";
-import { agentActor, type AgentIdentity } from "./agents.ts";
+import { agentActor, type AgentIdentity, Agents } from "./agents.ts";
 import { Approvals } from "./approvals.ts";
 import { Audit } from "./audit.ts";
 import { Grants } from "./grants.ts";
@@ -33,6 +41,18 @@ import { Secrets } from "./secrets.ts";
 import { Servers } from "./servers.ts";
 
 const LOGGED_ARGUMENTS = 4000;
+/** The right of an agent to pass its access on to other agents. */
+const GRANT_CAPABILITY = "agents.grant";
+/** How many names the answer for a wrong name has. */
+const SUGGESTED_AGENTS = 50;
+
+const noGrant = (capability: string) =>
+  `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`;
+
+const actionOf = (capability: string) => {
+  if (capability === GRANT_CAPABILITY) return "agent.grant";
+  return capability.startsWith("tools.") ? "tool.call" : "secret.access";
+};
 /**
  * Characters of the arguments of all calls that run or wait for an approval. As objects they can
  * take almost 30 times as much memory.
@@ -99,11 +119,18 @@ export class Gateway extends Context.Service<
     readonly writeSecret: (
       input: SecretTarget & CallOptions & { readonly changes: UpdateSecret },
     ) => Effect.Effect<Secret, Refusal | NotFound | InvalidRequest | Conflict>;
+    /** Gives another agent access that this agent has itself, and never more than that. */
+    readonly passOn: (input: {
+      readonly agent: AgentIdentity;
+      readonly access: PassedOnAccess;
+      readonly waitMs?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<Grant>, Refusal | NotFound | InvalidRequest>;
   }
 >()("access-layer/Gateway") {
   static readonly make = Effect.gen(function* () {
     const settings = yield* Settings;
     const audit = yield* Audit;
+    const agents = yield* Agents;
     const grants = yield* Grants;
     const approvals = yield* Approvals;
     const secrets = yield* Secrets;
@@ -153,11 +180,17 @@ export class Gateway extends Context.Service<
       audit.record({
         organizationId: agent.organizationId,
         actor: agentActor(agent),
-        action: capability.startsWith("tools.") ? "tool.call" : "secret.access",
+        action: actionOf(capability),
         target: capability,
         outcome: "denied",
         detail,
       });
+
+    /** The grants that count, or none when the credential of the agent is restricted to others. */
+    const rulesFor = ({ agentId, only }: AgentIdentity, capability: string) =>
+      only === undefined || only.some((limit) => covers(limit, capability))
+        ? grants.active({ agentId, capability })
+        : Effect.succeed([]);
 
     const authorize: (
       input: CallOptions & {
@@ -172,9 +205,7 @@ export class Gateway extends Context.Service<
         yield* refused(agent, capability, { expired: true });
         return yield* new Forbidden({ message: "This agent expired" });
       }
-      const permitted =
-        agent.only === undefined || agent.only.some((limit) => covers(limit, capability));
-      const rules = permitted ? yield* grants.active({ agentId: agent.agentId, capability }) : [];
+      const rules = yield* rulesFor(agent, capability);
       const decision = decide(rules, capability, input.arguments);
       if (!decision.allowed) {
         yield* refused(
@@ -189,7 +220,7 @@ export class Gateway extends Context.Service<
           message:
             decision.violated.length > 0
               ? `The grant for ${capability} allows only ${decision.violated.map(([argument, constraint]) => describeConstraint(argument, constraint)).join("; ")}`
-              : `No grant allows ${capability}. Ask for it with request_access or \`access-layer request\`.`,
+              : noGrant(capability),
         });
       }
       const { grant } = decision;
@@ -261,6 +292,57 @@ export class Gateway extends Context.Service<
     const listing = Effect.fn("gateway.listing")(function* (agent: AgentIdentity) {
       return approvalsFor(agent, yield* grants.active({ agentId: agent.agentId }));
     });
+
+    const recipient = Effect.fn("gateway.recipient")(function* (
+      { agentId, organizationId }: AgentIdentity,
+      name: string,
+    ) {
+      const others = (yield* agents.list({ organizationId })).filter(({ id }) => id !== agentId);
+      const [target, second] = others.filter((other) => other.name === name);
+      if (!target) {
+        const names = others.slice(0, SUGGESTED_AGENTS).map((other) => other.name);
+        return yield* new NotFound({
+          message: `There is no other agent with the name ${name}. Agents: ${names.join(", ") || "none"}`,
+        });
+      }
+      if (second) {
+        return yield* new NotFound({
+          message: `Several agents have the name ${name}. Somebody has to rename them first.`,
+        });
+      }
+      return target;
+    });
+
+    /** Until when this agent has each capability that it wants to pass on. */
+    const passable = Effect.fn("gateway.passable")(function* (
+      { only }: AgentIdentity,
+      own: ReadonlyArray<Grant>,
+      capabilities: ReadonlyArray<string>,
+    ) {
+      // The right to decide about access stays with the agents that a person chose.
+      if (capabilities.includes(GRANT_CAPABILITY)) {
+        return yield* new Forbidden({ message: `Only a person can grant ${GRANT_CAPABILITY}.` });
+      }
+      const missing: Array<string> = [];
+      const wanted: Array<{ readonly capability: string; readonly until: number }> = [];
+      for (const capability of new Set(capabilities)) {
+        const permitted = only === undefined || only.some((limit) => covers(limit, capability));
+        const until = permitted ? passOnUntil(own, capability) : undefined;
+        if (until === undefined) missing.push(capability);
+        else wanted.push({ capability, until });
+      }
+      if (missing.length > 0) {
+        return yield* new Forbidden({
+          message: `You can pass on only what you may use yourself without approval and without limits. Not possible: ${missing.join(", ")}`,
+        });
+      }
+      return wanted;
+    });
+
+    const activeGrants = (agentId: string) =>
+      Effect.map(grants.list({ agentId }), (all) =>
+        all.filter(({ status }) => status === "active"),
+      );
 
     return Gateway.of({
       tools: Effect.fn("gateway.tools")(function* ({ agent }) {
@@ -402,6 +484,65 @@ export class Gateway extends Context.Service<
                 : secrets.create({ ...target, ...changes, value }),
             ),
           );
+      }),
+      passOn: Effect.fn("gateway.pass_on")(function* ({ agent, access, waitMs }) {
+        const { agentId, organizationId } = agent;
+        const { capabilities, agent: name, reason, ...options } = access;
+        const logDenied = () => refused(agent, GRANT_CAPABILITY, { agent: name, capabilities });
+        // Without the right, the answer does not say which agents exist.
+        if ((yield* rulesFor(agent, GRANT_CAPABILITY)).length === 0) {
+          yield* logDenied();
+          return yield* new Forbidden({ message: noGrant(GRANT_CAPABILITY) });
+        }
+        const { id: targetId } = yield* recipient(agent, name);
+        // Nobody should have to approve something that cannot work.
+        yield* passable(agent, yield* activeGrants(agentId), capabilities).pipe(
+          Effect.tapErrorTag("Forbidden", logDenied),
+        );
+        const right = yield* authorize({
+          agent,
+          capability: GRANT_CAPABILITY,
+          arguments: access,
+          // The person approves this agent, and not another one that gets the same name.
+          callRef: targetId,
+          waitMs,
+        });
+        return yield* Effect.gen(function* () {
+          yield* grants.lock([agentId, targetId]);
+          // Somebody can have changed both agents since the first check.
+          const target = yield* recipient(agent, name);
+          if (target.id !== targetId) {
+            return yield* new NotFound({
+              message: `Another agent has the name ${name} now. Send the request again.`,
+            });
+          }
+          const own = yield* activeGrants(agentId);
+          const wanted = yield* passable(agent, own, capabilities);
+          const rights = yield* grants.active({ agentId, capability: GRANT_CAPABILITY });
+          const decision = decide(rights, GRANT_CAPABILITY, access);
+          const current = own.find((grant) => grant.id === right.id);
+          if (!current || !decision.allowed || decision.grant.id !== right.id) {
+            return yield* new Forbidden({
+              message: `Your grant for ${GRANT_CAPABILITY} changed. Send the request again.`,
+            });
+          }
+          return yield* Effect.forEach(wanted, ({ capability, until }) =>
+            grants.add({
+              organizationId,
+              agentId: target.id,
+              agentName: target.name,
+              grant: { ...options, capability, reason: `From ${agent.name}: ${reason}` },
+              expiresBy: Math.min(
+                until,
+                current.expiresAt === null ? Infinity : Date.parse(current.expiresAt),
+                agent.endsAt?.getTime() ?? Infinity,
+              ),
+              userId: null,
+              actor: agentActor(agent),
+            }),
+          );
+          // The entry of a refusal comes after the transaction, which takes back its own entries.
+        }).pipe(audit.together, Effect.tapErrorTag("Forbidden", logDenied));
       }),
     });
   });

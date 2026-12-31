@@ -14,7 +14,7 @@ import {
   type Unavailable,
   type UpstreamError,
 } from "./errors.ts";
-import type { AccessRequest, AgentAccess, Secret, UpdateSecret } from "./schema.ts";
+import type { AccessRequest, AgentAccess, Grant, Secret, UpdateSecret } from "./schema.ts";
 
 export {
   ApprovalPending,
@@ -27,7 +27,7 @@ export {
   Unavailable,
   UpstreamError,
 } from "./errors.ts";
-export type { AccessRequest, AgentAccess, Secret } from "./schema.ts";
+export type { AccessRequest, AgentAccess, Grant, Secret } from "./schema.ts";
 
 export interface AgentClientOptions {
   /** Such as `https://access.example.com`. */
@@ -79,6 +79,23 @@ export interface AgentClientOperations {
     /** Leave it out to ask for access until somebody revokes it. */
     readonly expiresInMinutes?: number;
   }) => Effect.Effect<ReadonlyArray<AccessRequest>, AgentClientError>;
+  /**
+   * Gives another agent access that this agent may use itself without approval and without limits.
+   * This agent needs the grant `agents.grant`.
+   */
+  readonly grantAccess: (input: {
+    /** The name of the other agent. */
+    readonly agent: string;
+    readonly capabilities: readonly [string, ...Array<string>];
+    readonly reason: string;
+    /** `required` asks a person before each use. Default `auto`. */
+    readonly approval?: "auto" | "required";
+    /** Without it, the access lasts as long as your own, or until somebody revokes it. */
+    readonly expiresInMinutes?: number;
+  }) => Effect.Effect<
+    ReadonlyArray<Grant>,
+    AgentClientError | ApprovalPending | Forbidden | NotFound
+  >;
 }
 
 /** Leaves out fields that are not set, as every JSON client does. */
@@ -124,6 +141,7 @@ const makeClient = Effect.fn("agent_client.make")(function* (options: AgentClien
       return yield* calls.callTool(server, tool, yield* toJson(args));
     }),
     requestAccess: Effect.fn("agent_client.request_access")((input) => calls.requestAccess(input)),
+    grantAccess: Effect.fn("agent_client.grant_access")((input) => calls.grantAccess(input)),
   };
   return operations;
 });

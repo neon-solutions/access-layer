@@ -66,6 +66,10 @@ export const agentHandlers = HttpApiBuilder.group(
             actor: agentActor(agent),
           }),
         ),
+      grant: ({ query, payload }) =>
+        Effect.flatMap(CurrentAgent, (agent) =>
+          gateway.passOn({ agent, access: payload, waitMs: waitMs(query) }),
+        ),
       approval: ({ params }) =>
         CurrentAgent.pipe(
           Effect.flatMap(({ agentId }) => approvals.status({ approvalId: params.id, agentId })),

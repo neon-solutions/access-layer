@@ -36,7 +36,7 @@ curl --fail-with-body "$ACCESS_LAYER_URL/api/v1/agent/tools/github/issue_read?wa
   -d '{"arguments":{"owner":"acme","repo":"api","method":"get","issue_number":7}}'
 ```
 
-Secret reads, writes and tool calls accept `waitSeconds` between 0 and 55. An HTTP 409 with `_tag` set to `ApprovalPending` includes `approvalId` and `approvalUrl`. Show the URL to the reviewer. Check `GET /agent/approvals/{id}` and repeat the identical operation once approved. Possible states are `pending`, `approved`, `denied`, `used` and `expired`.
+Secret reads, writes, tool calls and `POST /agent/grants` accept `waitSeconds` between 0 and 55. An HTTP 409 with `_tag` set to `ApprovalPending` includes `approvalId` and `approvalUrl`. Show the URL to the reviewer. Check `GET /agent/approvals/{id}` and repeat the identical operation once approved. Possible states are `pending`, `approved`, `denied`, `used` and `expired`.
 
 ## Request access
 

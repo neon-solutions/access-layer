@@ -89,6 +89,10 @@ export interface RequestDecision {
 export class Grants extends Context.Service<
   Grants,
   {
+    /** Nobody else changes the access of these agents until the open transaction ends. */
+    readonly lock: (
+      agentIds: readonly [string, ...Array<string>],
+    ) => Effect.Effect<void, Unavailable>;
     /** Grants that count right now. */
     readonly active: (input: {
       readonly agentId: string;
@@ -103,7 +107,8 @@ export class Grants extends Context.Service<
         readonly grant: NewGrant;
         /** An approval can only last until the original grant ends, even mid-minute. */
         readonly expiresBy?: number;
-        readonly userId: string;
+        /** `null` when an agent passes its access on. */
+        readonly userId: string | null;
         readonly actor: Actor;
       },
     ) => Effect.Effect<Grant, InvalidRequest | Unavailable>;
@@ -223,6 +228,11 @@ export class Grants extends Context.Service<
     });
 
     return Grants.of({
+      lock: Effect.fn("grants.lock")(function* (agentIds) {
+        // The order keeps two agents that give each other access from waiting for each other.
+        yield* sql`select id from agent where id in ${sql.in(agentIds)}
+          order by id for no key update`;
+      }, orUnavailable("Locking the agents")),
       active,
       list: Effect.fn("grants.list")(function* ({ agentId }) {
         const now = yield* Clock.currentTimeMillis;
@@ -238,7 +248,7 @@ export class Grants extends Context.Service<
       add: Effect.fn("grants.add")(function* (input) {
         const now = yield* Clock.currentTimeMillis;
         const { grant } = input;
-        const row: GrantRow & { granted_by_name: string } = {
+        const row: GrantRow & { granted_by_name: string | null } = {
           id: newId("grt"),
           agentId: input.agentId,
           capability: grant.capability,
@@ -247,7 +257,7 @@ export class Grants extends Context.Service<
           status: "active",
           reason: grant.reason ?? null,
           grantedBy: input.userId,
-          granted_by_name: input.actor.name,
+          granted_by_name: input.userId === null ? null : input.actor.name,
           expiresAt: expiry(now, grant.expiresInMinutes, input.expiresBy),
           createdAt: new Date(now),
         };
@@ -278,6 +288,11 @@ export class Grants extends Context.Service<
         return toGrant(row, now);
       }, audit.together),
       revoke: Effect.fn("grants.revoke")(function* (input) {
+        yield* lockAgent(
+          sql,
+          sql`(select id from agent where id = ${input.agentId}
+            and "organizationId" = ${input.organizationId})`,
+        ).pipe(orUnavailable("Revoking the grant"));
         const now = new Date(yield* Clock.currentTimeMillis);
         const revoked = yield* sql<{ capability: string }>`update "agentCapabilityGrant"
           set status = 'revoked', "updatedAt" = ${now}

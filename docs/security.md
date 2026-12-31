@@ -40,6 +40,17 @@ Programs run in QuickJS, compiled to WebAssembly, with limits on time, memory an
 
 When a call needs an approval that nobody gives in time, the program is put aside. `resume` starts it again from the top, with the same tools, time and random numbers, and gives it the answers of its finished calls in the same order as before. So it takes the same path, and no call goes out twice. When the server stopped during a call, nobody knows if that call took effect. The program gets an error for it, and access-layer does not repeat it. Only the agent that started a program can resume it, for 24 hours.
 
+## Agents that give access to others
+
+An agent with the grant `agents.grant` decides about the access of other agents. A person allows this once, like any other grant. When that grant asks for approval, a person also confirms each time that the agent gives access, unless they approve every use for a while. These rules hold for every grant that the agent makes:
+
+- It has the access itself, no part of it asks for approval or limits arguments, and its credential is not restricted to less.
+- The grant gets the earliest end that its own access, its right to give access, and the agent itself have at that moment. Revoking or deleting one of them later does not end the grants that it gave. Find those in the audit log under this agent, and revoke them on the pages of the other agents.
+- It cannot give `agents.grant` to another agent, or change its own access.
+- The audit log has an entry with the agent as the one who acted, also when it tried to pass on what it may not.
+
+A lasting grant replaces the one that the other agent has for the same capability. So it can remove an approval or a limit, or add an approval. A text that tricks this agent can give access to other agents, and the member who owns this agent can use it to give its access to their own other agents. Grant `agents.grant` only to an agent that you would trust with everything it can use.
+
 ## Approvals
 
 A person reads the arguments of a call and answers it. An approval serves one call: this agent, this tool, these arguments, and this place in the program. It works for one hour, and only once, also when equal calls come at the same time. The order of the arguments does not matter. The pages for approvals and the page of an agent show some characters as escapes such as `\u0435`, because an agent can use them to make a name look like another one, or to move the end of a value out of sight. These are all characters outside ASCII in limits and in the names of arguments. In the values of arguments, they are the invisible ones and, except for the usual space, the ones that Chrome draws as blank.

@@ -26,6 +26,7 @@ import {
   CreateProject,
   CreateSecret,
   CreateServer,
+  FullAccess,
   Grant,
   McpServer,
   Minutes,
@@ -35,6 +36,7 @@ import {
   NewPasskey,
   Note,
   Overview,
+  PassedOnAccess,
   Passkey,
   PasskeySetup,
   Project,
@@ -315,6 +317,13 @@ class AgentsGroup extends HttpApiGroup.make("agents")
       success: Schema.Array(Grant),
       error: [NotFound, Unavailable],
     }),
+    /** Replaces all grants for tools and secrets, so that no narrower one asks or limits. */
+    HttpApiEndpoint.post("grantEverything", "/agents/:id/grants/everything", {
+      params: byId,
+      payload: FullAccess,
+      success: Schema.Array(Grant),
+      error: [NotFound, Unavailable],
+    }),
     HttpApiEndpoint.delete("revokeGrant", "/agents/:id/grants/:grantId", {
       params: { id: Schema.String, grantId: Schema.String },
       success: Schema.Struct({ stillAllowedBy: Schema.Array(Schema.String) }),
@@ -459,6 +468,12 @@ class AgentGroup extends HttpApiGroup.make("agent")
       }),
       success: Schema.Array(AccessRequest),
       error: Unavailable,
+    }),
+    HttpApiEndpoint.post("grant", "/grants", {
+      query: { waitSeconds: WaitSeconds },
+      payload: PassedOnAccess,
+      success: Schema.Array(Grant),
+      error: [ApprovalPending, Forbidden, NotFound, Unavailable],
     }),
     HttpApiEndpoint.get("approval", "/approvals/:id", {
       params: byId,

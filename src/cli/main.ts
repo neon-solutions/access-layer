@@ -7,7 +7,7 @@ import { VERSION } from "../version.ts";
 import { Connection } from "./connection.ts";
 import { Credentials } from "./credentials.ts";
 import { ExitWith } from "./exit.ts";
-import { login, logout, request, whoami } from "./login.ts";
+import { grant, login, logout, request, whoami } from "./login.ts";
 import {
   exportUi,
   generateKey,
@@ -33,6 +33,7 @@ const accessLayer = Command.make("access-layer").pipe(
         secrets.pipe(Command.provide(Connection.layer)),
         run.pipe(Command.provide(Connection.layer)),
         request.pipe(Command.provide(Connection.layer)),
+        grant.pipe(Command.provide(Connection.layer)),
       ],
     },
     {
