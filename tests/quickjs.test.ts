@@ -29,7 +29,7 @@ const add: CodeRun["callTool"] = async ({ arguments: args }) => {
   return { type: "result", json: JSON.stringify({ sum: Number(a) + Number(b) }) };
 };
 
-test("the QuickJS module can run another program after WebAssembly memory grows", async () => {
+test("a program goes on after WebAssembly memory grows", async () => {
   let sent = 0;
   const program = (code: string) =>
     runProgram({
@@ -47,20 +47,19 @@ test("the QuickJS module can run another program after WebAssembly memory grows"
       onCompute: () => {},
     });
 
-  // Keep this as the first direct run on a fresh module. Both the tool list and the
-  // pending promises affect which allocation first grows the WebAssembly heap.
+  // Both the tool list and the pending promises affect which allocation first grows the memory.
   expect(await program("for (let a = 0; a < 12000; a++) tools.math.add({ a, b: 1 });")).toEqual({
     result: { type: "completed", value: null, logs: [] },
-    intact: true,
+    reusable: false,
   });
   expect(sent).toBe(12_000);
   expect(await program('await null; return "x".repeat(24_000_000).length;')).toEqual({
     result: { type: "completed", value: 24_000_000, logs: [] },
-    intact: true,
+    reusable: false,
   });
   expect(await program("return await tools.math.add({ a: 1, b: 2 });")).toEqual({
     result: { type: "completed", value: { sum: 3 }, logs: [] },
-    intact: true,
+    reusable: true,
   });
 });
 
@@ -186,7 +185,7 @@ test("a program gets no more memory than its limit, whatever it fills", async ()
   for (const fill of programs) {
     expect(await run(`const all = []; ${fill} return all.length;`, undefined, { limits })).toEqual({
       type: "failed",
-      error: "InternalError: out of memory",
+      error: expect.stringMatching(/out of memory|no memory left/u),
       logs: [],
     });
   }
@@ -194,20 +193,41 @@ test("a program gets no more memory than its limit, whatever it fills", async ()
   expect(await run(below, undefined, { limits })).toMatchObject({ value: 30_000_000 });
 });
 
-test("a program can catch that its memory is full, and then nothing else runs in that thread", async () => {
-  const start = (code: string) =>
-    runProgram({
-      code,
+test("how much memory a program has does not depend on the programs before it", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 };
+  const allocate = (bytes: number) =>
+    run(`return new Uint8Array(${bytes}).length;`, undefined, { limits });
+  for (const bytes of [40_000_000, 58_000_000, 60_000_000, 64_000_000]) {
+    const alone = await quickJsRuntime().run({
+      code: `return new Uint8Array(${bytes}).length;`,
       tools: [],
       callTool: async () => ({ type: "result", json: "null" }),
       seed: { now: 1, random: 1 },
-      limits: { timeoutMs: 5000, memoryBytes: 32 * 1024 * 1024, outputBytes: 10_000 },
-      onCompute: () => {},
+      limits,
+      signal: new AbortController().signal,
     });
-  expect(await start("return 1;")).toMatchObject({ intact: true });
-  expect(
-    await start("try { new Uint8Array(40_000_000); } catch (error) { return error.message; }"),
-  ).toEqual({ result: { type: "completed", value: "out of memory", logs: [] }, intact: false });
+    for (const before of [1000, 45_000_000, 59_000_000, 100_000_000]) {
+      await allocate(before);
+      expect(await allocate(bytes)).toEqual(alone);
+    }
+  }
+});
+
+test("a program can catch that its memory is full", async () => {
+  for (const bytes of [100_000_000, 2_147_483_647]) {
+    const result = await run(
+      `try { new Uint8Array(${bytes}); } catch (error) { return error.message; }`,
+    );
+    expect(result).toEqual({ type: "completed", value: "out of memory", logs: [] });
+  }
+});
+
+test("a limit below what QuickJS needs to start is an error", async () => {
+  const limits = { timeoutMs: 500, memoryBytes: 8 * 1024 * 1024, outputBytes: 10_000 };
+  expect(await run("return 1", undefined, { limits })).toMatchObject({
+    type: "failed",
+    error: expect.stringContaining("QuickJS needs 16 MB of memory"),
+  });
 });
 
 test("tool answers that do not fit together end the program with an error", async () => {
@@ -346,7 +366,7 @@ test("calls that still wait when a program ends never run for the next one", asy
       `for (let a = 0; a < 5000; a += 1) tools.math.add({ a, b: 1 }); throw new Error("Stop");`,
       quick,
       // The calls take a slow machine more than the usual half second.
-      { limits: { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 10_000 } },
+      { limits: { timeoutMs: 5000, memoryBytes: 16 * 1024 * 1024, outputBytes: 10_000 } },
     );
     expect(stopped).toMatchObject({ type: "failed", error: "Error: Stop" });
     const next = await run(`return await tools.math["slow-sum"]({ a: 1, b: 1 });`, async (call) => {

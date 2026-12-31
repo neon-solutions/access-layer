@@ -60,14 +60,14 @@ const close = (id: number) => {
 
 /**
  * One program at a time. The thread that started this one takes care of that. A failure of QuickJS
- * itself ends this thread, because its WebAssembly module can be broken after that.
+ * itself ends this thread.
  */
 port.on("message", async (message: ToWorker) => {
   if (message.type !== "run") {
     close(message.id)?.(message.outcome);
     return sendCalls();
   }
-  const { result, intact: reusable } = await runProgram({
+  const { result, reusable } = await runProgram({
     ...message,
     onCompute: (leftMs) => send({ type: "computing", leftMs }),
     callTool: ({ server, name, json }) =>
