@@ -57,10 +57,19 @@ const newQuickJs = async (memoryBytes: number) => {
     throw new Error(`QuickJS needs 16 MB of memory, and the limit is ${memoryBytes} bytes`);
   }
   const memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum });
+  // Only the last request counts. QuickJS first asks for more than it needs, and then for less.
+  let refused = false;
+  const grow = memory.grow.bind(memory);
+  memory.grow = (pages) => {
+    refused = true;
+    const before = grow(pages);
+    refused = false;
+    return before;
+  };
   const quickjs = await newQuickJSWASMModuleFromVariant(
     newVariant(checkedVariant, { wasmMemory: memory }),
   );
-  return { quickjs, memory };
+  return { quickjs, memory, isFull: () => refused };
 };
 
 export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
@@ -104,7 +113,10 @@ const prelude = (run: Program) => `
   const show = (value) => {
     if (typeof value === "string") return value;
     if (value instanceof Error) return value.stack ? value.name + ": " + value.message : String(value);
-    try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+    try { return JSON.stringify(value) ?? String(value); } catch (error) {
+      if (error === null || error?.message === "out of memory") throw error;
+      return String(value);
+    }
   };
   const write = (...values) => log(values.map(show).join(" "));
   globalThis.console = { log: write, info: write, warn: write, error: write, debug: write };
@@ -132,11 +144,11 @@ const prelude = (run: Program) => `
 })();
 `;
 
+const hasMessage = (value: unknown): value is { readonly message: unknown } =>
+  typeof value === "object" && value !== null && "message" in value;
+
 const describeError = (value: unknown): string => {
-  if (value === null) {
-    return "The program threw null. QuickJS does that too when it has no memory left for an error.";
-  }
-  if (typeof value === "object" && "message" in value) {
+  if (hasMessage(value)) {
     const name = "name" in value && typeof value.name === "string" ? value.name : "Error";
     return `${name}: ${String(value.message)}`;
   }
@@ -164,7 +176,7 @@ export const tooSlow = ({ timeoutMs }: CodeRun["limits"]) =>
 export const runProgram = async (
   run: Program,
 ): Promise<{ readonly result: CodeResult; readonly reusable: boolean }> => {
-  const { quickjs, memory } = await newQuickJs(run.limits.memoryBytes);
+  const { quickjs, memory, isFull } = await newQuickJs(run.limits.memoryBytes);
   const runtime = quickjs.newRuntime();
   const logs: Array<string> = [];
   let logged = 0;
@@ -209,7 +221,10 @@ export const runProgram = async (
 
   const newAnswer = (text: string) => {
     try {
-      return context.newString(text);
+      const handle = context.newString(text);
+      // The text was copied in, and QuickJS had no memory for a string of its own.
+      if (context.typeof(handle) !== "string") throw new OutOfMemory();
+      return handle;
     } catch (cause) {
       if (!(cause instanceof OutOfMemory)) throw cause;
       const error = "The tool answered, and the program has no memory left for the answer";
@@ -286,7 +301,11 @@ export const runProgram = async (
     const outOfTime = () => computed >= run.limits.timeoutMs;
     /** The program can put code into what it throws, so reading an error counts as computing. */
     const failed = (thrown: QuickJSHandle, prefix = ""): CodeResult => {
-      const reason = slice(() => describeError(context.dump(thrown)));
+      const dumped: unknown = slice(() => context.dump(thrown));
+      // Without memory, QuickJS throws `null`, or an error that has no message.
+      const full =
+        isFull() && !hasMessage(dumped) ? "The program has no memory left. It threw " : "";
+      const reason = `${full}${describeError(dumped)}`;
       thrown.dispose();
       const error = outOfTime() ? tooSlow(run.limits) : `${prefix}${reason}`;
       const bytes = Buffer.from(error).subarray(0, run.limits.outputBytes);
@@ -351,8 +370,11 @@ export const runProgram = async (
     }
   };
   const result = await compute().catch((cause: unknown): CodeResult => {
-    if (!(cause instanceof OutOfMemory)) throw cause;
-    return { type: "failed", error: describeError(cause), logs };
+    // QuickJS does not check every allocation of its own, and then ends with a trap.
+    const outOfMemory =
+      cause instanceof OutOfMemory || (cause instanceof WebAssembly.RuntimeError && isFull());
+    if (!outOfMemory) throw cause;
+    return { type: "failed", error: describeError(new OutOfMemory()), logs };
   });
   return { result, reusable: memory.buffer.byteLength === INITIAL_PAGES * WASM_PAGE_BYTES };
 };

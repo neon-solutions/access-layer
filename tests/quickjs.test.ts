@@ -230,20 +230,21 @@ test("a program can catch that a tool answer does not fit, and keeps its logs", 
     type: "result",
     json: JSON.stringify("x".repeat(1_900_000)),
   });
-  // At every size, either the answer fits or the program hears that it does not.
+  // It fits up to 52 MB. At 55 MB its text fits, and what `JSON.parse` makes of it does not.
   for (let megabytes = 40; megabytes <= 61; megabytes += 3) {
     const result = await run(
       `console.log("before");
        const held = new Uint8Array(${megabytes} * 1_000_000);
-       const text = await tools.math.add({}).catch((error) => error.message);
-       return [held.length, text.slice(0, 60)];`,
+       const got = await tools.math.add({}).then((text) => text.length, (error) => error.message);
+       return [held.length, got];`,
       answer,
       { limits },
     );
-    const text = expect.stringMatching(/^x+$|no memory left|out of memory/u);
+    const noMemory = "The tool answered, and the program has no memory left for the answer";
+    const got = megabytes <= 52 ? 1_900_000 : megabytes === 55 ? "out of memory" : noMemory;
     expect(result).toEqual({
       type: "completed",
-      value: [megabytes * 1_000_000, text],
+      value: [megabytes * 1_000_000, got],
       logs: ["before"],
     });
   }
@@ -283,6 +284,33 @@ test("a text that a program hands out is whole, or the program hears that memory
   }
   // Otherwise the sizes above miss the point where memory ends.
   expect([...outcomes].toSorted()).toEqual(["completed", "failed"]);
+});
+
+test("a program that fills the last bytes ends with an error about memory and keeps its logs", async () => {
+  const limits = { timeoutMs: 5000, memoryBytes: 64 * 1024 * 1024, outputBytes: 100_000 };
+  const text = "界".repeat(10_000);
+  const full = expect.stringMatching(/out of memory|no memory left/u);
+  const failed = { type: "failed", error: full, logs: ["before"] };
+  const seen = new Set<string>();
+  for (let held = 58_000_000; held <= 61_700_000; held += 100_000) {
+    const start = `const text = "界".repeat(10000); console.log("before");
+      globalThis.held = new Uint8Array(${held});`;
+    const [small, logged, thrown] = await Promise.all([
+      run(
+        `${start} const all = []; for (let i = 0; i < 100000; i += 1) all.push({ i });`,
+        undefined,
+        { limits },
+      ),
+      run(`${start} console.log({ text }); return 42;`, undefined, { limits }),
+      run(`${start} throw { message: text };`, undefined, { limits }),
+    ]);
+    expect(small).toEqual(failed);
+    const whole = { type: "completed", value: 42, logs: ["before", JSON.stringify({ text })] };
+    expect([whole, failed]).toContainEqual(logged);
+    expect([{ ...failed, error: `Error: ${text}` }, failed]).toContainEqual(thrown);
+    seen.add(logged.type);
+  }
+  expect([...seen].toSorted()).toEqual(["completed", "failed"]);
 });
 
 test("tool answers that do not fit together end the program with an error", async () => {
