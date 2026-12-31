@@ -231,16 +231,20 @@ export const runProgram = async (
     return answer;
   };
 
+  const newText = (text: string) => {
+    const handle = context.newString(text);
+    // The text was copied in, and QuickJS had no memory for a string of its own.
+    if (context.typeof(handle) !== "string") throw new OutOfMemory();
+    return handle;
+  };
+
   const newAnswer = (text: string) => {
     try {
-      const handle = context.newString(text);
-      // The text was copied in, and QuickJS had no memory for a string of its own.
-      if (context.typeof(handle) !== "string") throw new OutOfMemory();
-      return handle;
+      return newText(text);
     } catch (cause) {
       if (!(cause instanceof OutOfMemory)) throw cause;
       const error = "The tool answered, and the program has no memory left for the answer";
-      return context.newString(JSON.stringify({ error }));
+      return newText(JSON.stringify({ error }));
     }
   };
 
