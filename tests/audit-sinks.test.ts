@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { canonicalJson } from "../src/core/json.ts";
 import { optionsFromEnv } from "../src/env.ts";
 import { type AuditEvent, createAccessLayer, otlp } from "../src/index.ts";
+import { startServices } from "./oracles/services.ts";
 import { BASE_URL, SECRET, startApp } from "./support/app.ts";
 import { emptyDatabase } from "./support/database.ts";
 import { listen } from "./support/downstream.ts";
@@ -166,6 +169,8 @@ describe("the audit log at an OTLP endpoint", () => {
       [otlp({ url: first.url, name: "" })],
       [nameless],
       [otlp({ url: first.url, name: "1" }), JSON.parse('{ "name": 1 }')],
+      // Postgres stores both as the same text.
+      [otlp({ url: first.url, name: "a\uD800" }), otlp({ url: first.url, name: "a\uFFFD" })],
     ]) {
       expect(() =>
         createAccessLayer({
@@ -176,6 +181,51 @@ describe("the audit log at an OTLP endpoint", () => {
         }),
       ).toThrow("name of its own");
     }
+  });
+});
+
+describe("a host that ends each request", () => {
+  it("comes to an organization that waits, however many others come", async () => {
+    const services = await startServices({ withSinks: true });
+    open.push(services);
+    const { Audit, AuditDelivery, run, sinks } = services;
+    const known = new Set<string>();
+    const delivered: Array<string> = [];
+    let hanging = 0;
+    sinks.first = async ([entry], { signal: stop }) => {
+      const id = entry?.organizationId ?? "";
+      if (known.has(id)) return void delivered.push(id);
+      known.add(id);
+      hanging += 1;
+      await new Promise((resolve) => stop.addEventListener("abort", resolve));
+      hanging -= 1;
+    };
+    const record = (organizationId: string) =>
+      Effect.flatMap(Audit, (audit) =>
+        audit.record({
+          organizationId,
+          actor: { type: "system", id: null, name: "Test" },
+          action: "test",
+          target: "",
+        }),
+      );
+    await run(record("waits"));
+    for (let requests = 0; requests < 4; requests += 1) {
+      const others = [1, 2, 3, 4].map((index) => `other ${requests} ${index}`);
+      await run(Effect.forEach(others, record));
+      await run(
+        Effect.gen(function* () {
+          const { deliver } = yield* AuditDelivery;
+          const request = yield* Effect.forkChild(deliver.pipe(Effect.timeoutOption("45 seconds")));
+          while (request.pollUnsafe() === undefined) {
+            yield* TestClock.withLive(Effect.sleep("5 millis"));
+            // As many as it sends at once.
+            if (hanging === 4) yield* TestClock.adjust("45 seconds");
+          }
+        }),
+      );
+    }
+    expect(delivered).toContain("waits");
   });
 });
 
@@ -236,6 +286,18 @@ describe("otlp()", () => {
       const numbers = collector.taken.map((record) => Number(attributesOf(record)["audit.seq"]));
       expect(numbers).toEqual(events.map(({ seq }) => seq).filter((seq) => seq !== 12));
     }
+  });
+
+  it("asks for fewer entries when the endpoint took only the first of them", async () => {
+    const { url, taken } = await startCollector((records) => {
+      if (records.length > 1) return new Response("Too large", { status: 413 });
+      return taken.length > 0 ? new Response("Slow down", { status: 429 }) : undefined;
+    });
+    const writing = otlp({ url }).write([event(1), event(2)], { signal });
+    await expect(writing).rejects.toMatchObject({
+      name: "TimeoutError",
+      message: expect.stringContaining("The OTLP endpoint answered 429: Slow down"),
+    });
   });
 
   it("reports the entries that the endpoint took and dropped", async () => {

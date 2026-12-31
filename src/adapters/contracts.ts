@@ -110,7 +110,7 @@ export interface AuditRejection {
 export interface AuditSink {
   /**
    * The database keeps under this name which entries the sink has. A sink with a new name gets the
-   * log from the first entry on.
+   * log from the first entry on. It can have letters, digits, `.`, `_` and `-`.
    */
   readonly name: string;
   /**

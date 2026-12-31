@@ -97,10 +97,17 @@ export class AuditDelivery extends Context.Service<
         return { id, position: Number(seq), timeouts } satisfies Lease;
       });
 
-      const release = (sink: string, org: string, id: string, timeouts: number | null) =>
-        sql`update al_audit_sink
-          set lease = null, timeouts = coalesce(${timeouts}::integer, timeouts)
+      const release = Effect.fnUntraced(function* (
+        sink: string,
+        org: string,
+        id: string,
+        timeouts: number | null,
+      ) {
+        const now = new Date(yield* Clock.currentTimeMillis);
+        yield* sql`update al_audit_sink
+          set lease = null, leased_until = ${now}, timeouts = coalesce(${timeouts}::integer, timeouts)
           where sink = ${sink} and org_id = ${org} and lease = ${id}`;
+      });
 
       /**
        * Sends the entries up to `newest`. Without this end, an organization that never stops writing
@@ -162,8 +169,10 @@ export class AuditDelivery extends Context.Service<
             select h.org_id, h.seq as newest from al_audit_head h
             left join al_audit_sink s on s.sink = ${sink.name} and s.org_id = h.org_id
             where h.seq > coalesce(s.seq, 0)
-            -- A host that ends each request would get no further than the ones that hang.
-            order by s.leased_until nulls first`;
+            -- A host that ends each request gets no further than the first ones that hang, so the one
+            -- that waits longest comes first.
+            order by coalesce(s.leased_until, (
+              select at from al_audit a where a.org_id = h.org_id order by a.seq limit 1))`;
           const [, unfinished] = yield* Effect.partition(
             behind,
             ({ org_id, newest }) => catchUp(sink, org_id, newest),
