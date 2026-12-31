@@ -42,7 +42,7 @@ import type { Actor } from "../../src/services/audit.ts";
 import { sharedServices } from "./shared.ts";
 import { attemptAsync, byCheckpoint } from "./support.ts";
 
-const services = sharedServices();
+const services = sharedServices({ withSinks: true });
 afterAll(services.close);
 
 let lastOrganization = 0;

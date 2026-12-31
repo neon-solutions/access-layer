@@ -12,9 +12,10 @@ import { emptyDatabase } from "../support/database.ts";
 
 /**
  * The services on a real database, with a clock that the test moves. All histories share the
- * database, and each one has agents of its own.
+ * database, and each one has agents of its own. The delivery to sinks sleeps on that clock too, so
+ * only an oracle about the sinks has them.
  */
-export const startServices = async () => {
+export const startServices = async (options: { readonly withSinks?: boolean } = {}) => {
   const database = await emptyDatabase();
   const { app, owner } = await startApp({ storage: database.storage, baseUrl: BASE_URL });
   const [person] =
@@ -35,10 +36,12 @@ export const startServices = async () => {
     ),
   );
   const delivery = AuditDelivery.layer({
-    sinks: [
-      { name: "first", write: (events, options) => sinks.first(events, options) },
-      { name: "second", write: (events, options) => sinks.second(events, options) },
-    ],
+    sinks: options.withSinks
+      ? [
+          { name: "first", write: (events, { signal }) => sinks.first(events, { signal }) },
+          { name: "second", write: (events, { signal }) => sinks.second(events, { signal }) },
+        ]
+      : [],
   });
   const services = Layer.mergeAll(Grants.layer, Approvals.layer).pipe(
     Layer.provideMerge(Audit.layer),
