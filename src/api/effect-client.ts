@@ -90,7 +90,7 @@ export interface AgentClientOperations {
     readonly reason: string;
     /** `required` asks a person before each use. Default `auto`. */
     readonly approval?: "auto" | "required";
-    /** Leave it out for access until somebody revokes it. */
+    /** Without it, the access lasts as long as your own, or until somebody revokes it. */
     readonly expiresInMinutes?: number;
   }) => Effect.Effect<
     ReadonlyArray<Grant>,

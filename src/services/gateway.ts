@@ -497,14 +497,18 @@ export class Gateway extends Context.Service<
           waitMs,
         });
         return yield* Effect.gen(function* () {
+          yield* grants.lock([agentId, (yield* recipient(agent, name)).id]);
+          // Somebody can have changed both agents since the first check.
           const target = yield* recipient(agent, name);
-          yield* grants.lock([agentId, target.id]);
-          // Somebody can have changed the access of this agent since the first check.
           const own = yield* activeGrants(agentId);
           const wanted = yield* passable(agent, own, capabilities);
+          const rights = yield* grants.active({ agentId, capability: GRANT_CAPABILITY });
+          const decision = decide(rights, GRANT_CAPABILITY, access);
           const current = own.find(({ id }) => id === right.id);
-          if (!current) {
-            return yield* new Forbidden({ message: `Your grant for ${GRANT_CAPABILITY} ended` });
+          if (!current || !decision.allowed || decision.grant.id !== right.id) {
+            return yield* new Forbidden({
+              message: `Your grant for ${GRANT_CAPABILITY} changed. Send the request again.`,
+            });
           }
           return yield* Effect.forEach(wanted, ({ capability, until }) =>
             grants.add({

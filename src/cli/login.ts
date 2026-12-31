@@ -159,7 +159,7 @@ export const grant = Command.make(
     ),
     for: Flag.String("for").pipe(
       Flag.withDescription(
-        "How long the agent gets it, such as 1h or 7d. Without it, access stays until revoked.",
+        "How long the agent gets it, such as 1h or 7d. Without it, as long as you have it yourself, or until somebody revokes it.",
       ),
       Flag.optional,
     ),

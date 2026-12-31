@@ -248,7 +248,7 @@ export class Grants extends Context.Service<
       add: Effect.fn("grants.add")(function* (input) {
         const now = yield* Clock.currentTimeMillis;
         const { grant } = input;
-        const row: GrantRow & { granted_by_name: string } = {
+        const row: GrantRow & { granted_by_name: string | null } = {
           id: newId("grt"),
           agentId: input.agentId,
           capability: grant.capability,
@@ -257,7 +257,7 @@ export class Grants extends Context.Service<
           status: "active",
           reason: grant.reason ?? null,
           grantedBy: input.userId,
-          granted_by_name: input.actor.name,
+          granted_by_name: input.userId === null ? null : input.actor.name,
           expiresAt: expiry(now, grant.expiresInMinutes, input.expiresBy),
           createdAt: new Date(now),
         };

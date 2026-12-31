@@ -241,6 +241,46 @@ describe("an agent that gives access to other agents", () => {
     ]);
   });
 
+  it("does not outlast a shorter right that starts at the same time", async () => {
+    const target = await app.createAgent([], "Shortened");
+    const lead = await giver([{ capability: KEY }], "Shortening");
+    const [{ org_id }] = await database.query("select org_id from al_audit_head");
+    await lead.call("GET", "/access");
+    const body = { agent: "Shortened", capabilities: [KEY], reason: "Why" };
+    const [short, given] = await database.overlap(org_id, [
+      () =>
+        app.owner("POST", `/api/v1/agents/${lead.id}/grants`, { ...RIGHT, expiresInMinutes: 5 }),
+      () => lead.call("POST", "/grants", body),
+    ]);
+    const { body: entries } = await app.owner("GET", "/api/v1/audit?limit=2");
+    const [current] = await activeGrants(target.id);
+    // PGlite can run them in any order.
+    expect([
+      [403, "agent.grant", undefined],
+      [200, "grant.create", null],
+      [200, "grant.create", short?.body.expiresAt],
+    ]).toContainEqual([given?.status, entries[0].action, current?.expiresAt]);
+    const lasting = entries[0].actorName === "Shortening" && current?.expiresAt === null;
+    expect(lasting).toBe(false);
+  });
+
+  it("gives nothing to an agent that somebody deletes at the same time", async () => {
+    const target = await app.createAgent([], "Deleted");
+    const lead = await giver([{ capability: KEY }], "Deleting");
+    const [{ org_id }] = await database.query("select org_id from al_audit_head");
+    await lead.call("GET", "/access");
+    const [, given] = await database.overlap(org_id, [
+      () => app.owner("DELETE", `/api/v1/agents/${target.id}`),
+      () => lead.call("POST", "/grants", { agent: "Deleted", capabilities: [KEY], reason: "Why" }),
+    ]);
+    expect([200, 404]).toContain(given?.status);
+    const left = await database.query(
+      `select id from "agentCapabilityGrant" where "agentId" = $1 and status = 'active'`,
+      [target.id],
+    );
+    expect(left).toEqual([]);
+  });
+
   it("logs a refusal after the answer of a person", async () => {
     const lead = await app.createAgent(
       [{ ...RIGHT, approval: "required" }, { capability: KEY }],

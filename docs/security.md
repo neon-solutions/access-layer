@@ -47,7 +47,7 @@ An agent with the grant `agents.grant` decides about the access of other agents,
 - It has the access itself, no part of it asks for approval or limits arguments, and its credential is not restricted to less.
 - The grant ends no later than its own access, its right to give access, and the agent itself.
 - It cannot give `agents.grant` to another agent, or change its own access.
-- The audit log has an entry with the agent as the one who acted, also for a refused try.
+- The audit log has an entry with the agent as the one who acted, also when it tried to pass on what it may not.
 
 It can replace a grant of another agent that asks for approval with one that does not, when it has that access itself. A text that tricks this agent can therefore give access to other agents. Grant `agents.grant` only to an agent that you would trust with everything it can use.
 
