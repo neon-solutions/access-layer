@@ -29,11 +29,15 @@ export const SecretDialog = ({
   readonly project?: string | undefined;
   readonly onClose: () => void;
 }) => {
-  // The server creates `default` with its first secret.
-  const choices = projects.some(({ slug }) => slug === "default")
-    ? projects
-    : [{ slug: "default", name: "Default" }, ...projects];
   const [project, setProject] = useState(initialProject ?? "default");
+  const [added, setAdded] = useState<ReadonlyArray<Project>>([]);
+  const names = new Map(
+    // The server creates `default` with its first secret, and loading `projects` again can fail.
+    [{ slug: "default", name: "Default" }, ...added, ...projects].map(({ slug, name }) => [
+      slug,
+      name,
+    ]),
+  );
   const [isAddingProject, setIsAddingProject] = useState(false);
   const valueId = useId();
   const [isVisible, setIsVisible] = useState(false);
@@ -106,12 +110,15 @@ export const SecretDialog = ({
               id="project"
               value={project}
               onChange={setProject}
-              options={choices.map(({ slug, name }) => ({ value: slug, label: name }))}
+              options={[...names].map(([value, label]) => ({ value, label }))}
             />
           </Field>
           {isAddingProject ? (
             <ProjectDialog
-              onSaved={({ slug }) => setProject(slug)}
+              onSaved={(saved) => {
+                setAdded([...added, saved]);
+                setProject(saved.slug);
+              }}
               onClose={() => setIsAddingProject(false)}
             />
           ) : null}

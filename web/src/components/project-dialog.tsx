@@ -10,7 +10,6 @@ export const ProjectDialog = ({
   onSaved,
   onClose,
 }: {
-  /** Changes this project, or creates one. */
   readonly project?: Project | undefined;
   readonly onSaved?: (project: Project) => void;
   readonly onClose: () => void;
@@ -36,7 +35,7 @@ export const ProjectDialog = ({
       pending={save.isPending}
       error={save.error}
       onSubmit={(data) =>
-        // Unlike `onDone`, this waits for the new list of projects, and a canceled dialog skips it.
+        // Unlike `onDone`, this does not run after somebody cancels.
         save.mutate(data, {
           onSuccess: (saved) => {
             onSaved?.(saved);
