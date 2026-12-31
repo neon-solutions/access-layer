@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { canonicalJson } from "../src/core/json.ts";
 import { optionsFromEnv } from "../src/env.ts";
 import { type AuditEvent, createAccessLayer, otlp } from "../src/index.ts";
+import { Audit } from "../src/services/audit.ts";
 import { startServices } from "./oracles/services.ts";
 import { BASE_URL, SECRET, startApp } from "./support/app.ts";
 import { emptyDatabase } from "./support/database.ts";
@@ -204,11 +205,47 @@ describe("the audit log at an OTLP endpoint", () => {
   });
 });
 
+const addEntry = (organizationId: string) =>
+  Effect.flatMap(Audit, (audit) =>
+    audit.record({
+      organizationId,
+      actor: { type: "system", id: null, name: "Test" },
+      action: "test",
+      target: "",
+    }),
+  );
+
+describe("a sink that was down", () => {
+  it("gets more entries at once again", async () => {
+    const services = await startServices({ withSinks: true });
+    open.push(services);
+    const { AuditDelivery, run, sinks } = services;
+    const sizes: Array<number> = [];
+    let isDown = true;
+    sinks.first = async (events) => {
+      if (isDown) throw new DOMException("No answer", "TimeoutError");
+      // The services come with an organization that has an entry too.
+      if (events[0]?.organizationId === "org_1") sizes.push(events.length);
+    };
+    const organizations = Array.from({ length: 300 }, () => "org_1");
+    await run(Effect.forEach(organizations, addEntry));
+    const deliver = Effect.flatMap(AuditDelivery, (delivery) => delivery.deliver);
+    for (let attempts = 0; attempts < 9; attempts += 1) await run(deliver);
+    isDown = false;
+    await run(deliver);
+    expect(sizes).toEqual([
+      ...[1, 2, 4, 7, 13].flatMap((size) => Array.from({ length: 10 }, () => size)),
+      25,
+      5,
+    ]);
+  });
+});
+
 describe("a host that ends each request", () => {
   it("comes to an organization that waits, however many others come", async () => {
     const services = await startServices({ withSinks: true });
     open.push(services);
-    const { Audit, AuditDelivery, run, sinks } = services;
+    const { AuditDelivery, run, sinks } = services;
     const known = new Set<string>();
     const delivered: Array<string> = [];
     let hanging = 0;
@@ -220,19 +257,10 @@ describe("a host that ends each request", () => {
       await new Promise((resolve) => stop.addEventListener("abort", resolve));
       hanging -= 1;
     };
-    const record = (organizationId: string) =>
-      Effect.flatMap(Audit, (audit) =>
-        audit.record({
-          organizationId,
-          actor: { type: "system", id: null, name: "Test" },
-          action: "test",
-          target: "",
-        }),
-      );
-    await run(record("waits"));
+    await run(addEntry("waits"));
     for (let requests = 0; requests < 4; requests += 1) {
       const others = [1, 2, 3, 4].map((index) => `other ${requests} ${index}`);
-      await run(Effect.forEach(others, record));
+      await run(Effect.forEach(others, addEntry));
       await run(
         Effect.gen(function* () {
           const { deliver } = yield* AuditDelivery;

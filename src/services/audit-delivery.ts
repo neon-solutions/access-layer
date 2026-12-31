@@ -27,6 +27,10 @@ class SinkFailed extends Schema.TaggedError<SinkFailed>()("SinkFailed", {
 class SinkBusy extends Schema.TaggedError<SinkBusy>()("SinkBusy", {}) {}
 
 const BATCH = 100;
+/** With this many timeouts, a batch has one entry. */
+const MOST_TIMEOUTS = 8;
+/** A sink that takes this many batches in a row gets larger ones, as it does after an outage. */
+const WRITES_UNTIL_LARGER = 10;
 /** Longer than a write can take, so that only a server that stopped loses its lease. */
 const LEASE_MS = 3 * 60_000;
 const ORGANIZATIONS_AT_ONCE = 4;
@@ -41,8 +45,8 @@ interface Lease {
   readonly id: string;
   /** The last entry that the sink has. */
   readonly position: number;
-  /** Writes in a row that took too long, with the one that comes now. */
-  readonly timeouts: number;
+  /** It halves the batch each time, and the write that comes now counts as one until its end. */
+  timeouts: number;
 }
 
 /** What the database keeps as `timeouts`, or null for what it has. */
@@ -89,7 +93,7 @@ export class AuditDelivery extends Context.Service<
           values (${sink}, ${org}, 0, ${id}, ${yield* leaseEnd}, 1)
           on conflict (sink, org_id) do update
             set lease = excluded.lease, leased_until = excluded.leased_until,
-              timeouts = s.timeouts + 1
+              timeouts = least(s.timeouts + 1, ${MOST_TIMEOUTS}::integer)
             where s.lease is null or s.leased_until < ${new Date(yield* Clock.currentTimeMillis)}
           returning seq, timeouts`.pipe(
           Effect.flatMap(([taken]) => (taken ? Effect.succeed(taken) : new SinkBusy())),
@@ -116,10 +120,10 @@ export class AuditDelivery extends Context.Service<
       const catchUp = (sink: AuditSink, org: string, newest: number) =>
         Effect.acquireUseRelease(
           lease(sink.name, org),
-          Effect.fnUntraced(function* ({ id, ...held }) {
+          Effect.fnUntraced(function* (held) {
             let { position } = held;
-            const batch = Math.max(1, Math.ceil(BATCH / 2 ** (held.timeouts - 1)));
-            for (;;) {
+            for (let writes = 1; ; writes += 1) {
+              const batch = Math.ceil(BATCH / 2 ** (held.timeouts - 1));
               const rows = yield* sql<AuditRow>`select * from al_audit
                 where org_id = ${org} and seq > ${position} and seq <= ${newest}
                 order by seq limit ${batch}`;
@@ -145,12 +149,14 @@ export class AuditDelivery extends Context.Service<
                 );
               }
               position = last.seq;
+              if (writes % WRITES_UNTIL_LARGER === 0)
+                held.timeouts = Math.max(1, held.timeouts - 1);
               // When the host ends the next write, that one had only the rest of the time. It comes
               // first the next time, and counts then.
               yield* sql`update al_audit_sink
                 set seq = ${position}, leased_until = ${yield* leaseEnd},
                   timeouts = ${held.timeouts - 1}
-                where sink = ${sink.name} and org_id = ${org} and lease = ${id} returning seq`.pipe(
+                where sink = ${sink.name} and org_id = ${org} and lease = ${held.id} returning seq`.pipe(
                 // A host can stop a server for longer than its lease and then let it go on.
                 Effect.filterOrFail(
                   (saved) => saved.length > 0,
