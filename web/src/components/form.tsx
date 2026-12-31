@@ -142,8 +142,13 @@ export const FormDialog = ({
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         <FieldGroup className="gap-5">{children}</FieldGroup>
-        {error ? <FieldError>{error.message}</FieldError> : null}
-        <DialogFooter className="sticky -bottom-4 bg-[color-mix(in_oklch,var(--muted)_50%,var(--popover))] max-sm:flex-row max-sm:*:flex-1">
+        <DialogFooter className="sticky -bottom-4 flex-wrap bg-[color-mix(in_oklch,var(--muted)_50%,var(--popover))] max-sm:flex-row max-sm:*:flex-1">
+          {/* Somebody can save from the top of a long form, where its end is out of sight. */}
+          {error ? (
+            <FieldError className="max-h-24 basis-full! overflow-y-auto wrap-anywhere">
+              {error.message}
+            </FieldError>
+          ) : null}
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

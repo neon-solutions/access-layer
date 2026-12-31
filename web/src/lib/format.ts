@@ -100,7 +100,11 @@ export const blockText = (value: string) => {
   const lines: Array<string> = [];
   let blank = 0;
   // Two backslashes, as in JSON, so that a written `\u200b` differs from an escaped character.
-  const text = withEscapes(value.replaceAll("\\", "\\\\"), INVISIBLE_IN_BLOCK);
+  const text = withEscapes(
+    // The usual line break of an email.
+    value.replaceAll("\r\n", "\n").replaceAll("\\", "\\\\"),
+    INVISIBLE_IN_BLOCK,
+  );
   for (const line of text.split("\n")) {
     blank = line.trim() === "" ? blank + 1 : 0;
     if (blank > 1) lines.push(`${lines.pop() ?? ""}\\n${line}`);

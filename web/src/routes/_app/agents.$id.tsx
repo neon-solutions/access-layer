@@ -168,7 +168,8 @@ const Agent = () => {
 
   const current = agent.grants.filter(({ status }) => status === "active" || status === "pending");
   const old = agent.grants.filter((grant) => !current.includes(grant));
-  const shown = showsOld ? [...current, ...old] : current;
+  const sorted = current.toSorted((left, right) => left.capability.localeCompare(right.capability));
+  const shown = showsOld ? [...sorted, ...old] : sorted;
   return (
     <Page
       title={agent.name}
@@ -205,9 +206,7 @@ const Agent = () => {
         ) : (
           <div className="space-y-6">
             {KINDS.map(({ prefix, label }) => {
-              const grants = shown
-                .filter(({ capability }) => capability.startsWith(prefix))
-                .toSorted((left, right) => left.capability.localeCompare(right.capability));
+              const grants = shown.filter(({ capability }) => capability.startsWith(prefix));
               return grants.length === 0 ? null : (
                 <div key={prefix}>
                   <h3 className="mb-2 text-sm text-muted-foreground">{label}</h3>

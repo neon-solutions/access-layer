@@ -44,8 +44,8 @@ describe("the text that a person reads before a decision", () => {
 
   it("shows a text with several lines as it is, and escapes what nobody sees", () => {
     expect(blockText("Hello Ada,\n\nGrüße 😀\nGrace")).toBe("Hello Ada,\n\nGrüße 😀\nGrace");
-    expect(blockText("one\u202etwo\u200b\r\n\tthree\u0008")).toBe(
-      "one\\u202etwo\\u200b\\u000d\n\\u0009three\\u0008",
+    expect(blockText("one\u202etwo\u200b\r\n\tthree\u0008\rfour")).toBe(
+      "one\\u202etwo\\u200b\n\\u0009three\\u0008\\u000dfour",
     );
     // What somebody wrote as an escape differs from the character itself.
     expect(blockText("a\nb\\u200b")).toBe("a\nb\\\\u200b");
