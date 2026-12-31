@@ -30,6 +30,8 @@ const add: CodeRun["callTool"] = async ({ arguments: args }) => {
   return { type: "result", json: JSON.stringify({ sum: Number(a) + Number(b) }) };
 };
 
+const NOT_LOGGED = "(a value that could not be logged)";
+
 test("a program goes on after WebAssembly memory grows", async () => {
   let sent = 0;
   const program = (code: string) =>
@@ -262,19 +264,17 @@ test("a thrown object that is too large to report says that memory was refused",
   });
 });
 
-test("the message of an error from toJSON is read once", async () => {
-  const code = `let reads = 0;
-    const error = { get message() { reads += 1; return "bad input"; } };
-    console.log({ toJSON() { throw error; } }); return reads;`;
-  expect(await run(code)).toMatchObject({ value: 1, logs: ["[object Object]"] });
-});
-
-test("a value whose toJSON throws null does not end the program", async () => {
-  expect(await run("console.log({ toJSON() { throw null; } }); return 42;")).toEqual({
-    type: "completed",
-    value: 42,
-    logs: ["(a value that could not be logged)"],
-  });
+test("a value that cannot be logged is named in the logs and does not end the program", async () => {
+  const errors = ["null", "{ get message() { throw null; } }", "new Error('no')"];
+  for (const error of errors) {
+    expect(await run(`console.log({ toJSON() { throw ${error}; } }); return 42;`)).toEqual({
+      type: "completed",
+      value: 42,
+      logs: [NOT_LOGGED],
+    });
+  }
+  const code = "const all = {}; all.self = all; console.log(all, { id: 10n }); return 42;";
+  expect(await run(code)).toMatchObject({ value: 42, logs: ["[object Object] [object Object]"] });
 });
 
 test("a limit below what QuickJS needs to start is an error", async () => {
@@ -337,14 +337,19 @@ test("a text that a program hands out is whole, or the program hears that memory
       ),
     ]);
     const failed = { type: "failed", error: full, logs: ["before"] };
-    expect([{ type: "completed", value: 42, logs: ["before", text] }, failed]).toContainEqual(
-      logged,
-    );
+    const logs = [
+      ["before", text],
+      ["before", NOT_LOGGED],
+    ];
+    expect([
+      ...logs.map((lines) => ({ type: "completed", value: 42, logs: lines })),
+      failed,
+    ]).toContainEqual(logged);
     expect([{ type: "completed", value: text, logs: ["before"] }, failed]).toContainEqual(returned);
     expect([{ type: "completed", value: 42, logs: ["before"] }, failed]).toContainEqual(called);
     const call = { server: "math", name: "add", arguments: { text } };
     expect(called.type === "completed" ? [[call]] : [[call], []]).toContainEqual(sent);
-    seen.logged.add(logged.type);
+    seen.logged.add(logged.logs.includes(text) ? "completed" : "failed");
     seen.returned.add(returned.type);
     seen.called.add(called.type);
   }
@@ -374,11 +379,12 @@ test("a program that fills the last bytes ends with an error about memory and ke
     ]);
     expect(small).toEqual(failed);
     const whole = { type: "completed", value: 42, logs: ["before", JSON.stringify({ text })] };
-    expect([whole, failed]).toContainEqual(logged);
+    const marked = { ...whole, logs: ["before", NOT_LOGGED] };
+    expect([whole, marked, failed]).toContainEqual(logged);
     expect([{ ...failed, error: `Error: ${text}` }, failed]).toContainEqual(thrown);
-    seen.add(logged.type);
+    seen.add(logged.logs.at(-1) === JSON.stringify({ text }) ? "whole" : "not whole");
   }
-  expect([...seen].toSorted()).toEqual(["completed", "failed"]);
+  expect([...seen].toSorted()).toEqual(["not whole", "whole"]);
 });
 
 test("tool answers that do not fit together end the program with an error", async () => {

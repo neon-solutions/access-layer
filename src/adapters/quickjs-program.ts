@@ -108,6 +108,8 @@ export type Program = Pick<CodeRun, "code" | "tools" | "seed" | "limits"> & {
   readonly onCompute: (leftMs: number | undefined) => void;
 };
 
+const NOT_LOGGED = "(a value that could not be logged)";
+
 /**
  * Runs inside the sandbox before the program. The time and the random numbers repeat, because a
  * resumed program has to make the same calls again.
@@ -139,10 +141,8 @@ const prelude = (run: Program) => `
     if (typeof value === "string") return value;
     if (value instanceof Error) return value.stack ? value.name + ": " + value.message : String(value);
     try { return JSON.stringify(value) ?? String(value); } catch (error) {
-      const message = error?.message;
-      if (message === "out of memory") throw error;
-      // Without memory for the error, QuickJS throws one that has no message, or \`null\`.
-      return message ? String(value) : "(a value that could not be logged)";
+      // JSON has no text for a cycle or a BigInt. Any other error can be about memory.
+      return error instanceof TypeError ? String(value) : ${JSON.stringify(NOT_LOGGED)};
     }
   };
   const write = (...values) => log(values.map(show).join(" "));
@@ -240,6 +240,16 @@ export const runProgram = async (
   let suspended = false;
   let wake: (() => void) | undefined;
 
+  /** An error from here could get lost, because QuickJS needs memory for it too. */
+  const readLine = (line: QuickJSHandle) => {
+    try {
+      return context.getString(line);
+    } catch (cause) {
+      if (!(cause instanceof OutOfMemory)) throw cause;
+      return NOT_LOGGED;
+    }
+  };
+
   /** Answers that the program did not get yet. */
   const inOrder = new Map<number, () => void>();
   const unordered: Array<() => void> = [];
@@ -325,7 +335,7 @@ export const runProgram = async (
       ),
     );
     const logHandle = context.newFunction("__log", (line) => {
-      const text = context.getString(line);
+      const text = readLine(line);
       // An empty line counts too, because each one takes memory.
       logged += Buffer.byteLength(text) + 1;
       if (logged <= run.limits.outputBytes) logs.push(text);
