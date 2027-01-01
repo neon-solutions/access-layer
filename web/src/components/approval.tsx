@@ -76,7 +76,7 @@ export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
   return (
     <div className="space-y-2">
       <p>
-        <span className="font-medium">{approval.agentName}</span>
+        <span className="font-medium">{approval.agentName}</span> requested this call
         {approval.status === "pending" ? (
           <span className="text-muted-foreground">
             {" "}

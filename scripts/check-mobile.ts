@@ -66,14 +66,18 @@ const check = (url: string) => {
   browser("click", `${dialog} pre + button`);
   const copied = `document.querySelector('[role="dialog"] [aria-label="Copied"]')`;
   browser("wait", "--fn", `${copied} || document.body.innerText.includes("Could not copy")`);
-  const granted = (permission: "clipboard-read" | "clipboard-write") =>
+  const success = browser("eval", `Boolean(${copied})`) === "true";
+  if (!success) {
+    // Chromium can deny a write even when the permission query says "granted".
+    const probe = `navigator.clipboard.writeText("clipboard check").then(() => true, () => false)`;
+    assert.equal(browser("eval", probe), "false", "Only the copy button failed to write");
+    console.log("Chromium denied clipboard writes. Checked the error message.");
+  } else if (
     browser(
       "eval",
-      `navigator.permissions.query({name: "${permission}"}).then(p => p.state === "granted")`,
-    ) === "true";
-  const success = browser("eval", `Boolean(${copied})`) === "true";
-  if (granted("clipboard-write")) assert(success, "Clipboard write failed with permission");
-  if (success && granted("clipboard-read")) {
+      `navigator.permissions.query({name: "clipboard-read"}).then(p => p.state === "granted")`,
+    ) === "true"
+  ) {
     const matches = `navigator.clipboard.readText().then(text => text === document.querySelector('[role="dialog"] pre').textContent)`;
     assert.equal(browser("eval", matches), "true", "Clipboard differs from the displayed URL");
   } else {
