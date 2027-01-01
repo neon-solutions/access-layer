@@ -126,10 +126,10 @@ export const FormDialog = ({
   <Dialog open={open} onOpenChange={onOpenChange} disablePointerDismissal>
     <DialogContent
       // The keyboard of a phone covers the lower half, so the form starts at the top there.
-      className={`max-h-[calc(100dvh-2rem)] overflow-y-auto max-sm:top-4 max-sm:translate-y-0 ${wide ? "sm:max-w-xl" : "sm:max-w-md"}`}
+      className={`scroll-pb-24 max-sm:top-4 max-sm:translate-y-0 ${wide ? "sm:max-w-xl" : "sm:max-w-md"}`}
     >
       <form
-        className="grid gap-5"
+        className="grid grid-cols-1 gap-5"
         onSubmit={(event) => {
           event.preventDefault();
           // A dialog inside another dialog's form would submit both.
@@ -142,7 +142,7 @@ export const FormDialog = ({
           {description ? <DialogDescription>{description}</DialogDescription> : null}
         </DialogHeader>
         <FieldGroup className="gap-5">{children}</FieldGroup>
-        <DialogFooter className="sticky -bottom-4 flex-wrap bg-[color-mix(in_oklch,var(--muted)_50%,var(--popover))] max-sm:flex-row max-sm:*:flex-1">
+        <DialogFooter className="sticky -bottom-4 z-10 flex-wrap [@media(max-height:24rem)]:static bg-[color-mix(in_oklch,var(--muted)_50%,var(--popover))] max-sm:flex-row max-sm:*:flex-auto">
           {/* Somebody can save from the top of a long form, where its end is out of sight. */}
           {error ? (
             <FieldError className="max-h-24 basis-full! overflow-y-auto wrap-anywhere">

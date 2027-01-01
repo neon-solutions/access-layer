@@ -5,7 +5,7 @@ import { Schema } from "effect";
 import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { Choice, Code, Copy, Filter, Status, Time } from "@/components/bits.tsx";
+import { Choice, Code, Copy, Filter, Snippet, Status, Time } from "@/components/bits.tsx";
 import { Empty, ItemRow, Page, Rows, Section } from "@/components/page.tsx";
 import { ProjectDialog } from "@/components/project-dialog.tsx";
 import { SecretDialog } from "@/components/secret-dialog.tsx";
@@ -79,12 +79,9 @@ const Revealed = ({
         <DialogHeader>
           <DialogTitle>{secret.path}</DialogTitle>
         </DialogHeader>
-        <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted p-2 pl-3">
-          <pre className="max-h-60 min-h-7 flex-1 overflow-auto py-1 font-mono text-[0.8rem] break-all whitespace-pre-wrap">
-            {secret.value}
-          </pre>
-          <Copy value={secret.value} />
-        </div>
+        <Snippet label="Copy secret value" preClassName="max-h-60">
+          {secret.value}
+        </Snippet>
         <p className="text-muted-foreground">
           The audit log has an entry about this. The dialog closes after 30 seconds.
         </p>
@@ -174,10 +171,20 @@ const SecretRow = ({
       ) : null
     }
   >
-    <div className="flex min-h-7 flex-wrap items-center gap-2">
-      <span className="font-mono text-[0.8rem] font-medium break-all">{secret.name}</span>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="inline-flex min-w-0 items-center gap-1">
+        <code className="min-w-0 text-[0.8rem] font-medium wrap-anywhere">{secret.name}</code>
+        <Copy
+          value={`${secret.project}/${secret.name}`}
+          label={`Copy secret path ${secret.project}/${secret.name}`}
+        />
+      </span>
       {secret.tags.map((tag) => (
-        <Badge key={tag} variant="secondary">
+        <Badge
+          key={tag}
+          variant="secondary"
+          className="h-auto max-w-full rounded-lg wrap-anywhere whitespace-normal"
+        >
           {tag}
         </Badge>
       ))}
@@ -260,7 +267,7 @@ const Secrets = () => {
       }
     >
       {secrets.length > 5 || isNarrowed || only !== "" ? (
-        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_14rem]">
           <Filter label="Search by name, project, tag or note" value={query} onChange={setQuery} />
           <Choice
             label="Which secrets"
@@ -285,45 +292,48 @@ const Secrets = () => {
           <Section
             key={project.slug}
             title={
-              <span className="flex items-center gap-2">
-                {project.name}
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 wrap-anywhere">{project.name}</span>
                 {project.slug === project.name ? null : <Code>{project.slug}</Code>}
               </span>
             }
             description={project.note}
             action={
-              isAdmin ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Actions for the project ${project.name}`}
-                      />
-                    }
-                  >
-                    <MoreHorizontalIcon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onClick={() => setOpen({ type: "secret", project: project.slug })}
+              <div className="flex shrink-0 items-center gap-1">
+                <Copy value={project.slug} label={`Copy project slug ${project.slug}`} />
+                {isAdmin ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Actions for the project ${project.name}`}
+                        />
+                      }
                     >
-                      Add secret
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setOpen({ type: "project", project })}>
-                      Edit project
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      variant="destructive"
-                      disabled={project.secrets > 0}
-                      onClick={() => setOpen({ type: "delete-project", project })}
-                    >
-                      Delete project
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null
+                      <MoreHorizontalIcon />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onClick={() => setOpen({ type: "secret", project: project.slug })}
+                      >
+                        Add secret
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setOpen({ type: "project", project })}>
+                        Edit project
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={project.secrets > 0}
+                        onClick={() => setOpen({ type: "delete-project", project })}
+                      >
+                        Delete project
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
+              </div>
             }
           >
             {mine.length === 0 ? (

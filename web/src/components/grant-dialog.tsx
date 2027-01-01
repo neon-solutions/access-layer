@@ -82,7 +82,7 @@ const Items = ({
       {shown.length === 0 ? (
         <p className="text-muted-foreground">{`Nothing matches "${query}".`}</p>
       ) : null}
-      <div className="max-h-64 divide-y overflow-y-auto rounded-lg border empty:hidden">
+      <div className="max-h-[min(16rem,40dvh)] divide-y overflow-y-auto rounded-lg border empty:hidden">
         {shown.map(({ name, hint }) => (
           <label
             key={name}
@@ -102,7 +102,7 @@ const Items = ({
               {name === "*" ? (
                 all
               ) : (
-                <span className="font-mono text-[0.8rem] break-all">{name}</span>
+                <span className="font-mono text-[0.8rem] wrap-anywhere">{name}</span>
               )}
               {hint ? <span className="line-clamp-1 text-muted-foreground">{hint}</span> : null}
             </span>
@@ -217,7 +217,7 @@ const GrantForm = ({
       error={grant.error}
       onSubmit={grant.mutate}
     >
-      <div className="grid gap-5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="grant-kind">Access</FieldLabel>
           <Choice id="grant-kind" value={kind} onChange={restart(setKind)} options={KINDS} />
@@ -270,7 +270,7 @@ const GrantForm = ({
           label="Argument limits"
           name="constraints"
           spellCheck={false}
-          className="font-mono text-[0.8rem]"
+          className="font-mono md:text-[0.8rem]"
           placeholder='{"owner": "acme", "repo": {"in": ["api", "web"]}}'
           hint="Optional. JSON with allowed values, or eq, in, not_in, min and max for each argument."
         />

@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { Schema } from "effect";
 
+import { Snippet } from "@/components/bits.tsx";
 import { PlainForm, text, TextField } from "@/components/form.tsx";
 import { Centered, PageLoading } from "@/components/page.tsx";
 import { callApi } from "@/lib/api.ts";
@@ -32,9 +33,7 @@ const Setup = () => {
         title="Open the setup link"
         description="Whoever runs this server creates the first account. Run this command with the server's environment and open the link that it prints:"
       >
-        <pre className="overflow-x-auto rounded-lg bg-muted p-3 font-mono text-[0.8rem]">
-          npx access-layer setup-link
-        </pre>
+        <Snippet label="Copy setup command">npx access-layer setup-link</Snippet>
       </Centered>
     );
   }

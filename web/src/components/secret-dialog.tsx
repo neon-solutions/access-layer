@@ -94,7 +94,7 @@ export const SecretDialog = ({
             title="Letters, digits and underscores"
           />
           <Field>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <FieldLabel htmlFor="project">Project</FieldLabel>
               <Button
                 type="button"
@@ -128,7 +128,7 @@ export const SecretDialog = ({
         </>
       )}
       <Field>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1">
           <FieldLabel htmlFor={valueId}>{secret ? "New value" : "Value"}</FieldLabel>
           <Button
             type="button"

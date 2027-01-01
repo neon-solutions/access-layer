@@ -4,7 +4,7 @@ import { useSuspenseQueries } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
-import { Code, Disclosure, Filter, Time } from "@/components/bits.tsx";
+import { Code, Copy, Disclosure, Filter, Snippet, Time } from "@/components/bits.tsx";
 import { ConfirmButton } from "@/components/form.tsx";
 import { Empty, Page, Section } from "@/components/page.tsx";
 import { ServerDialog } from "@/components/server-dialog.tsx";
@@ -17,12 +17,15 @@ import { meQuery, serverQuery } from "@/lib/queries.ts";
 import { useAction } from "@/lib/use-action.ts";
 
 const Tool = ({ tool }: { readonly tool: ServerTool }) => (
-  <li>
-    <details className="group py-3 text-sm">
-      <summary className="flex cursor-pointer list-none items-center gap-4 [&::-webkit-details-marker]:hidden">
-        <span className="min-w-0 flex-1">
+  <li className="relative py-3 text-sm">
+    <details className="group">
+      <summary className="flex min-h-10 cursor-pointer list-none items-start gap-2 pr-12 md:min-h-7 md:pr-9 [&::-webkit-details-marker]:hidden">
+        <span className="mt-3 md:mt-1.5">
+          <Disclosure />
+        </span>
+        <span className="min-w-0 flex-1 py-1">
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-mono text-[0.8rem] font-medium break-all group-hover:underline">
+            <span className="font-mono text-[0.8rem] font-medium wrap-anywhere group-hover:underline">
               {tool.name}
             </span>
             {tool.readOnly ? <Badge variant="secondary">Read-only</Badge> : null}
@@ -31,12 +34,20 @@ const Tool = ({ tool }: { readonly tool: ServerTool }) => (
             {tool.description}
           </span>
         </span>
-        <Disclosure />
       </summary>
-      <pre className="mt-3 max-h-80 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed">
-        {JSON.stringify(tool.inputSchema, null, 2)}
-      </pre>
+      {tool.inputSchema !== undefined ? (
+        <Snippet
+          className="mt-2"
+          preClassName="max-h-80 text-xs"
+          label={`Copy input schema for ${tool.name}`}
+        >
+          {JSON.stringify(tool.inputSchema, null, 2)}
+        </Snippet>
+      ) : null}
     </details>
+    <div className="absolute top-3 right-0">
+      <Copy value={tool.name} label={`Copy tool name ${tool.name}`} />
+    </div>
   </li>
 );
 
@@ -70,13 +81,22 @@ const Server = () => {
     remove: serverQuery(id).queryKey,
   });
   const isSignedIn = server.auth === "oauth" && server.status === "connected";
+  const reference = memberAccess("tools", server.slug);
   return (
     <Page
       title={server.name}
       back={{ to: "/servers", label: "MCP servers" }}
       description={
         <>
-          {server.url} · <Code>{memberAccess("tools", server.slug)}</Code> in code
+          <span className="flex items-center gap-1">
+            <span className="min-w-0 wrap-anywhere">{server.url}</span>
+            <Copy value={server.url} label="Copy server URL" />
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="shrink-0">In code</span>
+            <Code>{reference}</Code>
+            <Copy value={reference} label="Copy server reference" />
+          </span>
         </>
       }
       action={

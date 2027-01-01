@@ -1,6 +1,7 @@
 import { CheckIcon, ChevronDownIcon, CopyIcon, SearchIcon } from "lucide-react";
 import { cn } from "cn";
 import { type ReactNode, useEffect, useState } from "react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +15,7 @@ import {
 import { formatAbsolute, formatRelative } from "@/lib/format.ts";
 
 export const Time = ({ value }: { readonly value: string }) => (
-  <time dateTime={value} title={formatAbsolute(value)} className="whitespace-nowrap">
+  <time dateTime={value} title={formatAbsolute(value)} className="inline-block max-w-full">
     {formatRelative(value)}
   </time>
 );
@@ -35,8 +36,8 @@ export const Status = ({
   readonly tone: Tone;
   readonly children: ReactNode;
 }) => (
-  <span className="inline-flex items-center gap-2 whitespace-nowrap">
-    <span className={cn("size-1.5 rounded-full", TONES[tone])} aria-hidden="true" />
+  <span className="inline-flex max-w-full items-center gap-2">
+    <span className={cn("size-1.5 shrink-0 rounded-full", TONES[tone])} aria-hidden="true" />
     <span>{children}</span>
   </span>
 );
@@ -66,15 +67,28 @@ export const Copy = ({
       variant="ghost"
       size="icon-sm"
       aria-label={copied ? "Copied" : label}
+      title={copied ? "Copied" : label}
       onClick={async () => {
-        await navigator.clipboard.writeText(value);
-        setCopied(true);
+        try {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+        } catch {
+          setCopied(false);
+          toast.error("Could not copy. Check your browser's clipboard permissions.");
+        }
       }}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
     </Button>
   );
 };
+
+export const Capability = ({ value }: { readonly value: string }) => (
+  <span className="inline-flex max-w-full items-center gap-1">
+    <code className="min-w-0 text-[0.8rem] wrap-anywhere">{value}</code>
+    <Copy value={value} label={`Copy capability ${value}`} />
+  </span>
+);
 
 /** Shows that a `<summary>` opens. */
 export const Disclosure = () => (
@@ -118,12 +132,32 @@ export const Filter = ({
 );
 
 /** Something to paste elsewhere. */
-export const Snippet = ({ children }: { readonly children: string }) => (
-  <div className="flex min-w-0 items-start gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3">
-    <pre className="min-w-0 flex-1 overflow-x-auto py-1.5 font-mono text-[0.8rem] leading-relaxed">
+export const Snippet = ({
+  children,
+  label,
+  className,
+  preClassName,
+}: {
+  readonly children: string;
+  readonly label?: string;
+  readonly className?: string;
+  readonly preClassName?: string;
+}) => (
+  <div
+    className={cn(
+      "flex min-w-0 items-start gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-3",
+      className,
+    )}
+  >
+    <pre
+      className={cn(
+        "min-w-0 flex-1 overflow-y-auto py-1.5 font-mono text-[0.8rem] leading-relaxed wrap-anywhere whitespace-pre-wrap",
+        preClassName,
+      )}
+    >
       {children}
     </pre>
-    <Copy value={children} />
+    <Copy value={children} label={label} />
   </div>
 );
 

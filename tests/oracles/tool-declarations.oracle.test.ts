@@ -1277,6 +1277,10 @@ oracleProperty<
 
 // "call path". The server chooses the name and the description of its tools.
 
+// A server slug can have 48 characters. The last characters decide whether the path needs quotes.
+const longServer = `${"a".repeat(47)}9`;
+const quotedServer = `${"b".repeat(46)}-z`;
+
 oracleProperty({
   id: "declarations/call-path",
   owns: ["src/core/declarations.ts"],
@@ -1288,8 +1292,11 @@ oracleProperty({
   },
   histories: {
     arbitrary: fc.record({
-      server: fc.constantFrom("github", "a-b", "s_1"),
-      name: fc.string({ unit: "binary", minLength: 1, maxLength: 8 }),
+      server: fc.constantFrom("github", "a-b", "s_1", longServer, quotedServer),
+      name: fc.oneof(
+        fc.string({ unit: "binary", minLength: 1, maxLength: 8 }),
+        fc.string({ unit: "binary", minLength: 9, maxLength: 128 }),
+      ),
       description: fc.oneof(
         fc.string({ unit: "binary", maxLength: 12 }),
         fc.constantFrom("ends */ here", "/* starts", "*", "two\nlines", "*\u2028/", "\\"),
@@ -1298,7 +1305,7 @@ oracleProperty({
     }),
     runs: 100,
     fixedSeeds: [1],
-    states: ["quoted name", "plain name", "closes a comment"],
+    states: ["quoted name", "plain name", "long path", "closes a comment"],
     constructed: [
       {
         name: "a name with a dash",
@@ -1311,15 +1318,26 @@ oracleProperty({
         build: (base) => ({ ...base, name: "add" }),
       },
       {
+        name: "a long path with dots",
+        enters: ["long path", "plain name"],
+        build: (base) => ({ ...base, server: longServer, name: `${"a".repeat(127)}z` }),
+      },
+      {
+        name: "a long path with quotes",
+        enters: ["long path", "quoted name"],
+        build: (base) => ({ ...base, server: quotedServer, name: `${"a".repeat(126)}"z` }),
+      },
+      {
         name: "a description that closes the comment",
         enters: ["closes a comment"],
         build: (base) => ({ ...base, description: "ends */ here" }),
       },
     ],
   },
-  reached: ({ name, description }) =>
+  reached: ({ server, name, description }) =>
     [
       /^[a-z]+$/iu.test(name) ? "plain name" : "quoted name",
+      ...(server.length === 48 && name.length >= 128 ? ["long path"] : []),
       ...(description.includes("*/") ? ["closes a comment"] : []),
     ].filter((state) => state !== "quoted name" || /[^\w$]/u.test(name)),
   model: ({ server, name, needsApproval }) => ({
@@ -1368,6 +1386,15 @@ oracleProperty({
       corrupt: (trace) =>
         trace.map((entry) =>
           entry.checkpoint === "calls" ? { ...entry, value: [["github", "slow"]] } : entry,
+        ),
+    },
+    {
+      name: "a path missing the last character of the tool name",
+      law: "call path",
+      history: { constructed: "a long path with quotes" },
+      corrupt: (trace, { server, name }) =>
+        trace.map((entry) =>
+          entry.checkpoint === "calls" ? { ...entry, value: [[server, name.slice(0, -1)]] } : entry,
         ),
     },
   ],
