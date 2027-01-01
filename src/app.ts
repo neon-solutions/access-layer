@@ -34,6 +34,7 @@ import { mcpLayer } from "./mcp/server.ts";
 import { Agents } from "./services/agents.ts";
 import { Approvals } from "./services/approvals.ts";
 import { Audit } from "./services/audit.ts";
+import { AuditDelivery } from "./services/audit-delivery.ts";
 import { Confirmations } from "./services/confirmations.ts";
 import { Executions } from "./services/executions.ts";
 import { Gateway } from "./services/gateway.ts";
@@ -53,7 +54,7 @@ export interface ResolvedOptions {
   readonly codeRuntime: CodeRuntime;
   readonly email: EmailSender | undefined;
   readonly confirmDecision: ConfirmDecision | undefined;
-  readonly auditSinks: ReadonlyArray<AuditSink>;
+  readonly audit: { readonly sinks: ReadonlyArray<AuditSink> };
   readonly ui: Ui | undefined;
   readonly signups: "invited" | "open";
   readonly socialProviders: BetterAuthOptions["socialProviders"];
@@ -98,7 +99,8 @@ export const servicesLayer = (options: ResolvedOptions) => {
     Layer.provideMerge(Secrets.layer),
     Layer.provideMerge(Layer.mergeAll(Agents.layer, Grants.layer, Approvals.layer, Team.layer)),
     Layer.provideMerge(Confirmations.layer({ confirmDecision: options.confirmDecision })),
-    Layer.provideMerge(Layer.mergeAll(values, Audit.layer({ sinks: options.auditSinks }))),
+    Layer.provideMerge(Layer.mergeAll(values, Audit.layer)),
+    Layer.provideMerge(AuditDelivery.layer(options.audit)),
     Layer.provideMerge(foundation),
   );
 };

@@ -26,6 +26,7 @@ import { randomToken, setupTokenFor } from "../core/keyring.ts";
 import { optionsFromEnv } from "../env.ts";
 import { migrateAll, resolveOptions } from "../index.ts";
 import { Audit, operatorActor } from "../services/audit.ts";
+import { AuditDelivery } from "../services/audit-delivery.ts";
 import { Confirmations } from "../services/confirmations.ts";
 import { Maintenance } from "../services/maintenance.ts";
 import { reencryptValues } from "../services/secret-values.ts";
@@ -54,6 +55,8 @@ const OperatorEnvironment = Schema.Struct({
   ACCESS_LAYER_SIGNUPS: variable,
   ACCESS_LAYER_ALLOW_PRIVATE_NETWORK: variable,
   ACCESS_LAYER_REDACT_ARGUMENTS: variable,
+  ACCESS_LAYER_AUDIT_OTLP_URL: variable,
+  ACCESS_LAYER_AUDIT_OTLP_HEADERS: variable,
   ACCESS_LAYER_EMAIL_FROM: variable,
   RESEND_API_KEY: variable,
   GITHUB_CLIENT_ID: variable,
@@ -168,6 +171,8 @@ export const serve = Effect.fn("cli.serve")(function* ({
   );
   const start = Effect.gen(function* () {
     yield* migrateAll;
+    // The maintenance skips a server that restarts within a minute.
+    yield* Effect.flatMap(AuditDelivery, ({ wake }) => wake);
     const maintenance = yield* Maintenance;
     yield* maintenance.run.pipe(
       Effect.catchCause((cause) => Effect.logError("Maintenance failed", cause)),

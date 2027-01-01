@@ -15,6 +15,8 @@ export default defineConfig({
           "ACCESS_LAYER_PREVIOUS_SECRETS",
           "ACCESS_LAYER_SIGNUPS",
           "ACCESS_LAYER_REDACT_ARGUMENTS",
+          "ACCESS_LAYER_AUDIT_OTLP_URL",
+          "ACCESS_LAYER_AUDIT_OTLP_HEADERS",
           "ACCESS_LAYER_EMAIL_FROM",
           "RESEND_API_KEY",
           "GITHUB_CLIENT_ID",

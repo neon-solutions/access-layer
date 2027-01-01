@@ -7,17 +7,19 @@ description: Configure access-layer storage, email, sign-in providers and proxy 
 
 ## Server and storage
 
-| Variable                             | Behavior                                                    |
-| ------------------------------------ | ----------------------------------------------------------- |
-| `ACCESS_LAYER_URL`                   | Public origin, normally `http://localhost:3000` locally     |
-| `HOST` and `PORT`                    | Listen on `127.0.0.1` and `3000` by default                 |
-| `DATABASE_URL`                       | Use Postgres instead of embedded PGlite                     |
-| `ACCESS_LAYER_DATA_DIR`              | Local database and key directory, default `~/.access-layer` |
-| `ACCESS_LAYER_SECRET`                | Encryption and session key, at least 32 characters          |
-| `ACCESS_LAYER_PREVIOUS_SECRETS`      | Comma-separated earlier keys during rotation                |
-| `ACCESS_LAYER_TRUST_PROXY`           | Read client addresses from a trusted proxy, default `false` |
-| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK` | Allow HTTP and private MCP destinations, default `false`    |
-| `ACCESS_LAYER_REDACT_ARGUMENTS`      | Omit tool arguments from the audit log when `true`          |
+| Variable                             | Behavior                                                                      |
+| ------------------------------------ | ----------------------------------------------------------------------------- |
+| `ACCESS_LAYER_URL`                   | Public origin, normally `http://localhost:3000` locally                       |
+| `HOST` and `PORT`                    | Listen on `127.0.0.1` and `3000` by default                                   |
+| `DATABASE_URL`                       | Use Postgres instead of embedded PGlite                                       |
+| `ACCESS_LAYER_DATA_DIR`              | Local database and key directory, default `~/.access-layer`                   |
+| `ACCESS_LAYER_SECRET`                | Encryption and session key, at least 32 characters                            |
+| `ACCESS_LAYER_PREVIOUS_SECRETS`      | Comma-separated earlier keys during rotation                                  |
+| `ACCESS_LAYER_TRUST_PROXY`           | Read client addresses from a trusted proxy, default `false`                   |
+| `ACCESS_LAYER_ALLOW_PRIVATE_NETWORK` | Allow HTTP and private MCP destinations, default `false`                      |
+| `ACCESS_LAYER_REDACT_ARGUMENTS`      | Omit tool arguments from the audit log when `true`                            |
+| `ACCESS_LAYER_AUDIT_OTLP_URL`        | Send a [copy of the audit log](/hosting/audit) to this OpenTelemetry endpoint |
+| `ACCESS_LAYER_AUDIT_OTLP_HEADERS`    | Headers for that endpoint, as `name=value,name=value` with URL-encoded values |
 
 ## Sign-in and email
 

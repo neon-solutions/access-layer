@@ -1,6 +1,6 @@
 ---
 title: Audit log
-description: Review an agent's actions in access-layer, verify the audit chain, control argument retention and check exported events for gaps.
+description: Review an agent's actions in access-layer, verify the audit chain, control argument retention and send a copy to an OpenTelemetry endpoint.
 ---
 
 Open **Audit log** to review activity for your organization. Look for the agent, action, target, time and outcome. Each entry references the hash of the previous one.
@@ -17,6 +17,45 @@ The log includes tool arguments by default. Masking can miss older secret values
 
 ## Export entries
 
-Supply `auditSinks` to [`createAccessLayer`](/sdk/embed). Each sink implements `write(event)`. Events include the organization, sequence number, time, actor, action, target, outcome, detail and hash.
+Set `ACCESS_LAYER_AUDIT_OTLP_URL` to send a copy of every entry to an OpenTelemetry endpoint, such as Grafana Loki or an OpenTelemetry Collector. `ACCESS_LAYER_AUDIT_OTLP_HEADERS` takes its credentials, with URL-encoded values.
 
-Delivery happens after commit and at most once per entry. A failure or a timeout after five seconds leaves the database change intact. Events may arrive out of order. Group by organization, order by `seq` and compare persistent gaps with the server's log.
+```bash
+ACCESS_LAYER_AUDIT_OTLP_URL=https://collector.example.com/v1/logs
+ACCESS_LAYER_AUDIT_OTLP_HEADERS=authorization=Bearer%20<token>
+```
+
+When embedding, pass `otlp()` to [`createAccessLayer`](/sdk/embed):
+
+```ts
+import { createAccessLayer, otlp } from "access-layer";
+
+const app = createAccessLayer({
+  baseUrl,
+  storage,
+  secret,
+  audit: {
+    sinks: [otlp({ url: "https://collector.example.com/v1/logs", headers: { authorization } })],
+  },
+});
+```
+
+Each entry is one log record. `audit.organization.id` and `audit.seq` identify it, and the record also has `audit.action`, `audit.target`, `audit.outcome`, `audit.actor.type`, `audit.actor.id`, `audit.actor.name`, `audit.detail` and `audit.hash`.
+
+Entries that the endpoint doesn't refuse arrive at least once and in order, after the commit. A failing endpoint never blocks a change. The server remembers how far each sink is and sends the entries again, also after a restart, so an entry can arrive twice. A sink with a new name first gets the whole log. `ACCESS_LAYER_AUDIT_OTLP_URL` always has the name `otlp`, so a new URL gets only the entries that the old one didn't have yet. When the endpoint refuses a single entry with a `413`, or with a `400` that isn't a web page, the server logs an error and never sends that entry again. A proxy with a low size limit can also answer `413`.
+
+While the endpoint fails, the server logs `The audit sink otlp did not take the entries of 3 organizations. The server tries it again.` with the answer, such as `The OTLP endpoint answered 401`. A wrong address or token shows up there.
+
+## Write your own sink
+
+An `AuditSink` has a `name` and a `write` function that gets up to 100 entries of one organization. Throw to get the same entries again. After two minutes, or when you throw a `TimeoutError`, they come again in smaller batches. In `/internal/maintain`, `signal` aborts after 45 seconds. The name identifies the stored position, so keep it. It can have letters, digits, `.`, `_` and `-`.
+
+```ts
+import type { AuditSink } from "access-layer";
+
+const sink: AuditSink = {
+  name: "archive",
+  write: async (events, { signal }) => {
+    await archive.append(events, { signal });
+  },
+};
+```

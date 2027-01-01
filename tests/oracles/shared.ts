@@ -12,8 +12,8 @@ const once = <A extends { readonly close: () => Promise<void> }>(start: () => Pr
   };
 };
 
-export const sharedServices = () =>
-  once(async () => (await import("./services.ts")).startServices());
+export const sharedServices = (options?: { readonly withSinks: boolean }) =>
+  once(async () => (await import("./services.ts")).startServices(options));
 
 export const sharedPrograms = () =>
   once(async () => (await import("./programs.ts")).startPrograms());

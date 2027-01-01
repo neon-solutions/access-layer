@@ -100,9 +100,28 @@ export interface AuditEvent {
   readonly hash: string;
 }
 
+/** Entries that the destination refuses for good. The server logs them and goes on. */
+export interface AuditRejection {
+  readonly rejected: number;
+  readonly reason: string;
+}
+
 /** Receives a copy of every audit entry after it is in the database. */
 export interface AuditSink {
-  readonly write: (event: AuditEvent) => Promise<void>;
+  /**
+   * The database keeps under this name which entries the sink has. A sink with a new name gets the
+   * log from the first entry on. It can have letters, digits, `.`, `_` and `-`.
+   */
+  readonly name: string;
+  /**
+   * Gets up to 100 entries of one organization, the oldest first. When it fails, the same entries
+   * come again. `signal` aborts after two minutes, or after 45 seconds in `/internal/maintain`.
+   * After that, or a `TimeoutError` of your own, the entries come again in smaller batches.
+   */
+  readonly write: (
+    events: ReadonlyArray<AuditEvent>,
+    options: { readonly signal: AbortSignal },
+  ) => Promise<AuditRejection | undefined> | Promise<void>;
 }
 
 /** Something that gives access or shows a secret, before it happens. */

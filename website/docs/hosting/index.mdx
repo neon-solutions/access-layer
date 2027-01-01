@@ -34,7 +34,7 @@ Supply the three settings at runtime. Terminate HTTPS at your proxy. Enable `ACC
 
 ## Use a serverless host
 
-The [Neon example](/hosting/neon) deploys a Function, Postgres and a maintenance schedule. For another host, [embed the Fetch handler](/sdk/embed) and schedule `POST /internal/maintain` every few minutes. Maintenance refreshes OAuth sessions, checks servers and removes expired data.
+The [Neon example](/hosting/neon) deploys a Function, Postgres and a maintenance schedule. For another host, [embed the Fetch handler](/sdk/embed) and schedule `POST /internal/maintain` every few minutes. Maintenance refreshes OAuth sessions, checks servers, removes expired data and sends outstanding audit entries.
 
 ## Serve the web app separately
 

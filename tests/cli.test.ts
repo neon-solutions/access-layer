@@ -4,9 +4,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { agentClient, browser, type Browser, OWNER } from "./support/app.ts";
+import { listen } from "./support/downstream.ts";
 
 const MAIN = join(import.meta.dirname, "../src/cli/main.ts");
 
@@ -150,6 +151,31 @@ describe("access-layer serve", () => {
     server.child.kill("SIGTERM");
     expect((await asking).body._tag).toBe("ApprovalPending");
     expect((await server.done).code).not.toBe(1);
+  });
+
+  it("sends the audit log to an endpoint as soon as it starts again", async () => {
+    const paths: Array<string> = [];
+    const collector = await listen(async (request) => {
+      paths.push(new URL(request.url).pathname);
+      return Response.json({});
+    });
+    onTestFinished(collector.close);
+    const other = await freePort();
+    const env = { PORT: String(other), ACCESS_LAYER_DATA_DIR: join(home, "audited") };
+    const before = start(["serve"], { env });
+    onTestFinished(() => void before.child.kill());
+    await before.seen(/Set it up/u);
+    await browser(fetch, `http://localhost:${other}`)("POST", "/api/v1/setup", OWNER);
+    before.child.kill("SIGTERM");
+    await before.done;
+    const audited = { ...env, ACCESS_LAYER_AUDIT_OTLP_URL: `${collector.url}/v1/logs` };
+    const after = start(["serve"], { env: audited });
+    onTestFinished(async () => {
+      after.child.kill();
+      await after.done;
+    });
+    await after.seen(/is ready/u);
+    await vi.waitFor(() => expect(paths).toEqual(["/v1/logs"]), 10_000);
   });
 });
 

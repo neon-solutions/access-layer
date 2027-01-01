@@ -3,7 +3,7 @@ title: Embed the server
 description: Run access-layer with a Fetch handler and Postgres, or start an isolated in-memory server with PGlite for a local test.
 ---
 
-`createAccessLayer` returns four methods. `migrate()` prepares the database, `fetch(request)` serves a request, `maintain()` refreshes sign-ins and cleans up, and `close()` releases resources.
+`createAccessLayer` returns four methods. `migrate()` prepares the database, `fetch(request)` serves a request, `maintain()` refreshes sign-ins, cleans up and sends audit entries that a sink does not have yet, and `close()` releases resources.
 
 ## Run an in-memory server
 

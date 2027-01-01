@@ -224,7 +224,7 @@ Each part is an adapter:
 | `codeRuntime`     | `quickJsRuntime()`                           | Run agent code in another sandbox                      |
 | `email`           | None. Administrators share the links.        | Send invitations, for example with `resend()`          |
 | `confirmDecision` | The passkey of the person, if they have one  | Ask on their phone or in a chat before access is given |
-| `auditSinks`      | None                                         | Copy the audit log to your logging service             |
+| `audit`           | The log is in the database                   | Also send it to your logging service with `otlp()`     |
 | `ui`              | None                                         | Serve the web app, or leave it to another host         |
 
 An adapter is an object with plain async functions:
@@ -247,6 +247,21 @@ import type { ConfirmDecision } from "access-layer";
 const confirmDecision: ConfirmDecision = async ({ user, action, target, detail }, { signal }) =>
   askOnPhone(user.email, `${action}: ${target}`, detail, signal); // "approval.approve: tools.github.issue_write"
 ```
+
+`audit.sinks` get a copy of every entry. `otlp()` sends to anything that takes OpenTelemetry logs as JSON, such as Grafana Loki or an OpenTelemetry Collector:
+
+```ts
+import { createAccessLayer, otlp } from "access-layer";
+
+createAccessLayer({
+  …,
+  audit: {
+    sinks: [otlp({ url: "https://collector.example.com/v1/logs", headers: { authorization } })],
+  },
+});
+```
+
+Without code, set `ACCESS_LAYER_AUDIT_OTLP_URL` and `ACCESS_LAYER_AUDIT_OTLP_HEADERS`. When the endpoint fails, the same entries come again until it takes them. An entry that it refuses for its content is logged as an error and skipped. [Audit log](docs/security.md#audit-log) has the fields.
 
 ## Documentation
 

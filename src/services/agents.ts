@@ -377,7 +377,6 @@ export class Agents extends Context.Service<
               // The log has the cause. The next run tries it again, and the other agents go on.
               Effect.ignore,
             ),
-          // Each one can wait for a slow audit sink.
           { concurrency: 5, discard: true },
         );
       }).pipe(Effect.withSpan("agents.remove_expired")),

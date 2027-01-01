@@ -2,7 +2,7 @@
 
 access-layer needs Node.js 22.18 or newer, a Postgres database and an origin of its own, such as `https://access.example.com`. One origin serves the web app, the REST API, the MCP endpoint and the sign-in pages, because sessions and OAuth depend on it.
 
-Something has to start the maintenance every few minutes. It refreshes OAuth sign-ins, checks the MCP servers and deletes expired data. `access-layer serve` does it on its own. Serverless hosts send `POST /internal/maintain` on a schedule. The path needs no credential, and it does nothing when the last run is less than a minute old.
+Something has to start the maintenance every few minutes. It refreshes OAuth sign-ins, checks the MCP servers, deletes expired data and sends audit entries that a sink does not have yet. `access-layer serve` does it on its own. Serverless hosts send `POST /internal/maintain` on a schedule. The path needs no credential, and it does nothing when the last run is less than a minute old.
 
 ## Neon
 
@@ -24,7 +24,7 @@ https://<branch>-access.compute.<region>.aws.neon.tech/setup?token=…
 
 `deploy` creates `ACCESS_LAYER_SECRET` in `.env.prod` the first time. Back that file up, because the stored secrets cannot be decrypted without it. Later deploys update the tables first and then the code.
 
-Every Neon branch gets its own deployment, so you can try a new version on a copy of your data: create a branch, select it with `npx neon checkout <branch>`, and deploy with the same `.env.prod`. Its schedule also refreshes the sign-ins of your MCP servers. A provider that replaces the refresh token each time then signs out the original, so disconnect such servers on the copy or keep it for a short time only.
+Every Neon branch gets its own deployment, so you can try a new version on a copy of your data: create a branch, select it with `npx neon checkout <branch>`, and deploy with the same `.env.prod`. Its schedule also refreshes the sign-ins of your MCP servers. A provider that replaces the refresh token each time then signs out the original, so disconnect such servers on the copy or keep it for a short time only. Give the copy another `ACCESS_LAYER_AUDIT_OTLP_URL` or none, because its audit entries have the same organization and numbers as those of the original.
 
 ## Containers and virtual machines
 
