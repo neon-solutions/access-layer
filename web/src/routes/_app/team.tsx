@@ -181,7 +181,7 @@ const Team = () => {
             <DialogHeader>
               <DialogTitle>Invitation link</DialogTitle>
               <DialogDescription>
-                Send this link to{" "}
+                Anyone with this link can join as{" "}
                 <strong className="font-medium text-foreground">{link.email}</strong>. It works once
                 and expires in 7 days.
               </DialogDescription>

@@ -20,7 +20,7 @@ const email = `${"invite".repeat(10)}@example.com`;
 const field = 'input[name="email"]';
 const dialog = '[role="dialog"]';
 
-// Runs inside Chromium after the dialog finishes opening.
+// Wait for the opening animation so its scale cannot hide an overflow.
 const measure = async (scope: string) => {
   const box = document.querySelector(scope);
   if (!box) throw new Error(`Missing ${scope}`);
@@ -66,8 +66,14 @@ const check = (url: string) => {
   browser("click", `${dialog} pre + button`);
   const copied = `document.querySelector('[role="dialog"] [aria-label="Copied"]')`;
   browser("wait", "--fn", `${copied} || document.body.innerText.includes("Could not copy")`);
-  const canRead = `navigator.permissions.query({name: "clipboard-read"}).then(p => p.state === "granted")`;
-  if (browser("eval", `${copied} && ${canRead}`) === "true") {
+  const granted = (permission: "clipboard-read" | "clipboard-write") =>
+    browser(
+      "eval",
+      `navigator.permissions.query({name: "${permission}"}).then(p => p.state === "granted")`,
+    ) === "true";
+  const success = browser("eval", `Boolean(${copied})`) === "true";
+  if (granted("clipboard-write")) assert(success, "Clipboard write failed with permission");
+  if (success && granted("clipboard-read")) {
     const matches = `navigator.clipboard.readText().then(text => text === document.querySelector('[role="dialog"] pre').textContent)`;
     assert.equal(browser("eval", matches), "true", "Clipboard differs from the displayed URL");
   } else {
@@ -76,7 +82,7 @@ const check = (url: string) => {
   browser("click", `${dialog} [data-slot="dialog-close"]`);
   browser("wait", `main li:has-text("${email}")`);
   fit("main");
-  browser("click", 'main button:text-is("Cancel"), main button:text-is("Revoke")');
+  browser("click", 'main button:text-is("Revoke")');
   browser("wait", `[role="alertdialog"] h2:has-text("${email}")`);
   fit('[role="alertdialog"]');
 };

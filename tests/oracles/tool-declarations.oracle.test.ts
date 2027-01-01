@@ -1295,7 +1295,7 @@ oracleProperty({
       server: fc.constantFrom("github", "a-b", "s_1", longServer, quotedServer),
       name: fc.oneof(
         fc.string({ unit: "binary", minLength: 1, maxLength: 8 }),
-        fc.string({ unit: "binary", minLength: 9, maxLength: 128 }),
+        fc.string({ unit: "binary", minLength: 9, maxLength: 128, size: "max" }),
       ),
       description: fc.oneof(
         fc.string({ unit: "binary", maxLength: 12 }),
