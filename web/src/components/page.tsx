@@ -21,7 +21,7 @@ export const Page = ({
   readonly back?: { readonly to: NonNullable<LinkProps["to"]>; readonly label: string };
   readonly children: ReactNode;
 }) => (
-  <main className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-8 sm:py-10">
+  <main className="mx-auto w-full max-w-4xl px-4 py-6 wrap-anywhere sm:px-8 sm:py-10">
     {back ? (
       <Link
         to={back.to}
@@ -38,7 +38,7 @@ export const Page = ({
           <p className="max-w-prose wrap-anywhere text-sm text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      {action ? <div className="flex shrink-0 gap-2">{action}</div> : null}
+      {action ? <div className="flex max-w-full shrink-0 flex-wrap gap-2">{action}</div> : null}
     </header>
     <div className="space-y-10">{children}</div>
   </main>
@@ -56,8 +56,8 @@ export const Section = ({
   readonly children: ReactNode;
 }) => (
   <section>
-    <div className="mb-2 flex min-h-8 flex-wrap items-center justify-between gap-3">
-      <div className="space-y-0.5">
+    <div className="mb-2 flex min-h-8 items-start justify-between gap-3">
+      <div className="min-w-0 space-y-0.5 py-1">
         <h2 className="text-sm font-medium">{title}</h2>
         {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
       </div>
@@ -94,14 +94,14 @@ export const ItemRow = ({
   readonly children: ReactNode;
 }) => (
   <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-    <div className="space-y-0.5">{children}</div>
+    <div className="min-w-0 space-y-0.5">{children}</div>
     {meta ? (
       <div className="col-start-1 row-start-2 text-muted-foreground sm:col-start-2 sm:row-start-1 sm:py-1">
         {meta}
       </div>
     ) : null}
     {action ? (
-      <div className="col-start-2 row-span-2 row-start-1 -mt-1 -mr-2 sm:col-start-3 sm:row-span-1 sm:mt-0 sm:mr-0">
+      <div className="col-start-2 row-span-2 row-start-1 sm:col-start-3 sm:row-span-1">
         {action}
       </div>
     ) : null}
@@ -127,7 +127,7 @@ export const LinkRow = ({
       <span className="min-w-0">
         <span className="font-medium wrap-anywhere group-hover:underline">{title}</span>
         {description ? (
-          <span className="block truncate text-muted-foreground">{description}</span>
+          <span className="line-clamp-2 text-muted-foreground">{description}</span>
         ) : null}
       </span>
       <span className="col-start-1 row-start-2 flex flex-wrap items-center gap-x-4 text-muted-foreground sm:col-start-2 sm:row-start-1">
@@ -164,7 +164,7 @@ export const Centered = ({
   readonly description?: ReactNode;
   readonly children?: ReactNode;
 }) => (
-  <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 px-4 py-12">
+  <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 px-4 py-8 wrap-anywhere sm:py-12">
     <div className="space-y-2">
       <Logo className="mb-6 size-7" />
       <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
@@ -187,7 +187,7 @@ export const Logo = ({ className }: { readonly className?: string }) => (
 export const PageLoading = () => (
   <div className="mx-auto w-full max-w-4xl space-y-4 px-4 py-10 sm:px-8" aria-label="Loading">
     <Skeleton className="h-6 w-40" />
-    <Skeleton className="h-4 w-72" />
+    <Skeleton className="h-4 w-72 max-w-full" />
     <Skeleton className="mt-8 h-40 w-full" />
   </div>
 );

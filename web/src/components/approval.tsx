@@ -1,7 +1,7 @@
 import type { Approval } from "@server/api/schema.ts";
 import { ChevronDownIcon } from "lucide-react";
 
-import { Code, Status, Time, type Tone } from "@/components/bits.tsx";
+import { Capability, Copy, Status, Time, type Tone } from "@/components/bits.tsx";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -34,7 +34,7 @@ interface Answer {
 }
 
 const Value = ({ children }: { readonly children: string }) => (
-  <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+  <pre className="font-mono text-xs leading-relaxed wrap-anywhere whitespace-pre-wrap">
     {children}
   </pre>
 );
@@ -54,7 +54,7 @@ const Arguments = ({ value }: { readonly value: Approval["arguments"] }) => {
           <dd>
             {typeof argument === "string" && argument.includes("\n") ? (
               // Without the line, a text could look like the next argument.
-              <p className="border-l-2 pl-3 break-words whitespace-pre-wrap">
+              <p className="border-l-2 pl-3 wrap-anywhere whitespace-pre-wrap">
                 {blockText(argument)}
               </p>
             ) : (
@@ -76,8 +76,7 @@ export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
   return (
     <div className="space-y-2">
       <p>
-        <span className="font-medium">{approval.agentName}</span> wants to use{" "}
-        <Code>{approval.capability}</Code>
+        <span className="font-medium">{approval.agentName}</span> requested this call
         {approval.status === "pending" ? (
           <span className="text-muted-foreground">
             {" "}
@@ -85,9 +84,14 @@ export const ApprovalCall = ({ approval }: { readonly approval: Approval }) => {
           </span>
         ) : null}
       </p>
+      <Capability value={approval.capability} />
       {isEmpty ? null : (
         // Without a scroll area, so nobody misses the end of it before the buttons.
         <div className="rounded-lg bg-muted p-3">
+          <div className="mb-2 flex items-center justify-between gap-2 border-b pb-2">
+            <span className="font-medium">Arguments</span>
+            <Copy label="Copy arguments as JSON" value={argumentsText(approval.arguments)} />
+          </div>
           <Arguments value={approval.arguments} />
         </div>
       )}

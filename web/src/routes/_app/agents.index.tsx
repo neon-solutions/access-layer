@@ -70,7 +70,7 @@ const Agents = () => {
                 .join(" · ")}
               meta={
                 <>
-                  <span className="sm:w-20 sm:text-right">
+                  <span className="tabular-nums sm:w-20 sm:text-right">
                     {plural(agent.activeGrants, "grant")}
                   </span>
                   <span className="sm:w-40 sm:text-right">

@@ -76,7 +76,7 @@ const Navigation = () => {
     onSuccess: () => window.location.assign("/sign-in"),
   });
   return (
-    <div className="flex h-full flex-col gap-6 p-3">
+    <div className="flex h-full flex-col gap-6 overflow-y-auto overscroll-contain p-3">
       <div className="flex items-center gap-2.5 px-2 pt-2">
         <Logo className="size-6 shrink-0" />
         <span className="truncate text-sm font-medium">{me.organization?.name}</span>

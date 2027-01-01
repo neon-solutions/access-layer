@@ -52,19 +52,22 @@ const Headers = ({
           <option key={`${secret.id}-plain`} value={reference(secret)} />,
         ])}
       </datalist>
-      <div className="grid gap-2">
+      <div className="grid grid-cols-1 gap-3">
         {headers.map(({ id, name, value }) => (
-          <div key={id} className="flex gap-2">
+          <div
+            key={id}
+            className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[9rem_minmax(0,1fr)_auto]"
+          >
             <Input
               aria-label="Header name"
-              className="w-36 shrink-0 font-mono text-[0.8rem]"
+              className="font-mono md:text-[0.8rem]"
               value={name}
               required
               onChange={(event) => change(id, { name: event.target.value })}
             />
             <Input
               aria-label="Header value"
-              className="font-mono text-[0.8rem]"
+              className="font-mono max-sm:col-span-2 md:text-[0.8rem]"
               value={value}
               required
               list={list}
@@ -75,6 +78,7 @@ const Headers = ({
               type="button"
               variant="ghost"
               size="icon"
+              className="max-sm:col-start-2 max-sm:row-start-1"
               aria-label="Remove header"
               onClick={() => onChange(headers.filter((header) => header.id !== id))}
             >
@@ -173,7 +177,7 @@ export const ServerDialog = ({
         placeholder="https://mcp.example.com/mcp"
         hint="Streamable HTTP"
       />
-      <div className={server ? "" : "grid gap-5 sm:grid-cols-2"}>
+      <div className={server ? "" : "grid grid-cols-1 gap-5 sm:grid-cols-2"}>
         <Field>
           <FieldLabel htmlFor="server-name">Name</FieldLabel>
           <Input
@@ -193,7 +197,7 @@ export const ServerDialog = ({
               name="slug"
               required
               spellCheck={false}
-              className="font-mono text-[0.8rem]"
+              className="font-mono md:text-[0.8rem]"
               pattern="[a-z][a-z0-9_\-]*"
               title="Lowercase letters, digits, dashes and underscores"
               value={slug}
@@ -220,7 +224,7 @@ export const ServerDialog = ({
           <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">
             Use an OAuth client that you registered
           </summary>
-          <div className="mt-4 grid gap-5">
+          <div className="mt-4 grid grid-cols-1 gap-5">
             <TextField
               label="Client ID"
               name="clientId"
@@ -234,7 +238,7 @@ export const ServerDialog = ({
                 name="clientSecret"
                 list="secret-paths"
                 autoComplete="off"
-                className="font-mono text-[0.8rem]"
+                className="font-mono md:text-[0.8rem]"
                 defaultValue={server?.oauth.clientSecret}
                 placeholder="default/OAUTH_CLIENT_SECRET"
               />

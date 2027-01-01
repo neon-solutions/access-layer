@@ -4,7 +4,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { PlusIcon } from "lucide-react";
 import { Suspense, useState } from "react";
 
-import { Snippet, Status, Time, type Tone } from "@/components/bits.tsx";
+import { Capability, Snippet, Status, Time, type Tone } from "@/components/bits.tsx";
 import { ConnectAgent } from "@/components/connect-agent.tsx";
 import { ConfirmButton, FormDialog, text, TextField } from "@/components/form.tsx";
 import { GrantDialog } from "@/components/grant-dialog.tsx";
@@ -91,12 +91,12 @@ const GrantRow = ({
         ) : null
       }
     >
-      <div className="flex min-h-7 flex-wrap items-center gap-2">
-        <span className="font-mono text-[0.8rem] break-all">{grant.capability}</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Capability value={grant.capability} />
         {grant.approval === "required" ? <Badge variant="secondary">Asks each time</Badge> : null}
       </div>
       {grant.constraints ? (
-        <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
+        <p className="font-mono text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
           {limitsText(grant.constraints)}
         </p>
       ) : null}
@@ -269,8 +269,8 @@ const Agent = () => {
               {agent.tokens.map((item) => {
                 const [end] = [item.expiresAt, agent.expiresAt].filter((at) => at !== null).sort();
                 return (
-                  <Row key={item.id}>
-                    <span className="min-w-0 flex-1 basis-56">
+                  <Row key={item.id} className="items-start">
+                    <span className="min-w-0 flex-1 wrap-anywhere">
                       <span className="font-medium">{item.name}</span>{" "}
                       <span className="font-mono text-xs text-muted-foreground">
                         {item.prefix}…
@@ -371,7 +371,7 @@ const Agent = () => {
                 ACCESS_LAYER_URL to {window.location.origin}.
               </DialogDescription>
             </DialogHeader>
-            <Snippet>{token}</Snippet>
+            <Snippet label="Copy agent token">{token}</Snippet>
           </DialogContent>
         </Dialog>
       ) : null}

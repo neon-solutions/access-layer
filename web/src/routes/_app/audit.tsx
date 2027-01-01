@@ -3,7 +3,7 @@ import { useInfiniteQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Schema } from "effect";
 
-import { Choice, Disclosure, Status, type Tone } from "@/components/bits.tsx";
+import { Choice, Disclosure, Snippet, Status, type Tone } from "@/components/bits.tsx";
 import { Empty, Page } from "@/components/page.tsx";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -71,7 +71,9 @@ const Entry = ({ entry }: { readonly entry: AuditEntry }) => {
             <span className="font-mono text-[0.8rem] text-muted-foreground group-hover:underline">
               {entry.action}
             </span>{" "}
-            <span className="font-mono text-[0.8rem] break-all max-sm:block">{entry.target}</span>
+            <span className="font-mono text-[0.8rem] wrap-anywhere max-sm:block">
+              {entry.target}
+            </span>
           </span>
           <span className="col-start-2 row-start-2 sm:col-start-3 sm:row-start-1">
             <Status tone={tone}>{label}</Status>
@@ -80,13 +82,17 @@ const Entry = ({ entry }: { readonly entry: AuditEntry }) => {
             <Disclosure />
           </span>
         </summary>
-        <pre className="mt-2 max-h-96 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+        <Snippet
+          label={`Copy details of audit entry ${entry.seq}`}
+          className="mt-2"
+          preClassName="max-h-96 text-xs"
+        >
           {JSON.stringify(
             { entry: entry.seq, at: entry.at, ...Object(entry.detail), hash: entry.hash },
             null,
             2,
           )}
-        </pre>
+        </Snippet>
       </details>
     </li>
   );
@@ -155,7 +161,7 @@ const Audit = () => {
       }
     >
       <div>
-        <div className="mb-4 flex flex-wrap gap-2">
+        <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3 [&>button]:w-full">
           <Choice
             label="Agent"
             value={agent}

@@ -47,6 +47,10 @@ pnpm run build && pnpm run test
 
 The tests run against a real database and real MCP servers on localhost. The default database is PGlite. For Postgres, set `TEST_DATABASE_URL`, and every test file creates a database there. CI runs both.
 
+### Mobile layout
+
+After `pnpm run build`, run `node scripts/check-mobile.ts` with `agent-browser` and Chromium installed. It starts the built CLI with a temporary home and database, opens Team at 320 × 640, and checks long names, invitation dialogs and copy feedback. When Chromium grants clipboard access, the check compares the copied link with the displayed URL.
+
 ### Gateway benchmark
 
 Run `pnpm run bench` on Node 24. It creates a fresh in-memory PGlite database, two local HTTP MCP servers and a gateway on a free loopback port. Set `TEST_DATABASE_URL` to use a disposable Postgres cluster. Each run leaves a test database on that cluster.

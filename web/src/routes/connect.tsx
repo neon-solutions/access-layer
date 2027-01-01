@@ -87,7 +87,7 @@ const Connect = () => {
         error={connect.error}
         onSubmit={connect.mutate}
       >
-        <fieldset className="divide-y overflow-hidden rounded-lg border">
+        <fieldset className="min-w-0 divide-y overflow-hidden rounded-lg border">
           <legend className="sr-only">Agent</legend>
           {options.map(({ id, name, hint }) => (
             <label
@@ -100,10 +100,12 @@ const Connect = () => {
                 value={id}
                 checked={choice === id}
                 onChange={() => setChoice(id)}
-                className="accent-foreground"
+                className="shrink-0 accent-foreground"
               />
-              <span className="min-w-0 flex-1 truncate">{name}</span>
-              <span className="text-muted-foreground">{hint}</span>
+              <span className="min-w-0 flex-1">
+                {name}
+                <span className="block text-muted-foreground">{hint}</span>
+              </span>
             </label>
           ))}
         </fieldset>

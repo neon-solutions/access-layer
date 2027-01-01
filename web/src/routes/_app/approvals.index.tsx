@@ -4,7 +4,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { ApprovalButtons, ApprovalCall, ApprovalStatus } from "@/components/approval.tsx";
-import { Code, Time } from "@/components/bits.tsx";
+import { Capability, Copy, Time } from "@/components/bits.tsx";
 import { FormDialog } from "@/components/form.tsx";
 import { GrantOptionFields, type GrantOptions } from "@/components/grant-options.tsx";
 import { Empty, LinkRow, Page, Row, Rows, Section } from "@/components/page.tsx";
@@ -46,16 +46,19 @@ const RequestRow = ({ request }: { readonly request: AccessRequest }) => {
     <Row className="items-start py-4">
       <div className="min-w-0 flex-1 basis-72 space-y-1">
         <p>
-          <span className="font-medium">{request.agentName}</span> asks for{" "}
-          <Code>{request.capability}</Code>
+          <span className="font-medium">{request.agentName}</span> requests access
           {request.expiresInMinutes === null
             ? null
             : ` for ${formatMinutes(request.expiresInMinutes)}`}
         </p>
+        <Capability value={request.capability} />
         {request.constraints ? (
-          <p className="font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
-            {limitsText(request.constraints)}
-          </p>
+          <div className="flex items-start gap-2">
+            <code className="min-w-0 py-1 text-xs whitespace-pre-wrap text-muted-foreground">
+              {limitsText(request.constraints)}
+            </code>
+            <Copy label="Copy requested limits" value={limitsText(request.constraints)} />
+          </div>
         ) : null}
         <p className="max-w-prose text-muted-foreground">
           {request.reason ? `${request.reason} · ` : ""}

@@ -54,7 +54,7 @@ const Team = () => {
   });
   const cancel = useAction({
     run: (invitationId: string) => callAuth("/organization/cancel-invitation", { invitationId }),
-    done: "Cancelled the invitation",
+    done: "Revoked the invitation",
   });
   const changeRole = useAction({
     run: (input: { readonly memberId: string; readonly role: Role }) =>
@@ -89,7 +89,7 @@ const Team = () => {
                   {member.userId === me.id ? (
                     <span className="text-muted-foreground"> (you)</span>
                   ) : null}
-                  <span className="block truncate text-muted-foreground">{member.email}</span>
+                  <span className="block text-muted-foreground">{member.email}</span>
                 </span>
                 {canChange ? (
                   <>
@@ -128,8 +128,8 @@ const Team = () => {
                   <div className="flex items-center gap-1">
                     <Copy value={invitation.url} label={`Copy the link for ${invitation.email}`} />
                     <ConfirmButton
-                      label="Cancel"
-                      title={`Cancel the invitation for ${invitation.email}?`}
+                      label="Revoke"
+                      title={`Revoke the invitation for ${invitation.email}?`}
                       description="The link stops working."
                       pending={cancel.isPending}
                       onConfirm={() => cancel.mutate(invitation.id)}
@@ -137,7 +137,7 @@ const Team = () => {
                   </div>
                 }
               >
-                <span className="block truncate font-medium">{invitation.email}</span>
+                <span className="block font-medium">{invitation.email}</span>
                 <span className="text-muted-foreground">
                   {ROLES.find(({ value }) => value === invitation.role)?.label} · ends{" "}
                   <Time value={invitation.expiresAt} />
@@ -179,12 +179,14 @@ const Team = () => {
         <Dialog open onOpenChange={() => setLink(undefined)}>
           <DialogContent className="sm:max-w-lg">
             <DialogHeader>
-              <DialogTitle>Send this link to {link.email}</DialogTitle>
+              <DialogTitle>Invitation link</DialogTitle>
               <DialogDescription>
-                Whoever has it can join with this address. It works once and for 7 days.
+                Anyone with this link can join as{" "}
+                <strong className="font-medium text-foreground">{link.email}</strong>. It works once
+                and expires in 7 days.
               </DialogDescription>
             </DialogHeader>
-            <Snippet>{link.url}</Snippet>
+            <Snippet label="Copy invitation link">{link.url}</Snippet>
           </DialogContent>
         </Dialog>
       ) : null}
